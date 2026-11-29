@@ -4,7 +4,7 @@ import{ScreenOffOverlay}from'./screen-off-overlay.js?v=acol-2.2s';
 import{PerformancePanel}from'./performance-panel.js?v=acol-2.2s-gamepad-temp';
 import{DEFAULT_SETTINGS}from'./config.js?v=acol-2.2s';
 import{remainingEstimate,remainingTime,canEstimateRemaining}from'./estimate.js?v=acol-2.2s';
-import{loadSelection,saveSelection}from'./preferences.js?v=acol-2.2s';
+import{loadSelection,saveSelection,isFavoriteRecord,toggleFavoriteRecord}from'./preferences.js?v=acol-2.2s';
 import{capacityChange,capacityFlow,recordCells,recordFast,recordIsLive,renderRecordHeading,fmt,pad2,reasons,el,longPressFeedback}from'./record-display.js?v=acol-2.2s';
 import{createRecordDrain}from'./record-usage.js?v=acol-2.2s';
 import{bindExport,recordCsv}from'./chart-export.js?v=acol-2.2s';
@@ -26,7 +26,7 @@ export async function readRecordDetail(api,id,from,to,budget,cancelled=()=>false
 }
 /** Owns the opened record, chart lifecycle, live cursor and presentation. */
 export function createRecordDetail(options){
-  const{api,liveChannel,toast,fullScreen,readAppIcons,beforeOpen,onShow,onRefresh,onSettings}=options;
+  const{api,liveChannel,toast,fullScreen,readAppIcons,beforeOpen,onShow,onRefresh,onSettings,onFavoriteChange}=options;
   let detail=null,activeId=null,request=0,detailBusy=0,zoomTimer,expanded=false,fullscreenAnchor=null;
   let followLive=false,followSpan=null,streamId=null,streamAfter=0,streamPoints=[],streamPreview=false,reversePlot=false;
   let followRedrawPending=false;
@@ -80,12 +80,20 @@ export function createRecordDetail(options){
     if(redraw)chart.draw();
   }
   function pauseFollowing(){followLive=false;renderFollow();}
+  function renderFavorite(id=detail?.record?.id??activeId){
+    const button=$('detailFavorite');if(!button)return;
+    const validId=Number.isSafeInteger(id)&&id>0,favorited=validId&&isFavoriteRecord(id);
+    button.disabled=!validId;
+    button.setAttribute('aria-pressed',String(favorited));
+    button.setAttribute('aria-label',favorited?'取消收藏':'收藏记录');
+    button.title=favorited?'取消收藏':'收藏记录';
+  }
   function renderFollow(){
     const active=!!detail?.record.active;$('followLatest').hidden=!active;
     $('followLatest').textContent=followLive?'实时跟随':'回到实时';$('followLatest').classList.toggle('selected',followLive);$('followLatest').setAttribute('aria-pressed',String(followLive));
   }
   function followWindow(end){return followSpan===null?[0,end]:[Math.max(0,end-followSpan),end];}
-  function scheduleZoom(){if(!detail||detail.loading)return;pauseFollowing();clearTimeout(zoomTimer);zoomTimer=setTimeout(()=>loadWindow(),180);}
+  function scheduleZoom(){if(!detail||detail.loading)return;pauseFollowing();if(!detail.preview)return;clearTimeout(zoomTimer);zoomTimer=setTimeout(()=>loadWindow(),180);}
   function applyChart(data,view,live=false){
     const record=data.record;
     chart.readRawInspection=data.preview?async(from,to,x)=>(await api('detail_sample',record.id,from,to,x)).sample:null;
@@ -116,7 +124,7 @@ export function createRecordDetail(options){
     finally{detailBusy--;schedulePoll(0);}
   }
   async function loadCurve(id,from,to,token,apply){
-    const data=await readDetail(id,from,to,previewBudget,()=>!current(token,id),true);
+    const data=await readDetail(id,from,to,previewBudget,()=>!current(token,id),false);
     if(data)apply(data);
   }
   async function close(){
@@ -171,7 +179,7 @@ export function createRecordDetail(options){
     if(data.loading)$('apps').hidden=true;
     $('resetZoom').disabled=$('followLatest').disabled=!!data.loading;
     onShow();
-    renderRecordHeading(r);
+    renderRecordHeading(r);renderFavorite(r.id);
     $('chartTitle').textContent=r.kind==='charge'?'充电曲线':'放电曲线';
     renderSummary(r);
     if(!data.loading)scheduleChargeIntegral(r);
@@ -411,6 +419,14 @@ export function createRecordDetail(options){
       else{chart.setWindow(0,chart.total);scheduleZoom();}
     };
 
+    const favoriteButton=$('detailFavorite');
+    if(favoriteButton)favoriteButton.onclick=()=>{
+      const id=detail?.record?.id??activeId;
+      if(!Number.isSafeInteger(id)||id<=0)return;
+      toggleFavoriteRecord(id);
+      renderFavorite(id);
+      onFavoriteChange?.();
+    };
     document.addEventListener('pointerup',()=>{if(followRedrawPending&&followLive&&detail?.record.active&&streamId===activeId&&!detail.loading&&!chart.pointers.size)showDetail({...detail,points:streamPoints,preview:streamPreview},true,true);});
     document.addEventListener('keydown',e=>{if(e.key==='Escape'&&expanded)toggleFullscreen(false);});
   }

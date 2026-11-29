@@ -60,15 +60,17 @@ export function batteryHistoryDate(wall,dateOnly=false){
 }
 export function batteryHistoryFields(snapshot){
   const info=snapshot??{},references=Array.isArray(info.nearActual)?info.nearActual:[],noCompensation=info.noCompensation===true;
-  const fccBound=noCompensation?null:rawFccBoundText(info.rawFccAbove);
+  const rawFccBound=noCompensation?null:rawFccBoundText(info.rawFccAbove);
+  const uncompensatedFccBound=noCompensation?rawFccBoundText(info.fccAbove):null;
+  const fccAbove=noCompensation?info.fccAbove:info.rawFccAbove;
   const marked=key=>references.includes(key)&&positive(info[key])!==null;
-  const referenceKey=fccBound||!noCompensation&&marked('rawFcc')?'rawFcc':marked('fcc')?'fcc':null;
+  const referenceKey=rawFccBound||!noCompensation&&marked('rawFcc')?'rawFcc':uncompensatedFccBound||marked('fcc')?'fcc':null;
   const fcc=key=>{
     const value=positive(info[key]);
     return key===referenceKey?ratio(value,info.designCapacity):number(value,'mAh');
   };
-  const locked=lockedCapacityText(info.qmax,info.lockedCapacity,noCompensation?null:info.rawFccAbove);
-  const values={qmax:ratio(positive(info.qmax),info.designCapacity),fcc:fcc('fcc'),rawFcc:noCompensation?'——':fccBound??fcc('rawFcc'),lockedCapacity:locked,soh:number(positive(info.soh),'%'),rawSoh:noCompensation?'——':number(positive(info.rawSoh),'%',2),cutoffMv:number(info.cutoffMv,'mV'),floatVoltageMaxMv:number(info.floatVoltageMaxMv,'mV'),tailRm:number(positive(info.tailRm),'mAh')};
+  const locked=lockedCapacityText(info.qmax,info.lockedCapacity,fccAbove);
+  const values={qmax:ratio(positive(info.qmax),info.designCapacity),fcc:uncompensatedFccBound??fcc('fcc'),rawFcc:noCompensation?'——':rawFccBound??fcc('rawFcc'),lockedCapacity:locked,soh:number(positive(info.soh),'%'),rawSoh:noCompensation?'——':number(positive(info.rawSoh),'%',2),cutoffMv:number(info.cutoffMv,'mV'),floatVoltageMaxMv:number(info.floatVoltageMaxMv,'mV'),tailRm:number(positive(info.tailRm),'mAh')};
   return{values,referenceKey};
 }
 export class BatteryHistoryPanel{

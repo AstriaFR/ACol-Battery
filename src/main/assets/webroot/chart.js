@@ -279,7 +279,11 @@ export function smoothPath(ctx,points,quantized=false,connect=false){
     ctx.bezierCurveTo(a[0]+dx,a[1]+m[i]*dx,b[0]-dx,b[1]-m[i+1]*dx,...b);
   }
 }
-function traceScreenSections(ctx,points,boundaries){
+function isScreenOffSection(from,end,spans){
+  const mid=(from+end)/2;
+  return spans.some(([start,stop])=>mid>=start&&mid<=stop);
+}
+function traceScreenSections(ctx,points,boundaries,screenOffSpans=[]){
   const first=points[0][0],last=points.at(-1)[0];
   let from=first,index=0,connect=false;
   // Extend each side with its own value up to the recorded transition.
@@ -287,9 +291,17 @@ function traceScreenSections(ctx,points,boundaries){
     const start=index;
     while(index<points.length&&points[index][0]<to)index++;
     if(index>start){
-      const section=points.slice(start,index),head=section[0],tail=section.at(-1),end=Math.min(to,last);
-      if(from<head[0])section.unshift([from,head[1]]);
-      if(end>tail[0])section.push([end,tail[1]]);
+      const raw=points.slice(start,index),end=Math.min(to,last);
+      let section;
+      if(screenOffSpans.length&&isScreenOffSection(from,end,screenOffSpans)){
+        const value=raw.reduce((sum,point)=>sum+point[1],0)/raw.length;
+        section=end>from?[[from,value],[end,value]]:[[from,value]];
+      }else{
+        section=raw;
+        const head=section[0],tail=section.at(-1);
+        if(from<head[0])section.unshift([from,head[1]]);
+        if(end>tail[0])section.push([end,tail[1]]);
+      }
       smoothPath(ctx,section,false,connect);
       connect=true;
     }
@@ -457,7 +469,8 @@ export class Chart{
     if(!points.length)return;
     if(this.kind==='discharge'&&!this.fast&&this.screenTransitions&&signal.key==='voltage'){
       const [from,to]=this.window,pixelsPerMs=(this.width-this.left-this.right)/(to-from);
-      traceScreenSections(ctx,points,this.screenTransitions.map(x=>this.left+(x-from)*pixelsPerMs));
+      const toPixel=x=>this.left+(x-from)*pixelsPerMs;
+      traceScreenSections(ctx,points,this.screenTransitions.map(toPixel),(this.screenOffSpans??[]).map(([a,b])=>[toPixel(a),toPixel(b)]));
       return;
     }
     if(this.kind==='discharge'&&!this.fast&&signal.key==='power'){

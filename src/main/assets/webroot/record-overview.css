@@ -10,6 +10,10 @@
 #detailScroll .record-detail-heading h2{display:flex;align-items:center;gap:7px;font-size:21px;letter-spacing:-.3px}
 #detail .record-detail-heading h2::before{content:'';width:4px;height:18px;flex:none;border-radius:3px;background:var(--detail-accent);opacity:.75}
 #detailScroll .record-detail-heading button{border-radius:8px;padding:5px 5px 5px 0}
+#detailScroll .record-detail-heading .detail-favorite{flex:none;width:32px;height:32px;min-height:32px;padding:0;border-radius:8px}
+#detailScroll .record-detail-heading .detail-favorite svg{width:18px;height:18px}
+#detailScroll .record-detail-heading .detail-favorite[aria-pressed=true]{color:#d99316}
+:root[data-theme=dark] #detailScroll .record-detail-heading .detail-favorite[aria-pressed=true]{color:#f0be52}
 #detail .record-detail-state{padding:4px 7px;border-radius:8px;font-size:10px;background:var(--telemetry-neutral);color:var(--muted)}
 #detail .record-detail-head[data-active="1"] .record-detail-state{color:var(--detail-accent);background:var(--detail-wash)}
 #detail .record-detail-dates{gap:8px;margin-top:10px;background:color-mix(in srgb,var(--detail-accent) 5%,var(--plot-bg));border-radius:10px}

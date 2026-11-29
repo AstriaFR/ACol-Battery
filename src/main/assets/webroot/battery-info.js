@@ -30,6 +30,35 @@ export function isBatteryUncompensated(info){
   const selected=selectCoefficientRow(rows,cutoff);
   return !selected||(selected.fccOffset===0&&selected.sohOffset===0);
 }
+function compensatedSohValue(rawSoh,offset){
+  return Math.min(100,rawSoh+Math.trunc(rawSoh*offset/100));
+}
+function estimateRawSohForTier(soh,offset){
+  if(!finite(soh)||soh<=0||soh>100)return null;
+  for(let raw=100;raw>0;raw--)if(compensatedSohValue(raw,offset)===soh)return raw;
+  if(soh>=100||offset<=0)return null;
+  for(let upper=2;upper<=100;upper++){
+    const above=compensatedSohValue(upper,offset);
+    if(above<=soh)continue;
+    const below=compensatedSohValue(upper-1,offset);
+    return below<soh?upper-1+(soh-below)/(above-below):null;
+  }
+  return null;
+}
+export function isUncompensatedFccLimited(info){
+  const cutoff=info?.cutoffMv,design=info?.designCapacity,soh=info?.soh,fcc=info?.fcc;
+  if(!finite(cutoff)||cutoff<=0||!finite(design)||design<=0||!finite(soh)||soh<=0||!finite(fcc)||fcc<=0)return false;
+  if(info?.compensationFloorConfirmed===true||!isBatteryUncompensated(info))return false;
+  const lowestRow=validCoefficientRows(info?.coefficients).find(row=>row.cutoffMv>0);
+  if(!lowestRow||cutoff>=lowestRow.cutoffMv||lowestRow.fccOffset<=0)return false;
+  const rawSoh=estimateRawSohForTier(soh,lowestRow.sohOffset);
+  if(!finite(rawSoh)||rawSoh<=0)return false;
+  const whole=Math.trunc(rawSoh);
+  const offset=Math.trunc(lowestRow.fccOffset*whole/100);
+  const nextOffset=Math.trunc(lowestRow.fccOffset*(whole+1)/100);
+  const expected=Math.round(design-offset-(nextOffset-offset)*(rawSoh-whole));
+  return expected>0&&Math.abs(fcc-expected)/expected<0.003;
+}
 export function lockedCapacityText(qmax,capacity,fccAbove){
   if(!finite(qmax)||qmax<=0)return '—';
   const bounded=finite(fccAbove)&&fccAbove>0;
@@ -131,11 +160,12 @@ export class BatteryInfoPanel{
       this.field('qmax',capacityRatio(info.qmax,info.designCapacity));
       const cutoffKnown=finite(info.cutoffMv)&&info.cutoffMv>0,noCompensation=isBatteryUncompensated(info);
       if(noCompensation)for(const key of['rawFcc','rawSoh'])this.field(key,'——');
-      const fccBound=cutoffKnown&&!noCompensation?rawFccBoundText(info.rawFccAbove):null;
-      if(fccBound)this.field('rawFcc',fccBound);
       const referenceKey=noCompensation?'fcc':'rawFcc',referenceFcc=info[referenceKey];
+      const fccAbove=cutoffKnown?(!noCompensation?info.rawFccAbove:isUncompensatedFccLimited(info)?info.fcc:null):null;
+      const fccBound=rawFccBoundText(fccAbove);
+      if(fccBound)this.field(referenceKey,fccBound);
       const lockedCapacity=finite(info.qmax)&&finite(referenceFcc)&&referenceFcc>0?info.qmax-referenceFcc:null;
-      this.field('lockedCapacity',lockedCapacityText(info.qmax,lockedCapacity,fccBound?info.rawFccAbove:null));
+      this.field('lockedCapacity',lockedCapacityText(info.qmax,lockedCapacity,fccBound?fccAbove:null));
       const showReference=cutoffKnown&&(fccBound!==null||finite(referenceFcc)&&referenceFcc>0);
       for(const key of ['fcc','rawFcc'])
         this.panel.querySelector(`[data-info="${key}"]`).classList.toggle('battery-near-actual',showReference&&key===referenceKey);

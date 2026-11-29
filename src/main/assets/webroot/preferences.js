@@ -24,3 +24,33 @@ export function saveSelection(kind,enabled,available){
   try{localStorage.setItem(prefix+kind,JSON.stringify(available.filter(key=>enabled.has(key))));return true;}
   catch{return false;}
 }
+const favoritesKey='battery_curves.favorites.v1';
+export function loadFavorites(){
+  try{
+    const stored=JSON.parse(localStorage.getItem(favoritesKey));
+    if(Array.isArray(stored))return new Set(stored.filter(id=>Number.isSafeInteger(id)&&id>0));
+  }catch{}
+  return new Set();
+}
+export function saveFavorites(ids){
+  try{localStorage.setItem(favoritesKey,JSON.stringify([...ids].filter(id=>Number.isSafeInteger(id)&&id>0).sort((a,b)=>a-b)));return true;}
+  catch{return false;}
+}
+export function isFavoriteRecord(id){
+  return Number.isSafeInteger(id)&&id>0&&loadFavorites().has(id);
+}
+export function toggleFavoriteRecord(id){
+  if(!Number.isSafeInteger(id)||id<=0)return false;
+  const ids=loadFavorites();
+  const next=!ids.has(id);
+  if(next)ids.add(id);else ids.delete(id);
+  saveFavorites(ids);
+  return next;
+}
+export function removeFavoriteRecord(id){
+  if(!Number.isSafeInteger(id)||id<=0)return false;
+  const ids=loadFavorites();
+  if(!ids.delete(id))return false;
+  saveFavorites(ids);
+  return true;
+}

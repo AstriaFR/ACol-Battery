@@ -27,6 +27,12 @@ public final class BatteryHistorySnapshotTest {
   bounded.put("nearActual",new JSONArray().put("qmax"));
   check(BatteryHistorySnapshot.fccLowerBound(bounded)==5700);
   check(BatteryHistorySnapshot.fccLowerBound(low)==null);
+  JSONObject limitedSource=new JSONObject().put("qmax",6002).put("fcc",5728).put("rawFcc",JSONObject.NULL).put("soh",99).put("rawSoh",JSONObject.NULL).put("cutoffMv",2850).put("designCapacity",6500).put("noCompensation",true).put("compensationFloorConfirmed",false).put("coefficients",new JSONArray().put(new JSONObject().put("cutoffMv",3000).put("fccOffset",800).put("sohOffset",3)));
+  JSONObject limitedSaved=BatteryHistorySnapshot.capture(limitedSource);
+  check(limitedSaved.getBoolean("noCompensation")&&limitedSaved.getInt("fccAbove")==5728&&limitedSaved.isNull("lockedCapacity")&&green(limitedSaved,"fcc")&&BatteryHistorySnapshot.fccLowerBound(limitedSaved)==5728);
+  limitedSource.put("compensationFloorConfirmed",true);
+  JSONObject confirmedFloor=BatteryHistorySnapshot.capture(limitedSource);
+  check(!confirmedFloor.has("fccAbove")&&BatteryHistorySnapshot.fccLowerBound(confirmedFloor)==null);
   JSONObject missing=BatteryHistorySnapshot.capture(new JSONObject());check(missing.isNull("qmax")&&missing.isNull("lockedCapacity")&&missing.getJSONArray("nearActual").length()==0);
   source.put("tailRm",6040);
   JSONObject manual=BatteryHistorySnapshot.capture(source);

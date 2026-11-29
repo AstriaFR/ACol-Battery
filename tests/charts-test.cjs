@@ -225,7 +225,10 @@ const{Chart}=await import(pathToFileURL(path.join(__dirname,'../src/main/assets/
  assert.equal(hit(100,0,missing),true,'discharge voltage spans missing values');
  chart.window=[170,230];chart.screenTransitions=[120,280];
  assert.equal(hit(200,0,missing,[missing[1]]),true,'voltage stays continuous within a zoomed screen phase without samples');
- chart.window=[0,400];chart.screenTransitions=null;
+ chart.window=[0,400];chart.screenTransitions=[100,300];chart.screenOffSpans=[[100,300]];
+ const offSamples=[row(0,100),row(50,110),row(150,50),row(250,40),row(350,120),row(400,130)];
+ assert.equal(hit(200,45,offSamples),true,'discharge voltage draws a flat two-point plateau across screen-off spans');
+ chart.screenTransitions=null;chart.screenOffSpans=[];
  chart.kind='charge';const gap=[row(0,0),row(200,200,1),row(400,0)];
  assert.equal(hit(100,125,gap),false,'charging gaps must not be joined');
  chart.kind='discharge';assert.equal(hit(100,125,gap),true,'ordinary discharge intentionally reconnects gaps');

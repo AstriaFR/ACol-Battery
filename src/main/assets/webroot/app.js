@@ -6,6 +6,7 @@ import{installLineFitting}from'./fit-lines.js?v=acol-2.2s';
 import{exec,validateApiArgs,fullScreen,cancelTopDialog,readAppIcons,requestDischargeNotificationPermission}from'./root-bridge.js?v=acol-2.2s';
 import{LiveChannel,DETAIL_WATCH_MODE,BATTERY_INFO_WATCH_MODE,HOME_WATCH_MODE,SETTINGS_WATCH_MODE,SUMMARY_WATCH_MODE,LIVE_READING_REFRESH_MS}from'./live-channel.js?v=acol-2.2s';
 import{DEFAULT_SETTINGS,setChartSettings}from'./config.js?v=acol-2.2s';
+import{isFavoriteRecord}from'./preferences.js?v=acol-2.2s';
 import{SettingsPanel}from'./settings-panel.js?v=acol-2.2s';
 import{BatteryInfoPanel}from'./battery-info.js?v=acol-2.2s';
 import{ThemeController}from'./theme.js?v=acol-2.2s';
@@ -81,7 +82,7 @@ function showPendingPanel(id,record){
   closePendingPanel();const root=$(id),status=document.createElement('div');
   status.className='small panel-loading-status';status.setAttribute('role','status');status.textContent='正在加载…';
   if(id==='detail'){
-    root.dataset.recordPending='';renderRecordHeading(record);$('detailScroll').scrollTop=0;
+    root.dataset.recordPending='';renderRecordHeading(record);const fav=$('detailFavorite');if(fav){const on=Number.isSafeInteger(record?.id)&&record.id>0&&isFavoriteRecord(record.id);fav.disabled=!(Number.isSafeInteger(record?.id)&&record.id>0);fav.setAttribute('aria-pressed',String(on));fav.setAttribute('aria-label',on?'取消收藏':'收藏记录');fav.title=on?'取消收藏':'收藏记录';}$('detailScroll').scrollTop=0;
     if(record){
       status.classList.add('record-entry-summary');status.replaceChildren();
       const elapsed=record.end_elapsed-record.start_elapsed;
@@ -98,7 +99,7 @@ const loadDetail=lazyPanel(async()=>{
   const{createRecordDetail}=await importDetail();
   const panel=createRecordDetail({api,liveChannel,toast,fullScreen,readAppIcons,
     beforeOpen(){usageDetails?.close();batteryHistory?.close();batteryPanel.close();},
-    onShow(){if(pendingPanel?.root===$('detail'))closePendingPanel(false);syncTheme();},onRefresh:()=>schedulePoll(0),onSettings:applySettings});
+    onShow(){if(pendingPanel?.root===$('detail'))closePendingPanel(false);syncTheme();},onRefresh:()=>schedulePoll(0),onSettings:applySettings,onFavoriteChange:()=>recordsView.syncFavorites()});
   panel.setStatus(lastStatus);panel.setSettings(uiSettings);panel.bind();return detailPage=panel;
 });
 async function openRecord(id,record){

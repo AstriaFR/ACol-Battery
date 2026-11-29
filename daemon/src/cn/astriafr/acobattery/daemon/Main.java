@@ -1949,10 +1949,7 @@ public final class Main {
         }
         o.put("raw",raw);
         store.signalRanges(o,id,from,to,raw);
-        boolean approximate=raw&&preview&&o.getLong("windowCount")>2400;
-        if(raw&&!approximate)store.rawPoints(o,id,from,to,p.optLong(4,-1));
-        else o.put("points",store.points(id,from,to,budget,raw));
-        if(approximate)o.put("preview",true);
+        store.rawPoints(o,id,from,to,p.optLong(4,-1));
         o.put("columns",new JSONArray(new String[]{"x","rm","pct","current","voltage","power","quality","interval_ms","cell1","cell2","temp","energy","online","wall","ram","ramTotal"}));
         return o;
     }

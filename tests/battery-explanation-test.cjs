@@ -3,7 +3,7 @@ const{pathToFileURL}=require('node:url');
 
 (async()=>{
   const root=path.join(__dirname,'../src/main/assets/webroot/');
-  const{BatteryInfoPanel,isBatteryUncompensated,selectCoefficientRow,validCoefficientRows}=await import(pathToFileURL(path.join(root,'battery-info.js')).href);
+  const{BatteryInfoPanel,isBatteryUncompensated,isUncompensatedFccLimited,selectCoefficientRow,validCoefficientRows}=await import(pathToFileURL(path.join(root,'battery-info.js')).href);
   const scroller={scrollTop:137};
   let shown=false,focusOptions=null;
   const explanation={
@@ -74,6 +74,25 @@ const{pathToFileURL}=require('node:url');
     const rendered=dom.get('batteryCoefficientRows').children;
     assert.equal(rendered.length,1);
     assert.equal(rendered[0].className,'');
+  }
+
+  // Below the device's minimum tier without 200 mAh floor confirmation:
+  // reverse-calculate using designCapacity as FCC and actual SOH at the lowest tier;
+  // when within 0.3% of actual FCC, mark FCC with ＞ and locked capacity with ＜.
+  {
+    const{p,fields}=makeInfoPanel();
+    const limitedInfo={cycles:526,qmax:6002,fcc:5728,rawFcc:null,soh:99,rawSoh:null,cutoffMv:2850,designCapacity:6500,noCompensation:true,compensationFloorConfirmed:false,coefficients:[{cutoffMv:3000,fccOffset:800,sohOffset:3}]};
+    assert.equal(isUncompensatedFccLimited(limitedInfo),true);
+    p.update({status:{reading:{}},batteryInfo:limitedInfo});
+    assert.equal(fields.get('rawFcc').textContent,'——');
+    assert.equal(fields.get('rawSoh').textContent,'——');
+    assert.equal(fields.get('fcc').textContent,'＞5,728 mAh');
+    assert.equal(fields.get('fcc').classList.contains('battery-near-actual'),true);
+    assert.equal(fields.get('lockedCapacity').textContent,'＜274 mAh');
+    // Confirmed 200 mAh compensation floor must not trigger the uncompensated cap heuristic.
+    assert.equal(isUncompensatedFccLimited({...limitedInfo,compensationFloorConfirmed:true}),false);
+    // Difference >= 0.3% must not trigger (expected=5724, 0.3% ≈ 17.17 mAh).
+    assert.equal(isUncompensatedFccLimited({...limitedInfo,fcc:5706}),false);
   }
 
   // Unreadable/empty table: raw fields stay '—'.

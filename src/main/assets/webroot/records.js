@@ -1,5 +1,6 @@
 import{compareRecords,recordRank}from'./live-channel.js?v=acol-2.2s';
 import{valid,duration,recordFast,fmt,recordChanges,pad2,stampList,reasons,el,longPressFeedback}from'./record-display.js?v=acol-2.2s';
+import{loadFavorites,removeFavoriteRecord}from'./preferences.js?v=acol-2.2s';
 const $=id=>document.getElementById(id);
 const nextFrame=callback=>typeof requestAnimationFrame==='function'?requestAnimationFrame(callback):callback();
 const summaryFields=['id','kind','start_wall','start_elapsed','end_elapsed','pct_start','pct_end','rm_start','rm_end','fast_seconds','cell_count','reason'];
@@ -8,7 +9,7 @@ const summaryFields=['id','kind','start_wall','start_elapsed','end_elapsed','pct
 export function createRecords(options){
   const{api,liveChannel,toast,getSettings,getStatus,getDetail,openRecord,onKindChange,pauseRemaining,onDialogClose,onDeleted,onRefresh}=options;
   let records=[],kind='all',total=0,totalRecords=0,loading=false,recordsReady=false;
-  let listDue=true,lastListAt=0,listSelection=0,monthFilter=null,filterYear=0,filterMonth=0,filterBusy=false,filterRequest=0;
+  let listDue=true,lastListAt=0,listSelection=0,monthFilter=null,filterYear=0,filterMonth=0,favoriteOnly=false,favorites=loadFavorites(),filterBusy=false,filterRequest=0;
   let displayKey=null,loadedVersion=null,cacheOnly=false,renderVersion=0,rendering=false,painted=null;
   let revealedRecordId=null,deleteTarget=null,homeActiveRecord=null,bound=false;
   const filteredLists=new Map(),writtenSnapshots=new Map();
@@ -35,8 +36,19 @@ export function createRecords(options){
     part('rect',{x:10.6,y:8.1,width:2.8,height:1,rx:.5,fill:'currentColor',opacity:'.5'});
     node.replaceChildren(svg);
   }
+  function favoriteStarIcon(){
+    const badge=el('span',undefined,'record-favorite-star');
+    badge.setAttribute('aria-label','已收藏');
+    const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg');
+    svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('aria-hidden','true');
+    const path=document.createElementNS(ns,'path');
+    path.setAttribute('d','m12 3.4 2.66 5.39 5.95.86-4.3 4.2 1.01 5.93L12 16.98l-5.32 2.8 1.01-5.93-4.3-4.2 5.95-.86Z');
+    svg.append(path);badge.append(svg);return badge;
+  }
   function updateRecordTitle(title,r){
-    title.replaceChildren(el('span',stampList(r.start_wall),'record-start-time record-date'));
+    const nodes=[el('span',stampList(r.start_wall),'record-start-time record-date')];
+    if(favorites.has(r.id))nodes.push(favoriteStarIcon());
+    title.replaceChildren(...nodes);
   }
   function updateRecordMeta(meta,r){
     const state=el('span',reasons[r.reason]??(r.active?'记录中':'记录结束'),'record-state');
@@ -68,8 +80,8 @@ export function createRecords(options){
     const change=recordChanges(r).primary,value=delta.querySelector('.delta-value');
     renderRecordPrimary(value,change,r);
   }
-  function filteredList(){return !!monthFilter||kind!=='all';}
-  function filterKey(){return[kind,monthFilter?.year??0,monthFilter?.month??0,Number($('showSmall').checked),getSettings().hidePct].join('.');}
+  function filteredList(){return !!monthFilter||kind!=='all'||favoriteOnly;}
+  function filterKey(){return[kind,monthFilter?.year??0,monthFilter?.month??0,Number(favoriteOnly),Number($('showSmall').checked),getSettings().hidePct].join('.');}
   function warmList(){
     const key=filterKey(),selection=listSelection;
     if(recordsReady||typeof window.AcoNative?.readRecordListCache!=='function')return;
@@ -129,8 +141,13 @@ export function createRecords(options){
           while(filteredLists.size>12)filteredLists.delete(filteredLists.keys().next().value);
         }else records=(reset?liveChannel.replaceHead(small,data,getSettings().hidePct):liveChannel.appendList(small,data)).records;
         total=data.total;totalRecords=data.totalRecords??totalRecords;recordsReady=true;cacheOnly=false;displayKey=key;loadedVersion=data.listVersion;renderRecords();
-        if(reset)saveList(key,data);
-        listDue=false;lastListAt=Date.now();return true;
+        if(reset&&!favoriteOnly)saveList(key,data);
+        listDue=false;lastListAt=Date.now();
+        if(favoriteOnly&&records.length<total&&data.records.length>0&&records.filter(row=>favorites.has(row.id)).length<40){
+          filterBusy=loading=false;
+          return loadList(false);
+        }
+        return true;
       }
     }catch(e){if(id===filterRequest)toast(e.message);return false;}
     finally{if(id===filterRequest)filterBusy=loading=false;}
@@ -156,18 +173,20 @@ export function createRecords(options){
   }
   function renderRecords(){
     if(!listVisible())return;
+    const favoriteSig=[...favorites].join(',');
     if(!rendering&&painted?.rows===records&&painted.key===displayKey&&painted.total===total
-      &&painted.totalRecords===totalRecords&&painted.ready===recordsReady&&painted.cacheOnly===cacheOnly)return;
+      &&painted.totalRecords===totalRecords&&painted.ready===recordsReady&&painted.cacheOnly===cacheOnly&&painted.favoriteSig===favoriteSig)return;
     const version=++renderVersion;
-    const finish=()=>{rendering=false;painted={rows:records,key:displayKey,total,totalRecords,ready:recordsReady,cacheOnly};};
-    const list=$('records'),shown=records,scroller=$('recordsPage').querySelector('.record-scroll');
+    const finish=()=>{rendering=false;painted={rows:records,key:displayKey,total,totalRecords,ready:recordsReady,cacheOnly,favoriteSig};};
+    const list=$('records'),shown=favoriteOnly?records.filter(row=>favorites.has(row.id)):records,scroller=$('recordsPage').querySelector('.record-scroll');
     const existing=new Map([...list.children].filter(row=>row.dataset.recordId).map(row=>[Number(row.dataset.recordId),row]));
     const ids=new Set(shown.map(row=>row.id));
     for(const [id,node]of existing)if(!ids.has(id))node.remove();
-    $('recordCount').textContent=recordsReady?(filteredList()?`${total}/共${totalRecords}条`:`共${totalRecords}条`):'';
+    const shownCount=favoriteOnly?shown.length:total;
+    $('recordCount').textContent=recordsReady?(filteredList()?`${shownCount}/共${totalRecords}条`:`共${totalRecords}条`):'';
     $('more').hidden=true;
     if(!shown.length){
-      const empty=list.querySelector('.empty')??el('div',undefined,'empty'),text=recordsReady?`暂无记录，可勾选“显示 ≤${getSettings().hidePct}%”。`:'正在读取记录…';
+      const empty=list.querySelector('.empty')??el('div',undefined,'empty'),text=recordsReady?(favoriteOnly?($('showSmall').checked?'暂无收藏记录。':`暂无收藏记录，可勾选“显示 ≤${getSettings().hidePct}%”。`):`暂无记录，可勾选“显示 ≤${getSettings().hidePct}%”。`):'正在读取记录…';
       if(empty.textContent!==text)empty.textContent=text;
       if(!empty.parentElement)list.append(empty);
       finish();
@@ -192,7 +211,7 @@ export function createRecords(options){
   }
   function updateRecordRow(row,r){
     row.dataset.active=r.active?'1':'0';row.classList.toggle('game-record',recordFast(r));
-    const content=[r.kind,r.pct_start,r.pct_end,r.start_wall,r.start_elapsed,r.end_elapsed,r.reason,r.rm_start,r.rm_end,r.fast_seconds].join('|');
+    const content=[r.kind,r.pct_start,r.pct_end,r.start_wall,r.start_elapsed,r.end_elapsed,r.reason,r.rm_start,r.rm_end,r.fast_seconds,favorites.has(r.id)?1:0].join('|');
     if(row.dataset.content!==content){
       renderRecordIcon(row.querySelector('.icon'),r);updateRecordTitle(row.querySelector('.info strong'),r);
       updateRecordMeta(row.querySelector('.info small'),r);
@@ -260,7 +279,7 @@ export function createRecords(options){
     const lastStatus=getStatus();
     homeActiveRecord=r;
     const host=$('homeActive'),button=$('homeActiveOpen');
-    const signature=[lastStatus?.recordingEnabled,r?.id,r?.kind,r?.pct_start,r?.pct_end,r?.rm_start,r?.rm_end,r?.end_elapsed,r?.fast_seconds].join('|');
+    const signature=[lastStatus?.recordingEnabled,r?.id,r?.kind,r?.pct_start,r?.pct_end,r?.rm_start,r?.rm_end,r?.end_elapsed,r?.fast_seconds,r&&favorites.has(r.id)?1:0].join('|');
     if(host.dataset.content===signature)return;host.dataset.content=signature;button.disabled=!r;
     const card=$('homeActiveCard');card.className='record-row record'+(r?' '+r.kind+(recordFast(r)?' game-record':''):'');
     if(!r){
@@ -283,7 +302,7 @@ export function createRecords(options){
     const target=deleteTarget;if(!target)return;
     $('confirmDelete').disabled=true;
     try{
-      const result=await api('delete',target.id);liveChannel.forgetRecord(target,result.listVersion??0);onDeleted(target.id);
+      const result=await api('delete',target.id);liveChannel.forgetRecord(target,result.listVersion??0);removeFavoriteRecord(target.id);favorites=loadFavorites();onDeleted(target.id);
       ++listSelection;++filterRequest;filterBusy=loading=false;loadedVersion=null;filteredLists.clear();
       clearSnapshots();
       if(records.some(r=>r.id===target.id))total=Math.max(0,total-1);
@@ -341,13 +360,22 @@ export function createRecords(options){
     $('monthUp').onclick=()=>{filterMonth=filterMonth%12+1;renderDateFilter();};
     $('monthDown').onclick=()=>{filterMonth=filterMonth===1?12:filterMonth-1;renderDateFilter();};
     $('applyMonth').onclick=()=>selectMonth(filterYear,filterMonth);
+    const favFilter=$('filterFavorite');
+    if(favFilter)favFilter.onclick=()=>{
+      favoriteOnly=!favoriteOnly;favorites=loadFavorites();
+      favFilter.setAttribute('aria-pressed',String(favoriteOnly));
+      favFilter.setAttribute('aria-label',favoriteOnly?'取消仅看收藏':'仅看收藏记录');
+      favFilter.title=favoriteOnly?'取消仅看收藏':'仅看收藏记录';
+      selectRecords();
+    };
     $('showSmall').onchange=selectRecords;
     for(const button of document.querySelectorAll('[data-kind]'))button.onclick=()=>selectKind(button.dataset.kind);
     $('more').onclick=more;
     const scroller=$('recordsPage').querySelector('.record-scroll');
     scroller.addEventListener('scroll',()=>{if(options.getTab()==='records'&&!$('appShell').hidden&&!loading&&!filterBusy&&!$('more').hidden&&scroller.scrollTop>0&&scroller.scrollHeight-scroller.scrollTop-scroller.clientHeight<=60)more();},{passive:true});
   }
-  return{bind,refresh,pollRequest,receive,render:renderRecords,selectKind,selectMonth,cancelMonth:cancelMonthFilter,more,
+  function syncFavorites(){favorites=loadFavorites();painted=null;if(homeActiveRecord)renderHomeActive(homeActiveRecord);if(listVisible()){if(favoriteOnly)selectRecords();else renderRecords();}}
+  return{bind,refresh,pollRequest,receive,render:renderRecords,selectKind,selectMonth,cancelMonth:cancelMonthFilter,syncFavorites,more,
     open(){
       const key=filterKey();if(displayKey!==null&&displayKey!==key){selectRecords();return;}
       displayKey=key;renderRecords();warmList();if(listNeedsRefresh())loadList(true);
