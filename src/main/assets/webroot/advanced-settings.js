@@ -72,6 +72,7 @@ export function createAdvancedPage(api,keypad){
     row.append(name,value);
     row.hidden=field!==modeReading;
     if(field===batteryTypeReading)row.className='advanced-battery-type';
+    if(field.key==='FV_DEC')row.classList.add('advanced-reading-accent');
     list.append(row);
     rows.set(field,{row,value});
   }

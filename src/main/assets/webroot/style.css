@@ -806,6 +806,7 @@ button.page-home{display:inline-flex;align-items:center;justify-content:center;f
 .advanced-readings>div,.advanced-field{display:flex;align-items:center;justify-content:space-between}
 .advanced-readings>div{min-height:24.8px;gap:6.4px}
 .advanced-readings>div:not([hidden])~div{border-top:1px solid var(--line)}
+.advanced-readings>div:not([hidden]).advanced-reading-accent{border-top-color:var(--charge)}
 .advanced-readings:not([hidden])+.advanced-readings{border-top:1px solid var(--charge)}
 .advanced-readings dt{color:var(--muted);font-size:11px;overflow-wrap:anywhere}
 .advanced-readings dd{margin:0;white-space:nowrap;font-size:12px;font-weight:600;font-variant-numeric:tabular-nums}

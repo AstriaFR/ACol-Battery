@@ -57,7 +57,7 @@ export function isUncompensatedFccLimited(info){
   const offset=Math.trunc(lowestRow.fccOffset*whole/100);
   const nextOffset=Math.trunc(lowestRow.fccOffset*(whole+1)/100);
   const expected=Math.round(design-offset-(nextOffset-offset)*(rawSoh-whole));
-  return expected>0&&Math.abs(fcc-expected)/expected<0.003;
+  return expected>0&&Math.abs(fcc-expected)/expected<0.005;
 }
 export function lockedCapacityText(qmax,capacity,fccAbove){
   if(!finite(qmax)||qmax<=0)return '—';

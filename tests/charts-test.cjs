@@ -226,8 +226,13 @@ const{Chart}=await import(pathToFileURL(path.join(__dirname,'../src/main/assets/
  chart.window=[170,230];chart.screenTransitions=[120,280];
  assert.equal(hit(200,0,missing,[missing[1]]),true,'voltage stays continuous within a zoomed screen phase without samples');
  chart.window=[0,400];chart.screenTransitions=[100,300];chart.screenOffSpans=[[100,300]];
- const offSamples=[row(0,100),row(50,110),row(150,50),row(250,40),row(350,120),row(400,130)];
- assert.equal(hit(200,45,offSamples),true,'discharge voltage draws a flat two-point plateau across screen-off spans');
+ const offSamples=[row(0,100),row(50,110),row(200,50),row(300,40),row(350,120),row(400,130)];
+ offSamples[2][7]=100;offSamples[3][7]=100;
+ assert.equal(hit(150,50,offSamples),true,'first screen-off voltage interval draws a flat segment between its start and end');
+ assert.equal(hit(250,45,offSamples),true,'adjacent screen-off voltage interval omits its leading point and connects smoothly from the previous interval');
+ const spillover=[row(0,100),row(105,110),row(205,50),row(300,40),row(350,120)];
+ spillover[1][7]=30;spillover[2][7]=100;spillover[3][7]=95;
+ assert.equal(hit(155,50,spillover),true,'first screen-off interval keeps its leading point even after a screen-on spillover sample');
  chart.screenTransitions=null;chart.screenOffSpans=[];
  chart.kind='charge';const gap=[row(0,0),row(200,200,1),row(400,0)];
  assert.equal(hit(100,125,gap),false,'charging gaps must not be joined');

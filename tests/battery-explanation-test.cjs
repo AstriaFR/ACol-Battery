@@ -78,7 +78,7 @@ const{pathToFileURL}=require('node:url');
 
   // Below the device's minimum tier without 200 mAh floor confirmation:
   // reverse-calculate using designCapacity as FCC and actual SOH at the lowest tier;
-  // when within 0.3% of actual FCC, mark FCC with ＞ and locked capacity with ＜.
+  // when within 0.5% of actual FCC, mark FCC with ＞ and locked capacity with ＜.
   {
     const{p,fields}=makeInfoPanel();
     const limitedInfo={cycles:526,qmax:6002,fcc:5728,rawFcc:null,soh:99,rawSoh:null,cutoffMv:2850,designCapacity:6500,noCompensation:true,compensationFloorConfirmed:false,coefficients:[{cutoffMv:3000,fccOffset:800,sohOffset:3}]};
@@ -91,8 +91,8 @@ const{pathToFileURL}=require('node:url');
     assert.equal(fields.get('lockedCapacity').textContent,'＜274 mAh');
     // Confirmed 200 mAh compensation floor must not trigger the uncompensated cap heuristic.
     assert.equal(isUncompensatedFccLimited({...limitedInfo,compensationFloorConfirmed:true}),false);
-    // Difference >= 0.3% must not trigger (expected=5724, 0.3% ≈ 17.17 mAh).
-    assert.equal(isUncompensatedFccLimited({...limitedInfo,fcc:5706}),false);
+    // Difference >= 0.5% must not trigger (expected=5724, 0.5% ≈ 28.62 mAh).
+    assert.equal(isUncompensatedFccLimited({...limitedInfo,fcc:5695}),false);
   }
 
   // Unreadable/empty table: raw fields stay '—'.

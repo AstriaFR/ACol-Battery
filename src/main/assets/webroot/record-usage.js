@@ -14,12 +14,22 @@ const clock=hour=>`${String(hour).padStart(2,'0')}:00`;
 export class RecordUsagePanel extends ScreenTimePanel{
   constructor(api,options){
     super(api,{...options,onSwipe:()=>this.changeView()});
-    this.mode='energy';this.timeFormat=this.formatDuration;this.energyCache=new RecordEnergyCache();this.configure();
+    this.mode='energy';this.timeFormat=this.formatDuration;this.energyCache=new RecordEnergyCache();this.energyDayPeaks=new Map();this.energyPeak=0;this.energyScaleToken=0;this.energyScaleKey=null;this.configure();
     for(const dot of this.host.querySelectorAll('[data-record-chart]'))dot.onclick=()=>this.changeView(dot.dataset.recordChart);
   }
+  close(){
+    this.energyScaleToken++;this.energyScaleKey=null;
+    super.close();
+  }
   update(record,statsStamp){
-    if(this.record?.id!==record.id||this.record?.start_wall!==record.start_wall){this.mode='energy';this.configure();}
+    const recordChanged=this.record?.id!==record.id||this.record?.start_wall!==record.start_wall;
+    const revised=!recordChanged&&this.revision!==(record.app_revision??0);
+    if(recordChanged||revised){
+      this.energyDayPeaks.clear();this.energyPeak=0;this.energyScaleToken++;this.energyScaleKey=null;
+      if(recordChanged){this.mode='energy';this.configure();}
+    }
     super.update(record,statsStamp);
+    if(this.record&&this.mode==='energy')this.syncEnergyScale();
   }
   configure(){
     const energy=this.mode==='energy';this.formatDuration=energy?formatWh:this.timeFormat;
@@ -32,7 +42,7 @@ export class RecordUsagePanel extends ScreenTimePanel{
   changeView(mode=this.mode==='time'?'energy':'time'){
     if(!this.record||mode===this.mode||!['energy','time'].includes(mode))return;
     this.cancelPress();this.hideTip();this.token++;this.busyKey=null;this.dirty=false;this.force=false;
-    this.mode=mode;this.key=null;this.data=null;this.hourDetails=null;this.configure();this.load();
+    this.mode=mode;this.key=null;this.data=null;this.hourDetails=null;this.configure();this.load();if(this.mode==='energy')this.syncEnergyScale();
   }
   async remove(id){await Promise.all([this.cache.remove(id),this.energyCache.remove(id)]);}
   prune(){
@@ -40,9 +50,41 @@ export class RecordUsagePanel extends ScreenTimePanel{
     this.pruneAt=Date.now()+60000;
     this.pruning=(async()=>{for(const cache of [this.cache,this.energyCache])await cache.prune(this.api);})().catch(()=>{}).finally(()=>this.pruning=null);
   }
+  recordEnergyDayPeak(day,hours){
+    const dayPeak=Math.max(0,...(hours??[]));
+    this.energyDayPeaks.set(day,dayPeak);
+    let highest=0;
+    for(const value of this.energyDayPeaks.values())if(value>highest)highest=value;
+    const changed=highest!==this.energyPeak;
+    this.energyPeak=highest;
+    return changed;
+  }
+  syncEnergyScale(){
+    const record=this.record;
+    if(!record||this.mode!=='energy'||!(this.first<this.last))return;
+    const recordEnd=record.start_wall+Math.max(0,record.end_elapsed-record.start_elapsed);
+    const scaleKey=`${record.id}:${record.start_wall}:${this.revision}:${this.first}:${this.last}:${record.active?Math.floor(recordEnd/60000):recordEnd}`;
+    if(this.energyScaleKey===scaleKey)return;
+    this.energyScaleKey=scaleKey;
+    const token=++this.energyScaleToken;
+    const days=[];
+    for(let d=this.first;d<=this.last&&days.length<62;d=nextDay(d))days.push(d);
+    (async()=>{
+      for(const d of days){
+        if(token!==this.energyScaleToken||this.record?.id!==record.id||this.mode!=='energy')return;
+        if(d===this.day)continue;
+        try{
+          const end=Math.min(nextDay(d),recordEnd);
+          const entry=await this.energyCache.read(record,d,end,this.api);
+          if(token!==this.energyScaleToken||this.record?.id!==record.id||this.mode!=='energy')return;
+          if(this.recordEnergyDayPeak(d,entry.hours)&&this.data)this.draw(this.data);
+        }catch{}
+      }
+    })();
+  }
   chartScale(hours){
     if(this.mode!=='energy')return super.chartScale(hours);
-    const peak=Math.max(.03,...hours),step=10**Math.floor(Math.log10(peak/3));
+    const peak=Math.max(.03,this.energyPeak??0,...hours),step=10**Math.floor(Math.log10(peak/3));
     const maximum=Math.ceil(peak/(3*step))*3*step;
     // Three equal grid intervals, all readable to hundredths in the existing
     // narrow axis gutter; avoid repeating-decimal labels such as 0.0333.
@@ -65,6 +107,7 @@ export class RecordUsagePanel extends ScreenTimePanel{
       const coveredMs=entry.covered.reduce((n,value)=>n+value,0);
       this.hourDetails=entry.apps.map((values,hour)=>({rows:energyRows(values,entry.labels),known:entry.covered[hour]>0}));
       this.key=key;this.refreshAt=entry.partial||record.active&&day===this.last?Date.now()+60000:Infinity;
+      this.recordEnergyDayPeak(day,entry.hours);
       this.draw({hours:entry.hours,covered:entry.covered,totalMs:entry.hours.reduce((n,value)=>n+value,0),coveredMs,unknownMs:Math.max(0,end-from-coveredMs),rangeStart:from,rangeEnd:end});
     }catch{
       if(token!==this.token)return;this.key=key;this.refreshAt=Date.now()+60000;

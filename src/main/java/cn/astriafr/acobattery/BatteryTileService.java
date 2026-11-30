@@ -19,14 +19,17 @@ import org.json.JSONObject;
 /** A listening-only root connection. The independent recorder is never owned by this service. */
 public abstract class BatteryTileService extends TileService {
     private static final long REFRESH_MS=2000,RETRY_MS=5000;
-    protected abstract boolean gameMode();
+    protected boolean gameMode(){return false;}
+    protected String label(){return gameMode()?"游戏性能统计":"性能监视器";}
+    protected String statusCommand(){return "settings";}
+    protected QuickTileState readState(JSONObject status)throws IOException {return QuickTileState.read(status,gameMode());}
+    protected String toggleCommand(boolean enabled){return QuickTileState.command(gameMode(),enabled);}
     private final Handler ui=new Handler(Looper.getMainLooper());
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private volatile RootSession connection;
     private volatile boolean destroyed;
     private boolean listening,busy;private int queued=-1;private long generation;
     private final Runnable refresh=()->request(0);
-    private String label(){return gameMode()?"游戏性能统计":"性能监视器";}
     @Override public void onStartListening(){super.onStartListening();listening=true;generation++;request(0);}
     @Override public void onStopListening(){
         super.onStopListening();listening=false;generation++;ui.removeCallbacks(refresh);if(!busy)disconnect();
@@ -73,13 +76,13 @@ public abstract class BatteryTileService extends TileService {
         worker.execute(()->{
             QuickTileState state=null;String error=null;
             try{
-                RootSession root=connect(deadline);JSONObject status=root.api("settings");state=QuickTileState.read(status,gameMode());
+                RootSession root=connect(deadline);JSONObject status=root.api(statusCommand());state=readState(status);
                 OperationTimeout.remaining(deadline);
                 if(action>0){
                     if(!state.available)throw new IOException(state.subtitle);
                     boolean target=!state.enabled;
-                    root.api(QuickTileState.command(gameMode(),target));
-                    state=QuickTileState.read(root.api("settings"),gameMode());
+                    root.api(toggleCommand(target));
+                    state=readState(root.api(statusCommand()));
                     if(state.enabled!=target)throw new IOException("后台状态尚未切换，请重试");
                 }
             }catch(Exception failure){

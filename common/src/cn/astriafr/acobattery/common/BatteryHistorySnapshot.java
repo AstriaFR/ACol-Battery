@@ -68,7 +68,7 @@ public final class BatteryHistorySnapshot {
         long offset=(long)Math.round(lowestFccOffset)*whole/100;
         long nextOffset=(long)Math.round(lowestFccOffset)*(whole+1)/100;
         double expected=Math.round(design-offset-(nextOffset-offset)*(rawSoh-whole));
-        return expected>0&&Math.abs(fcc-expected)/expected<0.003;
+        return expected>0&&Math.abs(fcc-expected)/expected<0.005;
     }
     public static JSONObject capture(JSONObject info)throws JSONException {
         JSONObject out=new JSONObject();

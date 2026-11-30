@@ -1,4 +1,4 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="cn.astriafr.acobattery" android:versionCode="27300" android:versionName="2.7.3">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="cn.astriafr.acobattery" android:versionCode="27401" android:versionName="2.7.4">
   <uses-sdk android:minSdkVersion="33" android:targetSdkVersion="37"/>
   <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES"/>
   <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
@@ -15,6 +15,10 @@
       <meta-data android:name="android.service.quicksettings.TOGGLEABLE_TILE" android:value="true"/>
     </service>
     <service android:name=".PowerDisplayTileService" android:exported="true" android:label="性能监视器" android:icon="@drawable/tile_power" android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+      <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE"/></intent-filter>
+      <meta-data android:name="android.service.quicksettings.TOGGLEABLE_TILE" android:value="true"/>
+    </service>
+    <service android:name=".FastChargeTileService" android:exported="true" android:label="快速充电" android:icon="@drawable/tile_fast_charge" android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
       <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE"/></intent-filter>
       <meta-data android:name="android.service.quicksettings.TOGGLEABLE_TILE" android:value="true"/>
     </service>

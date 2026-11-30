@@ -294,8 +294,28 @@ function traceScreenSections(ctx,points,boundaries,screenOffSpans=[]){
       const raw=points.slice(start,index),end=Math.min(to,last);
       let section;
       if(screenOffSpans.length&&isScreenOffSection(from,end,screenOffSpans)){
-        const value=raw.reduce((sum,point)=>sum+point[1],0)/raw.length;
-        section=end>from?[[from,value],[end,value]]:[[from,value]];
+        section=[];
+        let prevX=null,prevOffEnd=null;
+        for(const point of raw){
+          const [x,y,intervalStart]=point;
+          const mostlyBefore=intervalStart!==undefined&&intervalStart<from&&(from-intervalStart)>(x-from);
+          if(x<=from+1e-6||mostlyBefore){
+            if(prevX===null&&from<x)section.push([from,y]);
+            section.push([x,y]);
+            prevX=x;
+            continue;
+          }
+          const segStart=prevOffEnd===null
+            ?Math.min(x,Math.max(from,prevX??from))
+            :Math.min(x,Math.max(from,prevOffEnd,intervalStart??prevOffEnd));
+          const adjacent=prevOffEnd!==null&&segStart<=prevOffEnd+1e-6;
+          if(!adjacent&&segStart<x)section.push([segStart,y]);
+          section.push([x,y]);
+          prevX=x;
+          prevOffEnd=x;
+        }
+        const tail=raw.at(-1);
+        if(end>tail[0])section.push([end,tail[1]]);
       }else{
         section=raw;
         const head=section[0],tail=section.at(-1);
@@ -450,7 +470,7 @@ export class Chart{
         let segment=[];const scale=this.scaleFor(s),continuous=continuousDischargeSignal(this.kind,this.fast,s.key);
         const hit=()=>{
           if(!segment.length)return false;
-          if(segment.length===1&&segment[0][2]===undefined)return Math.hypot(pixel-segment[0][0],y-segment[0][1])<=13;
+          if(segment.length===1&&(s.key!=='power'||segment[0][2]===undefined))return Math.hypot(pixel-segment[0][0],y-segment[0][1])<=13;
           ctx.beginPath();this.traceSignal(ctx,segment,s,scale);return ctx.isPointInStroke(pixel,y);
         };
         for(const row of this.signalWindow(s,visible)){
@@ -498,7 +518,7 @@ export class Chart{
     const x=this.left+(row[0]-from)*pixelsPerMs;
     const y=this.bottom-(scalePercent(row[s.index],scale)-this.axisLo)/((this.axisHi??100)-this.axisLo)*(this.bottom-this.top);
     // A discharge power sample is the mean for the interval ending at this point.
-    if(this.kind==='discharge'&&!this.fast&&s.key==='power'&&valid(row[7])&&row[7]>0)
+    if(this.kind==='discharge'&&!this.fast&&(s.key==='power'||s.key==='voltage')&&valid(row[7])&&row[7]>0)
       return[x,y,x-row[7]*pixelsPerMs];
     return[x,y];
   }
