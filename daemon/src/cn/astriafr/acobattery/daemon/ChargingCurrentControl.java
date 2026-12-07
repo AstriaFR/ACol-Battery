@@ -1,0 +1,163 @@
+package cn.astriafr.acobattery.daemon;
+
+/** Current regulation in protocol mA. Temperature is in tenths of a degree, voltage in cell mV. */
+final class ChargingCurrentControl {
+    static final int MIN_CURRENT=1000, MAX_CURRENT=15000, FINE_CURRENT_STEP=100;
+    static final long POLL_MS=1500;
+    private static final long MAX_GAP_MS=3*POLL_MS;
+    private static final int FAST_RISE=1000, RISE=400, THERMAL_STEP=200;
+    private static final int TEMPERATURE_BAND=10;
+    private static final int RESTART_CURRENT=1500;
+
+    private final Signal battery=new Signal(12),shell=new Signal(16),voltage=new Signal(5);
+    private VoltageLimits voltageLimits=VoltageLimits.STANDARD;
+    private long observedAt=-1,lastStepAt=-1,roomSince=-1;
+    private int lastDemand,lastOutput;
+
+    static final class VoltageLimits {
+        static final VoltageLimits STANDARD=new VoltageLimits(4530,4545,4560);
+        static final VoltageLimits PPS=new VoltageLimits(4460,4475,4490);
+
+        final int targetMv,rapidMv,pauseMv;
+
+        VoltageLimits(int targetMv,int rapidMv,int pauseMv){
+            this.targetMv=targetMv;
+            this.rapidMv=rapidMv;
+            this.pauseMv=pauseMv;
+        }
+
+        boolean shouldPause(Integer cellMv){return cellMv!=null&&cellMv>=pauseMv;}
+
+        VoltageLimits cappedAt(int ceiling){
+            int shift=pauseMv-ceiling;
+            return shift>0?new VoltageLimits(targetMv-shift,rapidMv-shift,ceiling):this;
+        }
+    }
+
+    void reset(){
+        observedAt=lastStepAt=roomSince=-1;
+        lastDemand=lastOutput=0;
+        battery.clear();
+        shell.clear();
+        voltage.clear();
+    }
+
+    void observe(long now,Integer batteryTemp,Integer shellTemp,Integer cell,VoltageLimits limits){
+        if(observedAt>=0&&(now<observedAt||now-observedAt>MAX_GAP_MS))reset();
+        voltageLimits=limits;
+        observedAt=now;
+        battery.observe(now,batteryTemp);
+        shell.observe(now,shellTemp);
+        voltage.observe(now,cell);
+        if(batteryTemp==null||shellTemp==null||cell==null)roomSince=-1;
+    }
+
+    static boolean requiresMinimum(double hot,int target){return hot>=target+TEMPERATURE_BAND;}
+
+    private int thermalChange(int target){
+        double measured=Math.max(battery.raw,shell.raw);
+        double forecast=Math.max(battery.forecast(),shell.forecast());
+        if(requiresMinimum(measured,target))return -MAX_CURRENT;
+        if(measured>=target+7)return -800;
+        if(forecast>=target+5)return -400;
+        if(forecast>=target)return -THERMAL_STEP;
+        if(!battery.known()||!shell.known()||forecast>=target-3)return 0;
+        if(forecast>=target-TEMPERATURE_BAND)return THERMAL_STEP;
+        return forecast>=target-2*TEMPERATURE_BAND?RISE:FAST_RISE;
+    }
+
+    private int voltageChange(){
+        if(!voltage.known())return 0;
+        int rapidMv=voltageLimits.rapidMv,targetMv=voltageLimits.targetMv;
+        if(voltage.raw>rapidMv)return voltage.raw>=rapidMv+10?-1200:-600;
+        double predicted=voltage.forecast();
+        if(predicted>=targetMv+10)return -400;
+        if(predicted>=targetMv+4)return -FINE_CURRENT_STEP;
+        if(predicted>=targetMv-4)return 0;
+        if(predicted>=targetMv-15)return FINE_CURRENT_STEP;
+        return predicted>=targetMv-50?RISE:FAST_RISE;
+    }
+
+    boolean voltageNeedsReduction(){return voltageChange()<0;}
+
+    static final class Decision {
+        final int demand,output;
+        final String status;
+
+        Decision(int demand,int output,String status){
+            this.demand=demand;
+            this.output=output;
+            this.status=status;
+        }
+    }
+
+    /** Computes the current from the selected ceiling and the temperature/voltage feedback. */
+    Decision decide(long now,int target,int maximum,int effective,boolean owned,boolean restarting){
+        int thermal=thermalChange(target),cell=voltageChange();
+        int change=Math.min(thermal,cell);
+        int reference=roundDown(Math.min(effective,maximum));
+        if(restarting)reference=Math.min(reference,RESTART_CURRENT);
+        int demand=!restarting&&owned&&lastDemand>0?Math.min(maximum,lastDemand):reference;
+        // A cool initial takeover may jump. An existing force always recovers from readback.
+        boolean fastStart=!owned&&!restarting&&change==FAST_RISE;
+        if(change<=0)roomSince=-1;
+        else if(restarting||roomSince<0)roomSince=now;
+        long interval=change==FAST_RISE||change<=-600?POLL_MS:2*POLL_MS;
+        boolean due=restarting||lastStepAt<0||now-lastStepAt>=interval;
+        boolean canRise=!restarting&&change>0&&due&&now-roomSince>=3*POLL_MS;
+
+        if(fastStart)demand=maximum;
+        else if(change<0){
+            // A low adapter or protection vote can keep actual protocol current below our request.
+            // Reduce from the lower operating point, so the first reduction reaches the driver.
+            demand=Math.min(demand,reference);
+            if(due||change==-MAX_CURRENT)demand=Math.max(MIN_CURRENT,demand+change);
+        }else if(change==0)demand=Math.min(demand,reference);
+        else if(canRise)demand=Math.min(maximum,Math.max(demand,reference+change));
+
+        int output=demand;
+        if(!fastStart&&output>reference)output=canRise?Math.min(output,reference+change):reference;
+        if(output!=lastOutput)lastStepAt=now;
+        lastDemand=demand;
+        lastOutput=output;
+        String status;
+        if(change<=0)status=cell<thermal?"电压限流":"温控限流";
+        else if(output<maximum)status="逐步回升";
+        else status="快充接管";
+        return new Decision(demand,output,status);
+    }
+
+    static int roundDown(int current){return current/FINE_CURRENT_STEP*FINE_CURRENT_STEP;}
+
+    /** Time-based low pass and positive trend. Raw readings always take precedence when hotter/higher. */
+    private static final class Signal {
+        private final int lookaheadSeconds;
+        private long at=-1;
+        private double raw,filtered,slope;
+
+        Signal(int lookaheadSeconds){this.lookaheadSeconds=lookaheadSeconds;clear();}
+        void clear(){at=-1;raw=Double.NEGATIVE_INFINITY;slope=0;}
+        boolean known(){return at>=0;}
+
+        void observe(long now,Integer value){
+            if(value==null){clear();return;}
+            raw=value;
+            if(at<0||now<at||now-at>MAX_GAP_MS){
+                at=now;filtered=raw;slope=0;
+                return;
+            }
+            if(now-at<1000)return; // Extra power events still update the immediate protection input.
+            double seconds=(now-at)/1000.0;
+            double movement=(raw-filtered)*(-Math.expm1(-seconds/3.0));
+            slope+=(movement/seconds-slope)*(-Math.expm1(-seconds/4.5));
+            filtered+=movement;
+            at=now;
+        }
+
+        double forecast(){
+            if(!known())return Double.NEGATIVE_INFINITY;
+            double lead=Math.min(20,Math.max(0,slope)*lookaheadSeconds);
+            return Math.max(raw,filtered)+lead;
+        }
+    }
+}

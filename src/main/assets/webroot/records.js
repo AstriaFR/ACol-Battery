@@ -1,17 +1,20 @@
-import{compareRecords,recordRank}from'./live-channel.js?v=acol-2.2s';
-import{valid,duration,recordFast,fmt,recordChanges,pad2,stampList,reasons,el,longPressFeedback}from'./record-display.js?v=acol-2.2s';
-import{loadFavorites,removeFavoriteRecord}from'./preferences.js?v=acol-2.2s';
+import{compareRecords,recordRank}from'./live-channel.js';
+import{valid,duration,recordFast,fmt,recordChanges,pad2,stampList,reasons,el,longPressFeedback}from'./record-display.js';
+import{loadFavorites,removeFavoriteRecord}from'./preferences.js';
+import{readRecordListCache}from'./root-bridge.js';
 const $=id=>document.getElementById(id);
 const nextFrame=callback=>typeof requestAnimationFrame==='function'?requestAnimationFrame(callback):callback();
+const pageSize=30;
 const summaryFields=['id','kind','start_wall','start_elapsed','end_elapsed','pct_start','pct_end','rm_start','rm_end','fast_seconds','cell_count','reason'];
 
 /** Owns list/filter/delete state and the shared homepage record presentation. */
 export function createRecords(options){
   const{api,liveChannel,toast,getSettings,getStatus,getDetail,openRecord,onKindChange,pauseRemaining,onDialogClose,onDeleted,onRefresh}=options;
-  let records=[],kind='all',total=0,totalRecords=0,loading=false,recordsReady=false;
+  let records=[],kind='all',total=0,totalRecords=null,loading=false,recordsReady=false;
   let listDue=true,lastListAt=0,listSelection=0,monthFilter=null,filterYear=0,filterMonth=0,favoriteOnly=false,favorites=loadFavorites(),filterBusy=false,filterRequest=0;
   let displayKey=null,loadedVersion=null,cacheOnly=false,renderVersion=0,rendering=false,painted=null;
   let revealedRecordId=null,deleteTarget=null,homeActiveRecord=null,bound=false;
+  let preloadScheduled=false,snapshotRequest=null;
   const filteredLists=new Map(),writtenSnapshots=new Map();
   function refresh(){listDue=true;onRefresh();}
   function renderRecordIcon(node,r){
@@ -81,26 +84,43 @@ export function createRecords(options){
     renderRecordPrimary(value,change,r);
   }
   function filteredList(){return !!monthFilter||kind!=='all'||favoriteOnly;}
-  function filterKey(){return[kind,monthFilter?.year??0,monthFilter?.month??0,Number(favoriteOnly),Number($('showSmall').checked),getSettings().hidePct].join('.');}
-  function warmList(){
+  function filterKey(){
+    const key=[kind,monthFilter?.year??0,monthFilter?.month??0,Number(favoriteOnly),Number($('showSmall').checked),getSettings().hidePct].join('.');
+    return favoriteOnly?`${key}.${[...favorites].join(',')}`:key;
+  }
+  async function warmList(preparing=false){
     const key=filterKey(),selection=listSelection;
-    if(recordsReady||typeof window.AcoNative?.readRecordListCache!=='function')return;
-    nextFrame(()=>{
-      if(recordsReady||!listVisible()||selection!==listSelection||key!==filterKey())return;
-      try{
-        const text=window.AcoNative.readRecordListCache(key);if(!text)return;
-        const snapshot=JSON.parse(text);
-        if(!Array.isArray(snapshot.records)||snapshot.records.length>40||!Number.isSafeInteger(snapshot.total)||!Number.isSafeInteger(snapshot.totalRecords)
-          ||snapshot.total<snapshot.records.length||snapshot.totalRecords<snapshot.total)return;
-        records=snapshot.records.filter(row=>Number.isSafeInteger(row?.id)&&row.id>0&&!row.active&&!liveChannel.deleted.has(row.id));
-        total=snapshot.total;totalRecords=snapshot.totalRecords;recordsReady=true;cacheOnly=true;renderRecords();
-      }catch{ /* The recorder remains the source of truth when cache is unavailable. */ }
-    });
+    if(recordsReady||favoriteOnly||snapshotRequest?.key===key&&snapshotRequest.selection===selection)return;
+    const pending=snapshotRequest={key,selection};
+    try{
+      const text=await readRecordListCache(key);
+      if(!text||recordsReady||selection!==listSelection||key!==filterKey())return;
+      const snapshot=JSON.parse(text);
+      if(!Array.isArray(snapshot.records)||!Number.isSafeInteger(snapshot.total)||!Number.isSafeInteger(snapshot.totalRecords)
+        ||snapshot.total<snapshot.records.length||snapshot.totalRecords<snapshot.total
+        ||totalRecords!==null&&snapshot.totalRecords!==totalRecords)return;
+      records=snapshot.records.slice(0,pageSize).filter(row=>Number.isSafeInteger(row?.id)&&row.id>0&&!row.active&&!liveChannel.deleted.has(row.id));
+      total=snapshot.total;totalRecords=snapshot.totalRecords;recordsReady=true;cacheOnly=true;renderRecords(preparing);
+    }catch{ /* The recorder remains the source of truth when cache is unavailable. */ }
+    finally{if(snapshotRequest===pending)snapshotRequest=null;}
+  }
+  function preload(){
+    if(preloadScheduled||document.hidden)return;
+    preloadScheduled=true;
+    const start=()=>{
+      if(document.hidden){preloadScheduled=false;return;}
+      if(displayKey!==null)return;
+      displayKey=filterKey();
+      warmList(true);
+      loadList(true,true);
+    };
+    if(typeof requestIdleCallback==='function')requestIdleCallback(start,{timeout:500});
+    else nextFrame(start);
   }
   function saveList(key,data){
     if(typeof window.AcoNative?.writeRecordListCache!=='function')return;
     // Active sessions can end or be auto-deleted while the app is closed.
-    const stable=data.records.filter(row=>!row.active&&!liveChannel.deleted.has(row.id)).slice(0,40)
+    const stable=data.records.filter(row=>!row.active&&!liveChannel.deleted.has(row.id)).slice(0,pageSize)
       .map(row=>Object.fromEntries(summaryFields.map(field=>[field,row[field]])));
     const text=JSON.stringify({records:stable,total:data.total,totalRecords:data.totalRecords});
     if(writtenSnapshots.get(key)===text)return;
@@ -114,7 +134,21 @@ export function createRecords(options){
     writtenSnapshots.clear();
     try{window.AcoNative?.clearRecordListCache?.();}catch{}
   }
-  async function loadList(reset){
+  async function queryList(args,cursor,version){
+    if(!favoriteOnly)return cursor?api('list',...args,version,recordRank(cursor)):api('list',...args);
+    const ids=[...favorites],batchSize=200,rank=cursor?recordRank(cursor):0,request=filterRequest;
+    const first=await api('list',...args,cursor?version:0,rank,ids.slice(0,batchSize).join(',')||'0');
+    if(first.listChanged||ids.length<=batchSize)return first;
+    // All batches use the same list version and cursor before merging their first pages.
+    const rows=[...first.records];let count=first.total;
+    for(let start=batchSize;start<ids.length&&request===filterRequest;start+=batchSize){
+      const page=await api('list',...args,first.listVersion,rank,ids.slice(start,start+batchSize).join(','));
+      if(page.listChanged||page.listVersion!==first.listVersion)return{listChanged:true,listVersion:page.listVersion};
+      rows.push(...page.records);count+=page.total;
+    }
+    return{...first,records:rows.sort(compareRecords).slice(0,pageSize),total:count};
+  }
+  async function loadList(reset,preparing=false){
     if(filterBusy||loading)return false;
     const cursor=reset?null:records.at(-1);
     if(!reset&&(!cursor||!Number.isSafeInteger(loadedVersion)))return loadList(true);
@@ -124,14 +158,12 @@ export function createRecords(options){
     const year=monthFilter?.year??0,month=monthFilter?.month??0,type={all:0,charge:1,discharge:2,game:3}[kind];
     let reload=false;
     try{
-      const args=[small,cursor?.id??0,year,month,type];
-      if(cursor)args.push(version,recordRank(cursor));
-      const data=await api('list',...args);
+      const data=await queryList([small,cursor?.id??0,year,month,type],cursor,version);
       if(id!==filterRequest||selection!==listSelection||key!==filterKey()||(data.listVersion??0)<liveChannel.minimumListVersion)return false;
       if(data.listChanged||cursor&&data.listVersion!==version){
         // The cursor belongs to a different ordering. Reconcile the head before
         // allowing another continuation or displaying data from that page.
-        loadedVersion=null;listDue=true;reload=true;
+        loadedVersion=null;listDue=true;reload=!!cursor;
       }else{
         if(filteredList()){
           const rows=data.records.filter(row=>!liveChannel.deleted.has(row.id)),cached=filteredLists.get(key);
@@ -140,16 +172,12 @@ export function createRecords(options){
           filteredLists.delete(key);filteredLists.set(key,{...data,records});
           while(filteredLists.size>12)filteredLists.delete(filteredLists.keys().next().value);
         }else records=(reset?liveChannel.replaceHead(small,data,getSettings().hidePct):liveChannel.appendList(small,data)).records;
-        total=data.total;totalRecords=data.totalRecords??totalRecords;recordsReady=true;cacheOnly=false;displayKey=key;loadedVersion=data.listVersion;renderRecords();
+        total=data.total;totalRecords=data.totalRecords??totalRecords;recordsReady=true;cacheOnly=false;displayKey=key;loadedVersion=data.listVersion;renderRecords(preparing);
         if(reset&&!favoriteOnly)saveList(key,data);
-        listDue=false;lastListAt=Date.now();
-        if(favoriteOnly&&records.length<total&&data.records.length>0&&records.filter(row=>favorites.has(row.id)).length<40){
-          filterBusy=loading=false;
-          return loadList(false);
-        }
+        listDue=getStatus()?.listVersion>loadedVersion;lastListAt=Date.now();
         return true;
       }
-    }catch(e){if(id===filterRequest)toast(e.message);return false;}
+    }catch(e){if(id===filterRequest&&(!preparing||listVisible()))toast(e.message);return false;}
     finally{if(id===filterRequest)filterBusy=loading=false;}
     if(reload&&listVisible())return loadList(true);
     return false;
@@ -159,9 +187,11 @@ export function createRecords(options){
     liveChannel.selectSmall($('showSmall').checked);
     $('recordsPage').querySelector('.record-scroll').scrollTop=0;
     displayKey=filterKey();const small=$('showSmall').checked;
-    const cached=filteredList()?filteredLists.get(displayKey)
+    let cached=filteredList()?filteredLists.get(displayKey)
       :(small||liveChannel.lists?.hidePct===getSettings().hidePct?liveChannel.cachedList(small):null);
-    records=cached?.records??[];total=cached?.total??0;totalRecords=cached?.totalRecords??liveChannel.lists?.totalAll??totalRecords;loadedVersion=cached?.listVersion;recordsReady=!!cached;cacheOnly=false;renderRecords();
+    totalRecords??=liveChannel.lists?.totalAll??cached?.totalRecords??null;
+    if(cached?.totalRecords!==totalRecords)cached=null;
+    records=cached?.records??[];total=cached?.total??0;loadedVersion=cached?.listVersion;recordsReady=!!cached;cacheOnly=false;renderRecords();
     warmList();
     loadList(true);
     refresh();
@@ -171,22 +201,21 @@ export function createRecords(options){
     $('applyMonth').setAttribute('aria-pressed','false');
     selectRecords();
   }
-  function renderRecords(){
-    if(!listVisible())return;
+  function renderRecords(preparing=false){
+    if(document.hidden||!preparing&&!listVisible())return;
     const favoriteSig=[...favorites].join(',');
-    if(!rendering&&painted?.rows===records&&painted.key===displayKey&&painted.total===total
-      &&painted.totalRecords===totalRecords&&painted.ready===recordsReady&&painted.cacheOnly===cacheOnly&&painted.favoriteSig===favoriteSig)return;
+    if(!rendering&&painted?.rows===records&&painted.key===displayKey&&painted.total===total&&painted.totalRecords===totalRecords
+      &&painted.ready===recordsReady&&painted.cacheOnly===cacheOnly&&painted.favoriteSig===favoriteSig)return;
     const version=++renderVersion;
     const finish=()=>{rendering=false;painted={rows:records,key:displayKey,total,totalRecords,ready:recordsReady,cacheOnly,favoriteSig};};
-    const list=$('records'),shown=favoriteOnly?records.filter(row=>favorites.has(row.id)):records,scroller=$('recordsPage').querySelector('.record-scroll');
+    const list=$('records'),shown=records,scroller=$('recordsPage').querySelector('.record-scroll');
     const existing=new Map([...list.children].filter(row=>row.dataset.recordId).map(row=>[Number(row.dataset.recordId),row]));
     const ids=new Set(shown.map(row=>row.id));
     for(const [id,node]of existing)if(!ids.has(id))node.remove();
-    const shownCount=favoriteOnly?shown.length:total;
-    $('recordCount').textContent=recordsReady?(filteredList()?`${shownCount}/共${totalRecords}条`:`共${totalRecords}条`):'';
+    $('recordCount').textContent=totalRecords===null?'':`${recordsReady?total:'—'}/共${totalRecords}条`;
     $('more').hidden=true;
     if(!shown.length){
-      const empty=list.querySelector('.empty')??el('div',undefined,'empty'),text=recordsReady?(favoriteOnly?($('showSmall').checked?'暂无收藏记录。':`暂无收藏记录，可勾选“显示 ≤${getSettings().hidePct}%”。`):`暂无记录，可勾选“显示 ≤${getSettings().hidePct}%”。`):'正在读取记录…';
+      const empty=list.querySelector('.empty')??el('div',undefined,'empty'),text=recordsReady?(favoriteOnly?($('showSmall').checked?'暂无收藏记录':`暂无收藏记录，可勾选“显示 ≤${getSettings().hidePct}%”`):`暂无记录，可勾选“显示 ≤${getSettings().hidePct}%”`):'正在读取记录…';
       if(empty.textContent!==text)empty.textContent=text;
       if(!empty.parentElement)list.append(empty);
       finish();
@@ -196,7 +225,7 @@ export function createRecords(options){
     let index=0,cursor=list.firstChild;rendering=true;
     const batch=limit=>{
       if(version!==renderVersion)return;
-      if(!listVisible()){rendering=false;return;}
+      if(document.hidden||!preparing&&!listVisible()){rendering=false;return;}
       while(index<shown.length){
         const data=shown[index];let row=existing.get(data.id);
         if(!row){if(limit===0)break;row=createRecordRow(data);limit--;}
@@ -204,10 +233,11 @@ export function createRecords(options){
         if(row===cursor)cursor=cursor.nextSibling;else list.insertBefore(row,cursor);
         index++;
       }
-      if(index<shown.length)nextFrame(()=>batch(8));
+      if(index<shown.length)nextFrame(()=>batch(preparing&&!listVisible()?4:8));
       else{finish();$('more').hidden=cacheOnly||records.length>=total;}
     };
-    batch(Math.max(6,Math.ceil((scroller.clientHeight||480)/68)+1));
+    if(preparing)nextFrame(()=>batch(4));
+    else batch(Math.max(6,Math.ceil((scroller.clientHeight||480)/68)+1));
   }
   function updateRecordRow(row,r){
     row.dataset.active=r.active?'1':'0';row.classList.toggle('game-record',recordFast(r));
@@ -256,7 +286,7 @@ export function createRecords(options){
   function confirmRecordDelete(record,push=true){
     if(!record||$('confirm').open||liveChannel.deleted.has(record.id))return;
     pauseRemaining();deleteTarget=record;
-    $('confirmText').textContent=record.active?(recordFast(record)?'当前游戏记录将删除，并关闭游戏性能统计。删除后无法恢复。':'当前记录将删除，并立即开始下一段记录。删除后无法恢复。'):'曲线和应用统计将删除，无法恢复。';
+    $('confirmText').textContent=record.active?(recordFast(record)?'当前游戏记录将删除，并关闭游戏性能统计。删除后无法恢复':'当前记录将删除，并立即开始下一段记录。删除后无法恢复'):'曲线和应用统计将删除，无法恢复';
     if(push)history.pushState({...history.state,deleteRecord:record.id},'',location.href);
     $('confirm').showModal();
   }
@@ -306,7 +336,8 @@ export function createRecords(options){
       ++listSelection;++filterRequest;filterBusy=loading=false;loadedVersion=null;filteredLists.clear();
       clearSnapshots();
       if(records.some(r=>r.id===target.id))total=Math.max(0,total-1);
-      totalRecords=Math.max(0,totalRecords-1);records=records.filter(r=>r.id!==target.id);renderRecords();
+      if(totalRecords!==null)totalRecords=Math.max(0,totalRecords-1);
+      records=records.filter(r=>r.id!==target.id);renderRecords();
       $('confirm').close();revealRecordDelete(null);
       const activeId=getDetail()?.record.id??null;
       if(history.state?.deleteRecord===target.id)history.go(activeId===target.id?-2:-1);
@@ -375,14 +406,14 @@ export function createRecords(options){
     scroller.addEventListener('scroll',()=>{if(options.getTab()==='records'&&!$('appShell').hidden&&!loading&&!filterBusy&&!$('more').hidden&&scroller.scrollTop>0&&scroller.scrollHeight-scroller.scrollTop-scroller.clientHeight<=60)more();},{passive:true});
   }
   function syncFavorites(){favorites=loadFavorites();painted=null;if(homeActiveRecord)renderHomeActive(homeActiveRecord);if(listVisible()){if(favoriteOnly)selectRecords();else renderRecords();}}
-  return{bind,refresh,pollRequest,receive,render:renderRecords,selectKind,selectMonth,cancelMonth:cancelMonthFilter,syncFavorites,more,
+  return{bind,preload,refresh,pollRequest,receive,render:renderRecords,selectKind,selectMonth,cancelMonth:cancelMonthFilter,syncFavorites,more,
     open(){
       const key=filterKey();if(displayKey!==null&&displayKey!==key){selectRecords();return;}
       displayKey=key;renderRecords();warmList();if(listNeedsRefresh())loadList(true);
     },
     invalidate(){
       ++listSelection;++filterRequest;filterBusy=loading=false;filteredLists.clear();liveChannel.lists=null;clearSnapshots();
-      records=[];total=totalRecords=0;loadedVersion=null;recordsReady=false;cacheOnly=false;listDue=true;renderRecords();
+      records=[];total=0;totalRecords=null;loadedVersion=null;recordsReady=false;cacheOnly=false;listDue=true;renderRecords();
     },
     find:id=>homeActiveRecord?.id===id?homeActiveRecord:records.find(row=>row.id===id),
     syncHistory:syncDeleteConfirmation,hideDelete:()=>revealRecordDelete(null),

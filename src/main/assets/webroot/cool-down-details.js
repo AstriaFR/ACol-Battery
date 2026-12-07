@@ -4,7 +4,7 @@ const bidirectional=[1500,1500,2000,2500,3000,3500,4000,4500,5000,5500,6000,6300
 const chargePump=[2000,2000,2400,3000,3400,4000,4400,5000,5400,6000,6400,7000,7400,8000,
   9000,10000,11000,12000,12600,13000,14000,15000,16000,17000,18000,19000,20000];
 const voocTables=[
-  [2000,3000,4000,5000,6000,7000,8000,9000,10000,1200,12000,12600],
+  [2000,3000,4000,5000,6000,7000,8000,9000,10000,11000,12000,12600],
   [2000,2000,2000,3000,4000,5000,6000,7000,8000,9000,10000,11000,12000,12600],
   bidirectional.slice(0,25),
   chargePump
@@ -98,7 +98,7 @@ export function createCoolDownDetailsPage(api){
 
   return{
     get active(){return !root.hidden;},
-    async open(){
+    async open(initial=null){
       if(!root.hidden)return;
       const requested=++revision;
       root.hidden=false;
@@ -106,7 +106,7 @@ export function createCoolDownDetailsPage(api){
       tables.replaceChildren();
       message('正在读取…');
       try{
-        const {details}=await api('cool_down_details');
+        const {details}=await (initial??api('cool_down_details'));
         if(requested===revision)render(details);
       }catch(error){if(requested===revision)message(error.message);}
     },

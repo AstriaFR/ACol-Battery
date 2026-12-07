@@ -31,6 +31,14 @@ final class RuntimeSetup {
         return "if [ ! -e "+file+" ]; then (set -C; printf '%s' "+quote(value)+" > "+file+") 2>/dev/null || [ -s "+file+" ]; fi; ";
     }
     static String hasOwner(){return "[ -s "+BASE+"/owner.user ] && [ -s "+BASE+"/owner.cert ]";}
+    static String existingPreflight(Context context,String version)throws Exception{
+        return "if [ \"$(id -u)\" != 0 ]; then echo NOT_ROOT; else "+ownerCheck(context,false)+"; "+existingState(version)+"; fi";
+    }
+    static String existingState(String version){
+        return "if [ -f "+BASE+"/update.transaction ]; then echo RECOVER; elif "+hasOwner()
+            +" && [ -f "+BASE+"/initialized ] && [ -f "+RUNTIME+"/bin/daemon.dex.jar ] && [ ! -e "+BASE+"/update.pending ]"
+            +" && [ ! -e "+BASE+"/cleanup.request ] && [ \"$(cat "+BASE+"/runtime.version 2>/dev/null)\" = "+quote(version)+" ]; then echo READY; else echo SETUP; fi";
+    }
     static String stage(File source){
         StringBuilder command=new StringBuilder(
             "(aco_compare() { if [ -x /system/bin/cmp ]; then /system/bin/cmp -s \"$1\" \"$2\"; "

@@ -1,5 +1,6 @@
 package cn.astriafr.acobattery.daemon;
 
+import android.os.Build;
 import android.os.IBinder;
 import android.os.ParcelFileDescriptor;
 import android.os.SystemClock;
@@ -13,6 +14,7 @@ import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiConsumer;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import static cn.astriafr.acobattery.daemon.MonitorAppearance.*;
 
@@ -22,6 +24,9 @@ final class PerformanceCollector implements AutoCloseable {
     private static final long FPS_WAIT_MS=300;
     private static final long LAYER_ACTIVE_REFRESH_MS=10000,LAYER_IDLE_REFRESH_MS=5000;
     private static final long[] NO_FRAMES=new long[0];
+    private static final double MTK_GPU_REFERENCE_MHZ=26;
+    private static final Pattern MTK_PLATFORM=Pattern.compile("mt[0-9]{4}.*",Pattern.CASE_INSENSITIVE);
+    private static final Pattern MTK_GPU_OPP=Pattern.compile("^\\[GPU[ \\t]+OPP\\][^\\r\\n]*?\\bFreq:[ \\t]*([0-9]+)(?=[ \\t]*(?:,|$))",Pattern.MULTILINE);
     private static final Pattern NON_FRAME_LAYER=Pattern.compile(
         "^(?:[0-9a-f]+ )?(?:VRI-)?(?:Splash Screen |SnapshotStartingWindow[ #]|ActivityRecordInputSink |Background for |Bounds for )");
     interface Sink { void accept(long session,long start,long wall,JSONArray row,JSONObject meta) throws Exception; }
@@ -61,7 +66,7 @@ final class PerformanceCollector implements AutoCloseable {
     private List<Integer> monitorCpus;
     private boolean monitorCpuPoliciesReady;
     private final Map<Integer,Integer> policyByCpu=new HashMap<>();
-    private final Map<Integer,File> independentCpuDirectories=new HashMap<>();
+    private final Map<Integer,CpuFrequency> independentCpuFrequencies=new HashMap<>();
     private long memoryTotalBytes;
 
     /** Each source change rejects in-flight readings, including a switch back to the same method. */
@@ -269,8 +274,8 @@ final class PerformanceCollector implements AutoCloseable {
             if(!online[i]||previous==null||!previous.hardware.online(id))continue;
             usage[i]=coreUsage(previous.hardware.cpu.get(id),current.cpu.get(id));
             if(!showFrequency||!(usage[i]>=1))continue;
-            File directory=independentCpuDirectories.get(id);
-            double frequency=directory==null?Double.NaN:readCpuMHz(directory+"/cpuinfo_cur_freq",directory+"/scaling_cur_freq");
+            CpuFrequency source=independentCpuFrequencies.get(id);
+            double frequency=source==null?Double.NaN:source.mhz();
             Integer policy=policyByCpu.get(id);
             if(!Double.isFinite(frequency)&&policy!=null)frequency=current.policyMHz[policy];
             if(frequency>0&&(!Double.isFinite(maximum)||frequency>maximum))maximum=frequency;
@@ -287,16 +292,17 @@ final class PerformanceCollector implements AutoCloseable {
         monitorCpus=new ArrayList<>(present);
         if(!frequency)return;
         monitorCpuPoliciesReady=true;
+        boolean mediaTek=mediaTekPlatform();
         for(int id:monitorCpus){
             File directory=new File("/sys/devices/system/cpu/cpu"+id+"/cpufreq");
             Integer policy=policyByCpu.get(id);
             try{
                 // Most per-core paths are symlinks to the policy directory.
                 if(policy==null||!directory.getCanonicalFile().equals(clusters.get(policy).directory.getCanonicalFile())){
-                    independentCpuDirectories.put(id,directory);
+                    independentCpuFrequencies.put(id,new CpuFrequency(directory,mediaTek));
                 }
             }catch(IOException ignored){
-                if(policy==null)independentCpuDirectories.put(id,directory);
+                if(policy==null)independentCpuFrequencies.put(id,new CpuFrequency(directory,mediaTek));
             }
         }
     }
@@ -311,10 +317,10 @@ final class PerformanceCollector implements AutoCloseable {
         synchronized(hardwareLock){currentGpu=gpu;}
         if(meta!=null&&metadataGpu==currentGpu&&metadataSensors==thermalSensors)return meta;
         JSONArray list=new JSONArray();for(Cluster c:clusters)list.put(new JSONObject().put("label",c.label)
-            .put("cpus",new JSONArray(c.cpus)).put("maxMHz",number(c.maxMHz)).put("frequencySource",c.source));
+            .put("cpus",new JSONArray(c.cpus)).put("maxMHz",number(c.maxMHz)).put("frequencySource",c.clock.source));
         JSONArray thermal=new JSONArray();if(thermalSensors!=null)for(ThermalSensor sensor:thermalSensors)thermal.put(new JSONObject().put("label",sensor.label).put("path",sensor.path));
         meta=new JSONObject().put("clusters",list).put("gpuMaxMHz",number(currentGpu==null?Double.NaN:currentGpu.maxMHz))
-            .put("gpuFrequencySource",currentGpu==null?"":currentGpu.freq).put("gpuUsageSource",currentGpu==null?"":currentGpu.load.isEmpty()?currentGpu.busy:currentGpu.load)
+            .put("gpuFrequencySource",currentGpu==null?"":String.join(" → ",currentGpu.clocks)).put("gpuUsageSource",currentGpu==null?"":currentGpu.load.isEmpty()?currentGpu.busy:currentGpu.load)
             .put("fpsSource","SurfaceFlinger / actualPresentTime or WindowManager / TaskFpsCallback").put("cpuUsageSource","/proc/stat")
             .put("temperatureIndex",8+clusters.size()*2).put("temperatureSources",thermal)
             .put("memoryIndex",9+clusters.size()*2).put("memoryTotalGB",memoryTotalBytes>0?memoryTotalBytes/1e9:JSONObject.NULL)
@@ -391,37 +397,61 @@ final class PerformanceCollector implements AutoCloseable {
         if(!kgsl.isEmpty())found.putIfAbsent(kgsl,new ThermalSensor("KGSL GPU",kgsl,false));
         return new ArrayList<>(found.values());
     }
+    private static boolean mediaTekPlatform(){
+        return "MediaTek".equalsIgnoreCase(Build.SOC_MANUFACTURER)||
+            MTK_PLATFORM.matcher(Build.HARDWARE).matches()||MTK_PLATFORM.matcher(Build.SOC_MODEL).matches();
+    }
+    private static double frequencyNumber(String text){
+        try{return Double.parseDouble(text);}
+        catch(NumberFormatException invalid){return Double.NaN;}
+    }
+    private static final class CpuFrequency {
+        final String source,fallback;
+        CpuFrequency(File directory,boolean mediaTek){
+            String driver=read(directory+"/scaling_driver").toLowerCase(Locale.ROOT);
+            // Prefer the policy's current DVFS frequency on MediaTek.
+            boolean scalingFirst=mediaTek||driver.startsWith("mtk")||driver.contains("mediatek");
+            String scaling=directory+"/scaling_cur_freq",hardware=directory+"/cpuinfo_cur_freq";
+            fallback=scalingFirst?hardware:scaling;
+            source=existing(scalingFirst?scaling:hardware,fallback);
+        }
+        double mhz(){
+            double value=cpuMHz(read(source));
+            return Double.isFinite(value)||source.equals(fallback)?value:cpuMHz(read(fallback));
+        }
+    }
+    static double cpuMHz(String text){
+        double khz=frequencyNumber(text);
+        return khz>=1000&&khz<=Integer.MAX_VALUE?khz/1000:Double.NaN;
+    }
     private static final class Cluster {
-        final List<Integer> cpus;final String label,source,fallback;final double maxMHz;
+        final List<Integer> cpus;final String label;final double maxMHz;
         final File directory;
-        Cluster(Set<Integer> ids,String dir){
+        final CpuFrequency clock;
+        Cluster(Set<Integer> ids,String dir,boolean mediaTek){
             directory=new File(dir);
             cpus=new ArrayList<>(ids);label="CPU "+cpus.get(0)+(cpus.size()>1?"–"+cpus.get(cpus.size()-1):"");
-            source=existing(dir+"/cpuinfo_cur_freq",dir+"/scaling_cur_freq");fallback=dir+"/scaling_cur_freq";
-            maxMHz=first(read(existing(dir+"/cpuinfo_max_freq",dir+"/scaling_max_freq")))/1000;
+            clock=new CpuFrequency(directory,mediaTek);
+            maxMHz=cpuMHz(read(existing(dir+"/cpuinfo_max_freq",dir+"/scaling_max_freq")));
         }
         double frequency(Set<Integer> online){
             boolean any=false;for(int cpu:cpus)if(online.contains(cpu)){any=true;break;}
             if(!any&&!online.isEmpty())return 0;
             // Linux cpufreq policies share a clock; their online cores have the same policy frequency.
-            return readCpuMHz(source,fallback);
+            return clock.mhz();
         }
     }
-    private static double readCpuMHz(String source,String fallback){
-        double value=first(read(source));
-        if(!(value>0)&&!source.equals(fallback))value=first(read(fallback));
-        return value>0?value/1000:Double.NaN;
-    }
     private static List<Cluster> discoverCpu(){
+        boolean mediaTek=mediaTekPlatform();
         List<Cluster> out=new ArrayList<>();File[] policies=new File("/sys/devices/system/cpu/cpufreq").listFiles();
         if(policies!=null)for(File policy:policies){if(!policy.getName().matches("policy[0-9]+"))continue;
             Set<Integer> cpus=cpuList(read(policy+"/related_cpus"));if(cpus.isEmpty())cpus=cpuList(read(policy+"/affected_cpus"));
-            if(!cpus.isEmpty())out.add(new Cluster(cpus,policy.toString()));
+            if(!cpus.isEmpty())out.add(new Cluster(cpus,policy.toString(),mediaTek));
         }
         if(out.isEmpty())for(int cpu:cpuList(read("/sys/devices/system/cpu/present"))){
             String dir="/sys/devices/system/cpu/cpu"+cpu+"/cpufreq";Set<Integer> cpus=cpuList(read(dir+"/related_cpus"));
             if(cpus.isEmpty())cpus.add(cpu);boolean known=false;for(Cluster c:out)if(c.cpus.contains(cpu))known=true;
-            if(!known)out.add(new Cluster(cpus,dir));
+            if(!known)out.add(new Cluster(cpus,dir,mediaTek));
         }
         out.sort(Comparator.comparingInt(c->c.cpus.get(0)));return out;
     }
@@ -447,14 +477,21 @@ final class PerformanceCollector implements AutoCloseable {
         return sum/ids.size();
     }
     private static final class Gpu {
-        String freq="",load="",busy="",available="";double divisor=1000000,maxMHz=Double.NaN;
+        final List<String> clocks=new ArrayList<>();
+        String load="",busy="";
+        boolean mediaTek;
+        double maxMHz=Double.NaN;
+
+        void addClock(String path){
+            if(!path.isEmpty())clocks.add(path);
+        }
+
         double frequency(){
-            String text=read(freq);double n=first(text);
-            // GED commonly returns a table index followed by the frequency in kHz.
-            if(freq.endsWith("current_freqency")){
-                String[] values=text.split("[^0-9.]+");for(String value:values)if(!value.isEmpty())n=first(value);
+            for(String path:clocks){
+                double mhz=gpuMHz(path,read(path),mediaTek);
+                if(Double.isFinite(mhz))return mhz;
             }
-            return n>=0?n/divisor:Double.NaN;
+            return Double.NaN;
         }
         double utilization(){
             String text=read(load);double n=first(text);
@@ -467,28 +504,49 @@ final class PerformanceCollector implements AutoCloseable {
             return n>=0&&n<=100?n:Double.NaN;
         }
     }
+    static double gpuMHz(String path,String text,boolean mediaTek){
+        double mhz;
+        if(path.endsWith("/current_freqency")){
+            String[] fields=text.trim().split("\\s+");
+            double frequency=frequencyNumber(fields.length>1?fields[1]:fields[0]);
+            // Stock GED uses kHz. Some vendor nodes publish the same field in Hz.
+            mhz=frequency/(frequency>=10_000_000?1_000_000:1000);
+        }else if(path.endsWith("/gpufreq_status")){
+            Matcher opp=MTK_GPU_OPP.matcher(text);
+            mhz=opp.find()?frequencyNumber(opp.group(1))/1000:Double.NaN;
+        }else if(path.endsWith("/gpu_clock")){
+            mhz=text.startsWith("-")?Double.NaN:first(text);
+        }else mhz=frequencyNumber(text)/1_000_000;
+        // Skip MediaTek's 26 MHz reference clock when selecting an operating frequency.
+        return Double.isFinite(mhz)&&mhz>=0&&!(mediaTek&&mhz==MTK_GPU_REFERENCE_MHZ)?mhz:Double.NaN;
+    }
     private static Gpu discoverGpu(){
         Gpu g=new Gpu();String kgsl="/sys/class/kgsl/kgsl-3d0/";
-        g.freq=existing(kgsl+"gpuclk",kgsl+"devfreq/cur_freq");
-        if(!g.freq.isEmpty()){
+        String kgslClock=existing(kgsl+"gpuclk",kgsl+"devfreq/cur_freq"),available="";
+        if(!kgslClock.isEmpty()){
+            g.addClock(kgslClock);
             g.load=existing(kgsl+"gpu_busy_percentage",kgsl+"devfreq/load");g.busy=existing(kgsl+"gpubusy");
-            g.available=existing(kgsl+"gpu_available_frequencies",kgsl+"devfreq/available_frequencies");
+            available=existing(kgsl+"gpu_available_frequencies",kgsl+"devfreq/available_frequencies");
         }else{
+            g.addClock(existing("/sys/kernel/ged/hal/current_freqency","/sys/kernel/debug/ged/hal/current_freqency"));
+            g.addClock(existing("/proc/gpufreqv2/gpufreq_status"));
+            g.mediaTek=!g.clocks.isEmpty()||mediaTekPlatform();
             File[] devs=new File("/sys/class/devfreq").listFiles();if(devs!=null)for(File dev:devs){
                 String name=(dev.getName()+" "+read(dev+"/name")).toLowerCase(Locale.ROOT);
-                if(name.contains("bus")||!(name.contains("gpu")||name.contains("mali")||name.contains("kgsl")||name.contains("3d")))continue;
-                String freq=existing(dev+"/cur_freq");if(freq.isEmpty())continue;g.freq=freq;
+                if(name.contains("bus")||name.contains("gpueb")||name.contains("gpubw")||
+                    !(name.contains("gpu")||name.contains("mali")||name.contains("kgsl")||name.contains("3d")))continue;
+                String freq=existing(dev+"/cur_freq");if(freq.isEmpty())continue;g.addClock(freq);
                 g.load=existing(dev+"/load",dev+"/utilization",dev+"/device/utilization");
-                g.available=existing(dev+"/available_frequencies",dev+"/max_freq");break;
+                available=existing(dev+"/available_frequencies",dev+"/max_freq");break;
             }
-        }
-        if(g.freq.isEmpty()){
-            g.freq=existing("/sys/kernel/ged/hal/current_freqency","/sys/kernel/gpu/gpu_clock");
-            g.divisor=g.freq.endsWith("gpu_clock")?1:1000;
+            g.addClock(existing("/sys/kernel/gpu/gpu_clock"));
         }
         if(g.load.isEmpty())g.load=existing("/sys/kernel/ged/hal/gpu_utilization","/sys/class/misc/mali0/device/utilization");
-        double max=0;for(String value:read(g.available).split("\\s+")){double n=first(value);if(Double.isFinite(n))max=Math.max(max,n);}
-        if(max>0)g.maxMHz=max/g.divisor;return g;
+        for(String value:read(available).split("\\s+")){
+            double mhz=gpuMHz("/cur_freq",value,g.mediaTek);
+            if(mhz>0&&(!Double.isFinite(g.maxMHz)||mhz>g.maxMHz))g.maxMHz=mhz;
+        }
+        return g;
     }
     /** dumpAsync uses the root Binder directly; bounded poll prevents stalled services blocking sampling. */
     private String dump(String... args)throws Exception{

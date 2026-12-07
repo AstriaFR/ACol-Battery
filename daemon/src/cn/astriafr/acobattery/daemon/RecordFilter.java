@@ -1,7 +1,12 @@
 package cn.astriafr.acobattery.daemon;
 
+import java.util.regex.Pattern;
+
 /** Shared predicates for both history rows and their count, before pagination. */
 final class RecordFilter {
+    private static final Pattern FAVORITE_IDS=Pattern.compile("0|[1-9][0-9]{0,15}(?:,[1-9][0-9]{0,15}){0,199}");
+    static boolean validFavoriteIds(String ids){return FAVORITE_IDS.matcher(ids).matches();}
+
     static String where(boolean all,int hidePct,int type,long from,long to){
         if(type<0||type>3)throw new IllegalArgumentException("无效记录类型");
         StringBuilder where=new StringBuilder();

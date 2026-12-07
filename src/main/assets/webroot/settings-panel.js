@@ -1,4 +1,4 @@
-import{DEFAULT_SETTINGS,settingsKeys,settingSlots,encodeSettings}from'./config.js?v=acol-2.2s';
+import{DEFAULT_SETTINGS,settingsKeys,settingSlots,encodeSettings}from'./config.js';
 export class SettingsPanel{
   constructor(api,onSaved,requestNotificationPermission){
     this.api=api;this.onSaved=onSaved;this.requestNotificationPermission=requestNotificationPermission;
@@ -71,7 +71,7 @@ export class SettingsPanel{
     if(this.recordingBusy||typeof enabled!=='boolean')return;
     if(typeof problem==='string')this.recordingProblem=problem;
     this.recordingValue=enabled;this.recording.checked=enabled;this.recording.disabled=false;
-    const hint=document.getElementById('recordingHint'),text=enabled?'后台持续记录，退出 App 不停止。':this.recordingProblem?`${this.recordingProblem}，记录已关闭。开启时重新检查。`:'已停止记录，重新开启后建立新记录。';
+    const hint=document.getElementById('recordingHint'),text=enabled?'后台持续记录，退出 App 不停止':this.recordingProblem?`${this.recordingProblem}，记录已关闭。开启时重新检查`:'已停止记录，重新开启后建立新记录';
     if(hint.textContent!==text)hint.textContent=text;
     this.updateFast();
   }
@@ -108,7 +108,7 @@ export class SettingsPanel{
     if(!this.ready||this.resetBusy||this.fastBusy||this.recordingBusy||this.powerDisplayBusy||this.dischargeNotificationBusy)return false;
     this.resetBusy=true;const button=document.getElementById('resetSettings');button.disabled=true;
     try{
-      if(!await this.askChange('恢复默认设置？','恢复默认设置和跟随系统主题。游戏性能统计与性能监视器将关闭，记录总开关将开启。已有记录和备份会保留。'))return false;
+      if(!await this.askChange('恢复默认设置？','恢复默认设置和跟随系统主题。游戏性能统计与性能监视器将关闭，记录总开关将开启。已有记录和备份会保留'))return false;
       if(!await this.flush())throw Error('当前设置未能保存，请重试。');
       let finishReset;this.resetPromise=new Promise(resolve=>{finishReset=resolve;});this.finishReset=finishReset;
       this.updateDischargeNotification();
@@ -174,7 +174,7 @@ export class SettingsPanel{
   askRecording(enabled){
     this.recordingConfirm.dataset.action=enabled?'start':'stop';
     document.getElementById('recordingConfirmTitle').textContent=enabled?'开启记录？':'停止记录？';
-    document.getElementById('recordingConfirmHint').textContent=enabled?'重新读取剩余容量和系统电量，可用后开始记录。退出 App 后后台仍会继续记录。':'补读并结束当前记录，然后暂停记录。短记录仍按自动删除设置处理。';
+    document.getElementById('recordingConfirmHint').textContent=enabled?'重新读取剩余容量和系统电量，可用后开始记录。退出 App 后后台仍会继续记录':'补读并结束当前记录，然后暂停记录。短记录仍按自动删除设置处理';
     document.getElementById('confirmRecording').textContent=enabled?'确认开启':'确认停止';
     history.pushState({page:'settings',recordingConfirm:true},'',`${location.pathname}${location.search}#settings-recording`);
     return new Promise(resolve=>{this.recordingResolve=resolve;this.recordingConfirm.showModal();document.getElementById('cancelRecording').focus({preventScroll:true});});
@@ -265,7 +265,7 @@ export class SettingsPanel{
       this.editorBusy=apply.disabled=restore.disabled=true;
       try{
         const name=document.getElementById('keypadTitle').textContent,unit=['fastSeconds','performanceSeconds','chargeSeconds'].includes(e.key)?'秒':'分钟';
-        if(!await this.askChange(`修改${name}？`,`改为 ${value[e.key]} ${unit}，继续当前记录。`))return;
+        if(!await this.askChange(`修改${name}？`,`改为 ${value[e.key]} ${unit}，继续当前记录`))return;
         await this.saveField(e.key,value[e.key]);
         if(this.editor===e)this.dismissEditor();
       }catch(error){this.editorError(error.message);}
@@ -284,7 +284,7 @@ export class SettingsPanel{
   renderDeleteConfirmation(){
     const final=this.deleteStage===2;
     document.getElementById('settingsDeleteTitle').textContent=final?'确认删除？':`是否删除 ${this.pendingDelete}% 及以下的已有记录？`;
-    document.getElementById('settingsDeleteHint').textContent=final?'删除后无法恢复。':'选择“否”仅更新阈值，保留已有记录。';
+    document.getElementById('settingsDeleteHint').textContent=final?'删除后无法恢复':'选择“否”仅更新阈值，保留已有记录';
     this.deleteConfirm.dataset.stage=String(this.deleteStage);
     if(this.deleteConfirm.open)this.confirmNo.focus({preventScroll:true});
   }

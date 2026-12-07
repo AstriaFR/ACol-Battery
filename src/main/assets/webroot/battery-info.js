@@ -1,4 +1,5 @@
 const finite=v=>typeof v==='number'&&Number.isFinite(v);
+const fastChargingProtocols=new Set(['USB PD PPS','VOOC','SUPERVOOC','UFCS']);
 const number=(v,unit='',digits=0)=>finite(v)?`${v.toLocaleString('zh-CN',{maximumFractionDigits:digits})}${unit?' '+unit:''}`:'—';
 function currentText(value){
   if(!finite(value))return '—';
@@ -59,17 +60,6 @@ export function isUncompensatedFccLimited(info){
   const expected=Math.round(design-offset-(nextOffset-offset)*(rawSoh-whole));
   return expected>0&&Math.abs(fcc-expected)/expected<0.005;
 }
-export function lockedCapacityText(qmax,capacity,fccAbove){
-  if(!finite(qmax)||qmax<=0)return '—';
-  const bounded=finite(fccAbove)&&fccAbove>0;
-  const estimate=bounded?qmax-fccAbove:capacity;
-  if(!finite(estimate))return '—';
-  const locked=Math.max(0,estimate);
-  if(locked>qmax*0.15)return '—';
-  if(bounded&&locked>0)return `＜${number(locked,'mAh')}`;
-  const percent=(locked/qmax*100).toFixed(1);
-  return `${number(locked,'mAh')} (${percent==='0.0'?'':'-'}${percent}%)`;
-}
 export class BatteryInfoPanel{
   constructor(){
     this.panel=document.getElementById('batteryInfoPanel');this.active=false;this.info=null;
@@ -116,13 +106,15 @@ export class BatteryInfoPanel{
   closeExplanation(){if(this.explanation.open)this.explanation.close();}
   handleHistory(state){if(state?.explanation)this.showExplanation(false);else this.closeExplanation();}
   field(key,value){this.panel.querySelector(`[data-info="${key}"]`).textContent=value;}
-  open(){
-    this.active=true;this.info=null;this.panel.hidden=false;this.renderCoefficients(null);
-    for(const node of this.panel.querySelectorAll('[data-info]'))node.textContent='—';
-    for(const key of ['fcc','rawFcc'])this.panel.querySelector(`[data-info="${key}"]`).classList.remove('battery-near-actual');
-    this.panel.querySelector('[data-info-label=batteryCurrent]').textContent='电池电流（bcc_parms）';
-    this.panel.querySelector('[data-info-label=targetInputCurrent]').textContent='目标输入电流';
-    this.error('');
+  open(packet){
+    this.active=true;this.info=null;
+    if(!packet?.batteryInfo){
+      for(const node of this.panel.querySelectorAll('[data-info]'))node.textContent='—';
+      for(const key of ['fcc','rawFcc'])this.panel.querySelector(`[data-info="${key}"]`).classList.remove('battery-near-actual');
+      this.renderCoefficients(null);
+    }
+    this.update(packet??{});
+    this.panel.hidden=false;
   }
   close(){this.closeExplanation();this.active=false;this.panel.hidden=true;}
   error(text){const box=document.getElementById('batteryInfoError');box.textContent=text;box.hidden=!text;}
@@ -144,19 +136,20 @@ export class BatteryInfoPanel{
     const limitText=hasLimit?` / ${currentText(limit).replace(' ','')}`:'';
     this.field('batteryCurrent',currentText(current)+limitText);
     const batteryPower=finite(reading.power)?reading.power:watts(reading.voltage,current);
-    this.field('chargingPower',wattsText(batteryPower));
-    this.field('chargingProtocol',reading.chargingProtocol||'—');
-    this.field('usbInputVoltage',finite(reading.usbInputVoltage)?`${(reading.usbInputVoltage/1000).toFixed(3)} V`:'—');
+    this.field('batteryPower',wattsText(batteryPower));
+    const protocol=reading.chargingProtocol,inputVoltage=reading.usbInputVoltage;
+    const lowVoltageFastCharge=fastChargingProtocols.has(protocol)&&finite(inputVoltage)&&inputVoltage>0&&inputVoltage<5400;
+    this.field('chargingProtocol',lowVoltageFastCharge?`${protocol}(5V)`:protocol||'—');
+    this.field('usbInputVoltage',finite(inputVoltage)?`${(inputVoltage/1000).toFixed(3)} V`:'—');
     const inputSource=reading.targetInputCurrentSource;
     this.panel.querySelector('[data-info-label=targetInputCurrent]').textContent=inputSource?`目标输入电流（${inputSource}）`:'目标输入电流';
     this.field('targetInputCurrent',currentText(reading.targetInputCurrent));
-    const tempSource=reading.tempSource==='android'?'系统温度':reading.tempSource==='temp'?'temp':'bcc_parms';
-    this.panel.querySelector('[data-info-label=temperature]').textContent=`电池温度（${tempSource}）`;
-    this.field('temperature',finite(reading.temp)?`${reading.temp.toFixed(1)} ℃`:'—');
+    const temperatures=[reading.temp,reading.shellTemp].map(value=>finite(value)?`${value.toFixed(1)} ℃`:'—');
+    this.field('temperature',temperatures.join(' / '));
     this.field('rm',number(reading.rm,'mAh'));
     if(info&&info!==this.info){
       for(const key of['cycles','fcc','rawFcc','soh','rawSoh','qmax','cutoffMv','designCapacity'])this.field(key,number(info[key],['fcc','rawFcc','qmax','designCapacity'].includes(key)?'mAh':['soh','rawSoh'].includes(key)?'%':key==='cutoffMv'?'mV':'',key==='rawSoh'?2:0));
-      this.field('floatVoltageMaxMv',number(info.floatVoltageMaxMv,'mV'));
+      this.field('floatVoltageMv',number(info.floatVoltageMv,'mV'));
       this.field('qmax',capacityRatio(info.qmax,info.designCapacity));
       const cutoffKnown=finite(info.cutoffMv)&&info.cutoffMv>0,noCompensation=isBatteryUncompensated(info);
       if(noCompensation)for(const key of['rawFcc','rawSoh'])this.field(key,'——');
@@ -164,8 +157,6 @@ export class BatteryInfoPanel{
       const fccAbove=cutoffKnown?(!noCompensation?info.rawFccAbove:isUncompensatedFccLimited(info)?info.fcc:null):null;
       const fccBound=rawFccBoundText(fccAbove);
       if(fccBound)this.field(referenceKey,fccBound);
-      const lockedCapacity=finite(info.qmax)&&finite(referenceFcc)&&referenceFcc>0?info.qmax-referenceFcc:null;
-      this.field('lockedCapacity',lockedCapacityText(info.qmax,lockedCapacity,fccBound?fccAbove:null));
       const showReference=cutoffKnown&&(fccBound!==null||finite(referenceFcc)&&referenceFcc>0);
       for(const key of ['fcc','rawFcc'])
         this.panel.querySelector(`[data-info="${key}"]`).classList.toggle('battery-near-actual',showReference&&key===referenceKey);

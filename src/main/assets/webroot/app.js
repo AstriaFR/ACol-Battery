@@ -1,18 +1,19 @@
-import{valid,fmt,renderRecordHeading,capacityChange,duration,el}from'./record-display.js?v=acol-2.2s';
-import{createRecords}from'./records.js?v=acol-2.2s';
-import{installPageDepth}from'./page-navigation.js?v=acol-2.2s';
-import{installPageMotion}from'./page-motion.js?v=acol-2.2s';
-import{installLineFitting}from'./fit-lines.js?v=acol-2.2s';
-import{exec,validateApiArgs,fullScreen,cancelTopDialog,readAppIcons,requestDischargeNotificationPermission}from'./root-bridge.js?v=acol-2.2s';
-import{LiveChannel,DETAIL_WATCH_MODE,BATTERY_INFO_WATCH_MODE,HOME_WATCH_MODE,SETTINGS_WATCH_MODE,SUMMARY_WATCH_MODE,LIVE_READING_REFRESH_MS}from'./live-channel.js?v=acol-2.2s';
-import{DEFAULT_SETTINGS,setChartSettings}from'./config.js?v=acol-2.2s';
-import{isFavoriteRecord}from'./preferences.js?v=acol-2.2s';
-import{SettingsPanel}from'./settings-panel.js?v=acol-2.2s';
-import{BatteryInfoPanel}from'./battery-info.js?v=acol-2.2s';
-import{ThemeController}from'./theme.js?v=acol-2.2s';
-import{EdgeScrollbar}from'./edge-scrollbar.js?v=acol-2.2s';
-import{HomeUsagePanel}from'./home-usage.js?v=acol-2.2s';
-import{usagePages,usageRoots,usageState}from'./usage-navigation.js?v=acol-2.2s';
+import{valid,fmt,renderRecordHeading,capacityChange,duration,el}from'./record-display.js';
+import{createRecords}from'./records.js';
+import{prepareRecordDetail}from'./record-detail-data.js';
+import{installPageDepth}from'./page-navigation.js';
+import{installPageMotion}from'./page-motion.js';
+import{installLineFitting}from'./fit-lines.js';
+import{exec,validateApiArgs,fullScreen,cancelTopDialog,readAppIcons,requestDischargeNotificationPermission}from'./root-bridge.js';
+import{LiveChannel,DETAIL_WATCH_MODE,BATTERY_INFO_WATCH_MODE,HOME_WATCH_MODE,SETTINGS_WATCH_MODE,SUMMARY_WATCH_MODE,LIVE_READING_REFRESH_MS}from'./live-channel.js';
+import{DEFAULT_SETTINGS,setChartSettings}from'./config.js';
+import{isFavoriteRecord}from'./preferences.js';
+import{SettingsPanel}from'./settings-panel.js';
+import{BatteryInfoPanel}from'./battery-info.js';
+import{ThemeController}from'./theme.js';
+import{EdgeScrollbar}from'./edge-scrollbar.js';
+import{HomeUsagePanel}from'./home-usage.js';
+import{readUsagePage,usagePages,usageRoots,usageState}from'./usage-navigation.js';
 const $=id=>document.getElementById(id),command='/data/adb/aco_battery_app/runtime/bin/curve-client';
 function updateText(id,value){const node=$(id);if(node.textContent!==value)node.textContent=value;}
 const edgeScrollbar=new EdgeScrollbar();
@@ -38,8 +39,22 @@ let lastStatus=null,pollTimer,liveBusy=false,queuedPoll=false,usageNavigation=0;
 let detailPage,batteryHistory,usageDetails,pendingPanel;
 const batteryHistoryRoots={'battery-history':'batteryHistoryPanel','battery-history-detail':'batteryHistoryDetail','battery-history-trend':'batteryTrendPanel'};
 function connectionMessage(fallback){try{return window.AcoNative?.connectionStatus?.()||fallback;}catch{return fallback;}}
-window.addEventListener('aco-connection',event=>{if(!$('warning').dataset.startupError)$('warning').textContent=event.detail||'';});
-$('warning').textContent=connectionMessage('正在连接…');
+function renderInitialStatus(){
+  if(!window.__acoPageReady||lastStatus||liveChannel.latest||document.hidden||history.state?.page!=='home'||$('appShell').hidden||$('homePage').hidden)return;
+  let status;
+  try{status=JSON.parse(window.AcoNative?.takeInitialStatus?.()||'null');}catch{return;}
+  if(status?.ok!==true||status.recorderReady===false||status.frameworkHealthy===false||!status.reading)return;
+  lastStatus=status;
+  renderStatus(status);
+}
+window.addEventListener('aco-connection',event=>{
+  const warning=$('warning');
+  if(warning.dataset.startupError)return;
+  if(event.detail){warning.textContent=event.detail;return;}
+  if(!lastStatus&&!liveChannel.latest)warning.textContent='';
+  renderInitialStatus();
+});
+$('warning').textContent=connectionMessage('');
 let uiSettings={...DEFAULT_SETTINGS};
 function syncTheme(){
   const kind=recordsView.kind,flow=detailPage?.data?.record.kind??(kind==='all'?(lastStatus?.state===0?'discharge':'charge'):kind==='game'?'discharge':kind);
@@ -58,9 +73,9 @@ function lazyPanel(load){
   let pending;
   return()=>pending??=load().catch(error=>{pending=null;throw error;});
 }
-const importDetail=()=>import('./record-detail.js?v=acol-2.2s');
-const importBatteryHistory=()=>import('./battery-history.js?v=acol-2.2s');
-const importUsageDetails=()=>import('./usage-details.js?v=acol-2.2s');
+const importDetail=()=>import('./record-detail.js');
+const importBatteryHistory=()=>import('./battery-history.js');
+const importUsageDetails=()=>import('./usage-details.js');
 const warmModules=[importDetail,importUsageDetails,importBatteryHistory];
 let warming=false;
 function warmPanelCode(){
@@ -105,11 +120,12 @@ const loadDetail=lazyPanel(async()=>{
 async function openRecord(id,record){
   const navigation=++usageNavigation;
   if(history.state?.page!=='record'||history.state.id!==id)history.pushState({page:'record',id},'',pageUrl('record-'+id));
+  const reads=prepareRecordDetail(api,id,record);
   $('appShell').hidden=true;
   showPendingPanel('detail',record);
   try{
     const panel=detailPage??await loadDetail();
-    if(navigation===usageNavigation)await panel.open(id,record);
+    if(navigation===usageNavigation)await panel.open(id,record,reads);
   }catch(error){
     if(navigation!==usageNavigation)return;
     if(pendingPanel){pendingPanel.status.classList.remove('record-entry-summary');pendingPanel.status.textContent=error.message;}
@@ -122,10 +138,10 @@ const recordsView=createRecords({api,liveChannel,toast,getSettings:()=>uiSetting
   onDeleted:id=>detailPage?.removeCaches(id),onRefresh:()=>schedulePoll(0)});
 const settingsPanel=new SettingsPanel(api,(value,result)=>{if(result?.removed>0)recordsView.invalidate();applySettings(value);refresh();},requestDischargeNotificationPermission);
 const settingsChildren={
-  'advanced':{id:'advancedPage',load:lazyPanel(async()=> (await import('./advanced-settings.js')).createAdvancedPage(api,settingsPanel))},
-  'monitor-appearance':{id:'monitorAppearancePage',load:lazyPanel(async()=> (await import('./monitor-appearance.js')).createMonitorAppearancePage(api,settingsPanel))},
-  'game-metrics':{id:'gameMetricsPage',load:lazyPanel(async()=> (await import('./game-metrics.js')).createGameMetricsPage(api))},
-  'cool-down-details':{id:'coolDownDetailsPage',load:lazyPanel(async()=> (await import('./cool-down-details.js')).createCoolDownDetailsPage(api))}
+  'advanced':{id:'advancedPage',action:'oplus_votes',load:lazyPanel(async()=> (await import('./advanced-settings.js')).createAdvancedPage(api,settingsPanel))},
+  'monitor-appearance':{id:'monitorAppearancePage',action:'monitor_appearance',load:lazyPanel(async()=> (await import('./monitor-appearance.js')).createMonitorAppearancePage(api,settingsPanel))},
+  'game-metrics':{id:'gameMetricsPage',action:'game_metrics',load:lazyPanel(async()=> (await import('./game-metrics.js')).createGameMetricsPage(api))},
+  'cool-down-details':{id:'coolDownDetailsPage',action:'cool_down_details',load:lazyPanel(async()=> (await import('./cool-down-details.js')).createCoolDownDetailsPage(api))}
 };
 function closeSettingsChildren(keep){
   for(const [page,entry] of Object.entries(settingsChildren))if(page!==keep)entry.panel?.close();
@@ -152,8 +168,8 @@ const askUsageDelete=target=>{
   usageDeleteTarget=target;
   $('usageDeleteTitle').textContent=target.week?'删除整周使用时间数据？':'删除当天使用时间数据？';
   $('usageDeleteText').textContent=target.week
-    ?'将删除这一周（周一至周日）的使用时间和应用明细，并从月统计中移除。删除后不再自动采集这些日期的数据，充放电记录不受影响。'
-    :'将删除这一天的使用时间和应用明细，并从周、月统计中移除。删除后不再自动采集该日数据，充放电记录不受影响。';
+    ?'将删除这一周（周一至周日）的使用时间和应用明细，并从月统计中移除。删除后不再自动采集这些日期的数据，充放电记录不受影响'
+    :'将删除这一天的使用时间和应用明细，并从周、月统计中移除。删除后不再自动采集该日数据，充放电记录不受影响';
   $('usageDeleteConfirm').showModal();$('usageDeleteCancel').focus({preventScroll:true});
 };
 $('usageDeleteCancel').onclick=()=>$('usageDeleteConfirm').close();
@@ -188,6 +204,10 @@ const themeController=new ThemeController(state=>{
 $('themeToggle').onclick=()=>themeController.cycle();
 settingsPanel.onResetUi=()=>themeController.reset();
 $('resetSettings').onclick=async()=>{if(await settingsPanel.resetDefaults())toast('已恢复默认设置');};
+try{
+  const versionName=window.AcoNative?.appVersionName?.();
+  if(versionName)updateText('settingsVersionName',` ${versionName}`);
+}catch{}
 function showTab(tab){
   activeTab=tab;document.body.dataset.tab=tab;
   $('homePage').hidden=tab!=='home';
@@ -205,13 +225,15 @@ async function activateTab(tab){
   batteryHistory?.close();batteryPanel.close();
   settingsPanel.closeEditor();closeSettingsChildren();
   liveChannel.setMode(tab==='home'?HOME_WATCH_MODE:tab==='settings'?SETTINGS_WATCH_MODE:SUMMARY_WATCH_MODE);
+  if(!document.hidden)liveChannel.open();
+  const settingsRead=tab==='settings'?settingsPanel.open(lastStatus||liveChannel.latest?uiSettings:null):null;
   await detailPage?.close();if(navigation!==usageNavigation)return;
   $('appShell').hidden=false;
   showTab(tab);
   if(tab==='home')homeUsage.prioritize(null);
   syncTheme();
-  if(tab==='records')recordsView.open();
-  if(tab==='settings'){schedulePoll(0);await settingsPanel.open(lastStatus||liveChannel.latest?uiSettings:null);}
+  if(tab==='records'){recordsView.open();schedulePoll(0);}
+  else if(tab==='settings'){schedulePoll(0);await settingsRead;}
   else refresh();
 }
 async function requestTab(tab){
@@ -247,19 +269,21 @@ function applySettings(value){
 }
 async function showSettingsChild(page){
   const entry=settingsChildren[page];
+  if(entry&&pendingPanel?.root===$(entry.id))return;
   if(entry?.panel?.active){entry.panel.handleHistory?.(history.state);return;}
   const navigation=++usageNavigation;
   clearTimeout(pollTimer);liveChannel.close();
   closePendingPanel();closeSettingsChildren(page);batteryPanel.close();$('appShell').hidden=true;
   if(page==='advanced')document.title='参数设置 · ACol 电池';
   if(page==='advanced-info'){$('advancedInfoPage').hidden=false;return;}
-  if(!entry.panel){
-    showPendingPanel(entry.id);
-    try{entry.panel=await entry.load();}catch(error){if(navigation===usageNavigation&&pendingPanel)pendingPanel.status.textContent=error.message;return;}
-    if(navigation!==usageNavigation||history.state?.page!==page)return;
-    closePendingPanel();
-  }
-  entry.panel.open();entry.panel.handleHistory?.(history.state);
+  const first=entry.panel?.busy?null:api(entry.action);
+  showPendingPanel(entry.id);
+  try{[entry.panel]=await Promise.all([entry.panel??entry.load(),first?.catch(()=>{})]);}
+  catch(error){if(navigation===usageNavigation&&pendingPanel)pendingPanel.status.textContent=error.message;return;}
+  if(navigation!==usageNavigation||history.state?.page!==page)return;
+  closePendingPanel();
+  await entry.panel.open(first);
+  if(navigation===usageNavigation)entry.panel.handleHistory?.(history.state);
 }
 for(const [button,parent,page] of [
   ['openMonitorAppearance','settings','monitor-appearance'],['openGameMetrics','settings','game-metrics'],
@@ -276,60 +300,87 @@ for(const [button,parent,page] of [
 for(const button of ['monitorAppearanceBack','gameMetricsBack','advancedBack','advancedInfoBack','coolDownDetailsBack'])$(button).onclick=()=>window.__acoBack();
 async function openBatteryInfo(){
   closePendingPanel();batteryHistory?.close();const navigation=++usageNavigation;usageDetails?.close();settingsPanel.closeEditor();
-  await detailPage?.close();if(navigation!==usageNavigation)return;
-  $('appShell').hidden=true;batteryPanel.open();liveChannel.setMode(BATTERY_INFO_WATCH_MODE);
   document.title='电池信息 · ACol 电池';
   if(history.state?.page!=='battery-info')history.pushState({page:'battery-info'},'',`${location.pathname}${location.search}#battery-info`);
-  refresh();
+  const current=()=>navigation===usageNavigation&&history.state?.page==='battery-info';
+  clearTimeout(pollTimer);
+  liveChannel.setMode(BATTERY_INFO_WATCH_MODE);
+  const first=liveChannel.live([0,0,0,recordsView.pollRequest().small],true).then(packet=>({packet}),error=>({error}));
+  await detailPage?.close();if(!current())return;
+  const showLoading=()=>{
+    if(!current()||document.hidden)return;
+    $('appShell').hidden=true;showPendingPanel('batteryInfoPanel');
+  };
+  const loadingTimer=$('appShell').hidden?undefined:setTimeout(showLoading,150);
+  if(loadingTimer===undefined)showLoading();
+  const {packet,error}=await first;
+  clearTimeout(loadingTimer);
+  if(!current()||document.hidden)return;
+  $('appShell').hidden=true;
+  batteryPanel.open(packet);
+  if(pendingPanel?.root===$('batteryInfoPanel'))closePendingPanel(false);
+  if(error)batteryPanel.error(error.message);
+  batteryPanel.handleHistory(history.state);
+  schedulePoll(error?1000:0);
 }
-$('openBatteryInfo').onclick=openBatteryInfo;
+$('openBatteryInfo').onclick=()=>{if(history.state?.page!=='battery-info')openBatteryInfo();};
 $('batteryInfoBack').onclick=()=>window.__acoBack();
 $('openBatteryHistory').onclick=()=>openBatteryHistory({page:'battery-history'},true);
 for(const id of ['batteryHistoryBack','batterySnapshotBack','batteryTrendBack'])$(id).onclick=()=>window.__acoBack();
 async function openBatteryHistory(state,push=false){
   const navigation=++usageNavigation;
   closePendingPanel();
-  usageDetails?.close();batteryPanel.close();settingsPanel.closeEditor();
-  await detailPage?.close();if(navigation!==usageNavigation)return;
+  usageDetails?.close();batteryPanel.close();batteryHistory?.close();settingsPanel.closeEditor();
   clearTimeout(pollTimer);liveChannel.setMode(SUMMARY_WATCH_MODE);liveChannel.close();$('appShell').hidden=true;
   if(push)history.pushState(state,'',pageUrl(state.page));
   document.title=(state.page==='battery-history'?'电池历史记录':state.page==='battery-history-trend'?'电池健康趋势':'电池快照')+' · ACol 电池';
-  if(!batteryHistory){
-    showPendingPanel(batteryHistoryRoots[state.page]);
-    try{await loadBatteryHistory();}catch(error){if(navigation===usageNavigation&&pendingPanel)pendingPanel.status.textContent=error.message;return;}
-    if(navigation!==usageNavigation)return;
-    closePendingPanel(false);
+  const fresh=push&&state.page==='battery-history';
+  let first=null;
+  if(state.page==='battery-history-trend')first=api('battery_history_trend',0,0);
+  else if(state.page==='battery-history-detail'&&!batteryHistory?.snapshots.has(state.id))first=api('battery_history_detail',state.id);
+  else if(state.page==='battery-history'&&!batteryHistory?.saving&&!batteryHistory?.deleting&&
+    (fresh||!batteryHistory?.loaded||batteryHistory.listDirty))first=api('battery_history',0,0);
+  if(first||!batteryHistory)showPendingPanel(batteryHistoryRoots[state.page]);
+  try{
+    await Promise.all([batteryHistory??loadBatteryHistory(),detailPage?.close(),first?.catch(()=>{})]);
+  }catch(error){
+    if(navigation===usageNavigation&&pendingPanel)pendingPanel.status.textContent=error.message;
+    return;
   }
-  await batteryHistory.open(state,push&&state.page==='battery-history');
+  if(navigation!==usageNavigation)return;
+  closePendingPanel(false);
+  await batteryHistory.open(state,fresh,first);
 }
 
 function schedulePoll(delay=0){
   clearTimeout(pollTimer);if(document.hidden||inSettingsChild()||$('confirm').open||Object.hasOwn(batteryHistoryRoots,history.state?.page))return;
+  if(liveChannel.mode===BATTERY_INFO_WATCH_MODE&&!batteryPanel.active)return;
   if(liveBusy){queuedPoll=true;return;}pollTimer=setTimeout(pollLive,delay);
 }
 function refresh(){recordsView.refresh();}
 async function pollLive(){
   if(document.hidden||inSettingsChild()||$('confirm').open||Object.hasOwn(batteryHistoryRoots,history.state?.page))return;
-  if(liveBusy||detailPage?.busy||recordsView.busy){schedulePoll(200);return;}
+  if(liveBusy||liveChannel.mode===DETAIL_WATCH_MODE&&detailPage?.busy||
+    activeTab==='records'&&!$('appShell').hidden&&recordsView.busy){schedulePoll(200);return;}
   liveBusy=true;queuedPoll=false;
-  const mode=liveChannel.mode,settingsOnly=mode===SETTINGS_WATCH_MODE;
+  const mode=liveChannel.mode,settingsOnly=mode===SETTINGS_WATCH_MODE,navigation=usageNavigation;
   const started=performance.now(),snapshot=detailPage?.pollRequest()??{id:0,after:0},listSnapshot=recordsView.pollRequest(),infoMode=batteryPanel.active;
   const{id,after,token}=snapshot,{small}=listSnapshot;let failed=false;
   try{
     let packet=await api('live',id,after,0,small,(lastStatus?.session??-1)+1,0);
-    if(mode!==liveChannel.mode||infoMode!==batteryPanel.active||batteryHistory?.active)return;
+    if(navigation!==usageNavigation||mode!==liveChannel.mode||infoMode!==batteryPanel.active||batteryHistory?.active)return;
     if(settingsOnly){lastStatus=packet.status;renderStatus(lastStatus,true);return;}
     if(infoMode){batteryPanel.update(packet);return;}
     const initial=packet,points=[...(packet.points??[])];
     while(id&&valid(packet.nextAfter)&&detailPage.current(token,id)){
       packet=await api('live',id,packet.nextAfter,0,small,packet.status.session+1,0);points.push(...(packet.points??[]));
+      if(navigation!==usageNavigation||mode!==liveChannel.mode)return;
     }
     packet={...initial,...packet,points,records:initial.records,total:initial.total,totalRecords:initial.totalRecords};
     lastStatus=packet.status;detailPage?.setStatus(lastStatus);renderStatus(lastStatus);homeUsage.connected();detailPage?.prune();warmPanelCode();
-    await recordsView.receive(packet,listSnapshot);
-    await detailPage?.receive(packet,snapshot);
+    await Promise.all([recordsView.receive(packet,listSnapshot),detailPage?.receive(packet,snapshot)]);
   }catch(error){
-    if(mode!==liveChannel.mode||infoMode!==batteryPanel.active)return;failed=true;
+    if(navigation!==usageNavigation||mode!==liveChannel.mode||infoMode!==batteryPanel.active)return;failed=true;
     if(infoMode)batteryPanel.error(error.message);else{$('warning').textContent=connectionMessage(error.message);detailPage?.failure();}
   }finally{
     liveBusy=false;
@@ -344,6 +395,7 @@ async function pollLive(){
 function renderStatus(s,settingsOnly=false){
   if(settingsOnly&&s.frameworkHealthy!==false&&s.recorderReady!==false)settingsPanel.recoverFromStatus(s.settings);
   applySettings(s.settings);settingsPanel.updateRecording(s.recordingEnabled,s.recordingProblem);settingsPanel.updateDischargeNotification(s.settings?.dischargeNotificationEnabled);settingsPanel.updateFast(s.fastEnabled);settingsPanel.updatePowerDisplay(s.powerDisplayEnabled,s.powerDisplayError);
+  if(s.recorderReady!==false)recordsView.preload();
   if(settingsOnly)return;
   syncTheme();
   if($('homePage').hidden||$('appShell').hidden)return;
@@ -381,20 +433,27 @@ async function openUsage(state,push=null){
   if(activeTab==='settings'&&!await settingsPanel.flush()){toast('设置未能保存，请重试。');return;}
   if(navigation!==usageNavigation)return;
   closePendingPanel();
-  batteryHistory?.close();batteryPanel.close();settingsPanel.closeEditor();liveChannel.setMode(SUMMARY_WATCH_MODE);await detailPage?.close();
-  if(navigation!==usageNavigation)return;
-  $('appShell').hidden=true;
+  batteryHistory?.close();batteryPanel.close();settingsPanel.closeEditor();liveChannel.setMode(SUMMARY_WATCH_MODE);
   const pageState=usageState({...state,day});
   homeUsage.prioritize(pageState.day);
+  const cache=homeUsage.cache;
+  const first=readUsagePage(cache,pageState);
+  const panel=usageDetails??loadUsageDetails();
   if(push===true)history.pushState(pageState,'',pageUrl(state.page));else if(push===false)history.replaceState(pageState,'',pageUrl(state.page));
   document.title=state.page==='usage-app-week'?'应用周使用时间 · ACol 电池':isApp?'应用使用时间 · ACol 电池':state.page==='usage-month'?'月使用时间 · ACol 电池':state.page==='usage-week'?'周使用时间 · ACol 电池':'使用时间 · ACol 电池';
-  if(!usageDetails){
+  $('appShell').hidden=true;
+  if(usageDetails?.state?.page!==state.page){
+    usageDetails?.close();
     showPendingPanel(usageRoots[state.page]);
-    try{await loadUsageDetails();}catch(error){if(navigation===usageNavigation&&pendingPanel)pendingPanel.status.textContent=error.message;return;}
-    if(navigation!==usageNavigation)return;
-    closePendingPanel(false);
   }
-  await usageDetails.open(pageState);if(navigation===usageNavigation)refresh();
+  try{await Promise.all([panel,detailPage?.close(),first.catch(()=>{})]);}
+  catch(error){
+    if(navigation===usageNavigation&&pendingPanel)pendingPanel.status.textContent=error.message;
+    return;
+  }
+  if(navigation!==usageNavigation)return;
+  closePendingPanel(false);
+  await usageDetails.open(pageState,cache===homeUsage.cache?first:null);if(navigation===usageNavigation)refresh();
 }
 $('openUsageDetails').onclick=()=>openUsage({page:'usage-day',day:homeUsage.day},true);
 for(const id of ['usageBack','usageAppBack','usageWeekBack','usageMonthBack','usageAppWeekBack'])$(id).onclick=()=>window.__acoBack();
@@ -422,7 +481,7 @@ async function applyHistory(state){
   closeSettingsChildren();
   if(usagePages.has(page)){await openUsage(state);return;}
   if(page==='battery-history'||page==='battery-history-detail'||page==='battery-history-trend'){await openBatteryHistory(state);return;}
-  if(page==='battery-info'){if(!batteryPanel.active)openBatteryInfo();batteryPanel.handleHistory(state);return;}
+  if(page==='battery-info'){if(batteryPanel.active)batteryPanel.handleHistory(state);else await openBatteryInfo();return;}
   if(page==='record'){settingsPanel.closeEditor();if(detailPage?.id!==state.id)openRecord(state.id,recordsView.find(state.id));return;}
   if(page==='settings'){if(activeTab!=='settings'||leavingSettingsChild)await activateTab('settings');if(history.state?.page==='settings')settingsPanel.handleHistory(state);return;}
   if(activeTab==='settings'&&!await settingsPanel.flush()){
@@ -432,14 +491,22 @@ async function applyHistory(state){
 }
 $('back').onclick=()=>window.__acoBack();
 window.addEventListener('popstate',event=>applyHistory(event.state));
-document.addEventListener('visibilitychange',()=>{clearTimeout(pollTimer);if(document.hidden){settingsChildren.advanced.panel?.pause();detailPage?.pause();settingsPanel.flush();liveChannel.close();}else if(settingsChildren.advanced.panel?.active)settingsChildren.advanced.panel.resume();else{refresh();detailPage?.resume();}});
+function resumeForeground(){
+  if(settingsChildren.advanced.panel?.active)settingsChildren.advanced.panel.resume();
+  else if(history.state?.page==='battery-info'&&!batteryPanel.active)openBatteryInfo();
+  else{renderInitialStatus();refresh();detailPage?.resume();}
+}
+document.addEventListener('visibilitychange',()=>{clearTimeout(pollTimer);if(document.hidden){settingsChildren.advanced.panel?.pause();detailPage?.pause();settingsPanel.flush();liveChannel.close();}else resumeForeground();});
 window.addEventListener('pagehide',()=>{clearTimeout(pollTimer);settingsChildren.advanced.panel?.pause();detailPage?.pause();settingsPanel.flush();liveChannel.close();});
-window.addEventListener('pageshow',e=>{if(e.persisted){if(settingsChildren.advanced.panel?.active)settingsChildren.advanced.panel.resume();else{refresh();detailPage?.resume();}}});
+window.addEventListener('pageshow',e=>{if(e.persisted)resumeForeground();});
 recordsView.bind();
 themeUiReady=true;
 window.__acoPageReady=true;
 if(startTab!=='home'){
   history.pushState({page:startTab},'',pageUrl(startTab));
   activateTab(startTab).catch(()=>{});
+}else if(!document.hidden){
+  renderInitialStatus();
+  liveChannel.open();
 }
 refresh();

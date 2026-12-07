@@ -163,12 +163,16 @@ final class BatteryService {
         return new MonitorTemperature(Core.batteryTemperature(temp)?temp:Double.NaN,"Charging".equalsIgnoreCase(status));
     }
     static Core.Reading readGauge(Context ctx,int cells,boolean withTemperature) {
-        return readGauge(ctx,cells,true,true,withTemperature,true);
+        return readGauge(ctx,cells,true,true,withTemperature);
     }
+    static double readChargingCurrent(){
+        return readGauge(null,0,false,true,false).chargingCurrent();
+    }
+
     static Core.Reading readBatteryInfoGauge(Context ctx,int cells) {
-        return readGauge(ctx,cells,true,true,true,false);
+        return readGauge(ctx,cells,true,true,false);
     }
-    private static Core.Reading readGauge(Context ctx,int cells,boolean withVoltage,boolean withCurrent,boolean withTemperature,boolean allowAndroidCurrent) {
+    private static Core.Reading readGauge(Context ctx,int cells,boolean withVoltage,boolean withCurrent,boolean withTemperature) {
         Core.Reading r=new Core.Reading();r.elapsed=SystemClock.elapsedRealtime();r.wall=System.currentTimeMillis();
         r.cellCount=Core.effectiveCellCount(cells);r.onlineKnown=false;
         if(!withVoltage&&!withCurrent&&!withTemperature)return r;
@@ -189,17 +193,9 @@ final class BatteryService {
                         if(withTemperature&&rawTemp!=Integer.MIN_VALUE)temp=rawTemp/10.0;
                     }
                 }catch(Exception ignored){}
-                if(allowAndroidCurrent&&withCurrent&&!Core.finite(r.current)){
+                if(withCurrent&&!Core.finite(r.current)){
                     long raw=batteryProperty(ctx,BatteryManager.BATTERY_PROPERTY_CURRENT_NOW);
                     if(raw!=Long.MIN_VALUE)current=raw;
-                }
-            }
-            if(!allowAndroidCurrent&&withCurrent&&!Core.finite(r.current)&&"RMX5010".equals(Build.MODEL)){
-                // This firmware reports battery/current_now in mA, negative while charging.
-                double milliamps=num(read(PS+"battery/current_now"));
-                if(Core.finite(milliamps)&&Math.abs(milliamps)<=30_000){
-                    r.current=milliamps;
-                    r.currentSource="current_now";
                 }
             }
             applyGaugeFallback(r,voltage,current,temp,withVoltage,withCurrent,withTemperature,
@@ -241,7 +237,7 @@ final class BatteryService {
         boolean current=(metrics&(GameMetrics.CURRENT|GameMetrics.WATTS))!=0;
         boolean temp=(metrics&GameMetrics.BATTERY_TEMP)!=0;
         boolean capacity=(metrics&GameMetrics.CAPACITY)!=0,level=(metrics&GameMetrics.LEVEL)!=0;
-        Core.Reading r=readGauge(ctx,cells,voltage,current,temp,true);
+        Core.Reading r=readGauge(ctx,cells,voltage,current,temp);
         r.gamePartial=true;
         r.gameAccounting=(metrics&GameMetrics.ACCOUNTING)==GameMetrics.ACCOUNTING;
         if(capacity)readRemainingCapacity(ctx,r);
@@ -305,6 +301,14 @@ final class BatteryService {
         String[] values=read(BAT+"battery_log_content").split(",",-1);
         return ChargingLog.fields(header,values);
     }
+    static Integer chargingTemperature(String value){
+        Integer parsed=integer(value);
+        return parsed!=null&&parsed>=-400&&parsed<=1250?parsed:null;
+    }
+    static Integer readChargingBatteryTemperature(Map<String,String> batteryLog){
+        Integer temperature=chargingTemperature(batteryLog.get("batt_temp"));
+        return temperature!=null?temperature:chargingTemperature(read(PS+"battery/temp"));
+    }
     static Object jsonValue(Object value){return value==null?JSONObject.NULL:value;}
     static String optionalText(String value){return value.isEmpty()?null:value;}
     static String readBatteryType(){return read(BAT+"battery_type");}
@@ -322,8 +326,8 @@ final class BatteryService {
     JSONObject batteryInfoSnapshot(boolean compensationFloorConfirmed,double tailRm)throws Exception {
         return batteryInfoSnapshot(compensationFloorConfirmed,tailRm,readBatteryLog());
     }
-    static Integer floatVoltageMaxMv(){
-        Long value=OplusVotes.readEffectiveValue(OplusVotes.Node.FV_MAX);
+    static Integer floatVoltageMv(){
+        Long value=OplusVotes.readEffectiveValue(OplusVotes.Node.FV_MIN);
         return value!=null&&Core.cellVoltage(value)?value.intValue():null;
     }
     JSONObject batteryInfoSnapshot(boolean compensationFloorConfirmed,double tailRm,Map<String,String> batteryLog)throws Exception {
@@ -350,7 +354,7 @@ final class BatteryService {
         Integer cycles=readCycleCount();
         return new JSONObject().put("cycles",jsonValue(cycles)).put("fcc",jsonValue(fcc)).put("rawFcc",jsonValue(rawFcc)).put("rawFccAbove",jsonValue(rawFccAbove))
             .put("soh",jsonValue(soh)).put("rawSoh",jsonValue(rawSoh)).put("qmax",jsonValue(BatteryDetails.normalizeQmax(qmax,fcc,design)))
-            .put("cutoffMv",jsonValue(cutoff)).put("floatVoltageMaxMv",jsonValue(floatVoltageMaxMv()))
+            .put("cutoffMv",jsonValue(cutoff)).put("floatVoltageMv",jsonValue(floatVoltageMv()))
             .put("compensationCutoffMv",jsonValue(calculationCutoff))
             .put("compensationFloorConfirmed",confirmed).put("designCapacity",jsonValue(design)).put("noCompensation",noCompensation)
             .put("serial",jsonValue(optionalText(read(BAT+"battery_sn"))))

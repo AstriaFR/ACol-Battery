@@ -1,4 +1,4 @@
-import{openDatabase}from'./indexed-db.js?v=acol-2.2s';
+import{openDatabase}from'./indexed-db.js';
 // IndexedDB belongs to this App's private WebView profile and survives APK updates.
 export function resetScreenEntry(entry,record,revision=record.app_revision??0){
   return Object.assign(entry,{revision,appSchema:2,spans:[],appSpans:[],appLabels:{},appAttempts:{},appFinal:{},attempts:{},settledEnd:record.start_wall});

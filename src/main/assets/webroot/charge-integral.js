@@ -1,4 +1,4 @@
-import{ScreenTimeCache}from'./screen-time-cache.js?v=acol-2.2s';
+import{ScreenTimeCache}from'./screen-time-cache.js';
 
 export class ChargeIntegralCache extends ScreenTimeCache{
   constructor(){

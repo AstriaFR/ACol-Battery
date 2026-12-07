@@ -6,6 +6,7 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageInfo;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.BitmapFactory;
@@ -49,7 +50,7 @@ final class StartupController {
     final MainActivity app;
     volatile RootSession root;
     volatile boolean initialized,rootReady;
-    volatile String connectionStatus="正在连接后台…";
+    volatile String connectionStatus="";
     final Object channelLock=new Object();
     private static final class QueuedRequest {
         final JSONObject request;
@@ -60,8 +61,9 @@ final class StartupController {
         boolean stale(long generation,long now){return pageGeneration!=generation||deadline>0&&now>=deadline;}
     }
     private final ArrayDeque<QueuedRequest> waitingRequests=new ArrayDeque<>();
+    private String initialStatus="";
     boolean channelLost;
-    FrameLayout errorPage;String currentPhase="初始化";
+    FrameLayout errorPage;Boolean errorPageDark;String currentPhase="初始化";
     TextView stage,detail,errorText,errorTitle;
     ScrollView errorScroll;
     Button retry,errorView,errorCopy,rebuild,errorRebuild;
@@ -97,7 +99,7 @@ final class StartupController {
     }
     void disconnect(){
         RootSession previous;
-        synchronized(channelLock){previous=root;root=null;rootReady=false;channelLost=true;waitingRequests.clear();}
+        synchronized(channelLock){previous=root;root=null;rootReady=false;channelLost=true;waitingRequests.clear();initialStatus="";}
         if(previous!=null)previous.close();
     }
     void close(){
@@ -111,11 +113,15 @@ final class StartupController {
         JSONObject status=session.connect(message->{
             synchronized(channelLock){
                 if(root!=session||app.destroyed)return;
-                if("disconnected".equals(message.optString("event"))){rootReady=false;channelLost=true;connectionPhase("root 连接已断开，请重新打开 App。");}
+                if("disconnected".equals(message.optString("event"))){rootReady=false;channelLost=true;initialStatus="";connectionPhase("root 连接已断开，请重新打开 App。");}
             }
             app.runOnUiThread(()->{if(root==session&&!app.destroyed)app.browser.deliver(message);});
         },text->{if(root==session&&!app.destroyed)phase.accept(text);},commit);
-        connected(session);return status;
+        if(root==session&&!app.destroyed)try{
+            PackageInfo info=app.getPackageManager().getPackageInfo(app.getPackageName(),0);
+            session.restoreUpgradeDefaults(info.getLongVersionCode(),info.lastUpdateTime>info.firstInstallTime);
+        }catch(Exception failure){archiveError("startup","应用升级恢复参数失败",failure.toString());}
+        connected(session,status);return status;
     }
     void post(String text,long pageGeneration){
         if(!initialized||app.destroyed||text==null||text.length()>8192)return;
@@ -123,6 +129,7 @@ final class StartupController {
         try{
             request=new JSONObject(text);
             if(!request.optString("id").matches("[a-f0-9-]{12,48}"))return;
+            request.remove("action");request.remove("commit");request.remove("timeoutMs");
             request.remove(OperationTimeout.START_BEFORE);
             long deadline=0;
             if(!request.optBoolean("stream")){
@@ -146,7 +153,7 @@ final class StartupController {
             }
         }catch(Exception error){
             if(request==null||pageGeneration!=app.browser.pageGeneration)return;
-            String message=error instanceof java.net.SocketTimeoutException?error.getMessage():"root 连接已断开，请重新打开 App。";
+            String message=error instanceof java.net.SocketTimeoutException||(error instanceof IOException&&"正在连接后台，请稍候。".equals(error.getMessage()))?error.getMessage():"root 连接已断开，请重新打开 App。";
             try{app.browser.deliver(new JSONObject().put("id",request.optString("id")).put("event","error").put("message",message));}
             catch(JSONException ignored){}
         }
@@ -154,7 +161,7 @@ final class StartupController {
     void showInitialization(){
         if(app.destroyed)return;
         boolean dark=app.launchDark();
-        initialized=false;errorPage=null;errorText=null;errorScroll=null;errorTitle=null;errorCopy=null;errorRebuild=null;canRebuild=false;showingFallbackReport=false;openedReport="";
+        initialized=false;errorPage=null;errorPageDark=null;errorText=null;errorScroll=null;errorTitle=null;errorCopy=null;errorRebuild=null;canRebuild=false;showingFallbackReport=false;openedReport="";
         LinearLayout layout=new LinearLayout(app);initializationContent=layout;layout.setOrientation(LinearLayout.VERTICAL);layout.setGravity(Gravity.CENTER_VERTICAL);layout.setPadding(app.dp(28),app.dp(32),app.dp(28),app.dp(32));layout.setBackgroundColor(MainActivity.surface(dark));
         LinearLayout title=new LinearLayout(app);title.setGravity(Gravity.CENTER_VERTICAL);
         ImageView icon=new ImageView(app);try(InputStream in=app.getAssets().open("webroot/assets/acol-icon.png")){icon.setImageBitmap(BitmapFactory.decodeStream(in));}catch(IOException ignored){}
@@ -169,7 +176,7 @@ final class StartupController {
                 .setStyle(new FontStyle(700,FontStyle.FONT_SLANT_UPRIGHT)).build());
         }catch(Exception ignored){name.setTypeface(null,Typeface.BOLD);}
         name.setTextColor(dark?Color.rgb(230,237,232):Color.rgb(24,38,56));names.addView(name);
-        TextView version=new TextView(app);try{version.setText(app.getPackageManager().getPackageInfo(app.getPackageName(),0).versionName+" · AstriaFR");}catch(Exception ignored){version.setText("2.7.3 · AstriaFR");}version.setTextColor(dark?Color.rgb(165,183,172):Color.rgb(96,113,133));version.setTextSize(13);names.addView(version);title.addView(names);layout.addView(title);
+        TextView version=new TextView(app);try{version.setText(app.getPackageManager().getPackageInfo(app.getPackageName(),0).versionName+" · AstriaFR");}catch(Exception ignored){version.setText("3.0-beta · AstriaFR");}version.setTextColor(dark?Color.rgb(165,183,172):Color.rgb(96,113,133));version.setTextSize(13);names.addView(version);title.addView(names);layout.addView(title);
         stage=new TextView(app);stage.setTextSize(20);stage.setMinLines(1);stage.setIncludeFontPadding(false);stage.setTypeface(null,Typeface.BOLD);stage.setTextColor(dark?Color.rgb(117,223,164):Color.rgb(7,130,103));stage.setPadding(0,app.dp(32),0,app.dp(12));layout.addView(stage);
         detail=new TextView(app);detail.setTextSize(14);detail.setIncludeFontPadding(false);detail.setMinLines(2);detail.setMinHeight(app.dp(48));detail.setGravity(Gravity.TOP);detail.setTextColor(dark?Color.rgb(165,183,172):Color.rgb(96,113,133));detail.setLineSpacing(app.dp(5),1);layout.addView(detail);
         progress=new ProgressBar(app,null,android.R.attr.progressBarStyleHorizontal);progress.setIndeterminate(true);LinearLayout.LayoutParams line=new LinearLayout.LayoutParams(-1,app.dp(4));line.topMargin=app.dp(24);layout.addView(progress,line);
@@ -188,15 +195,24 @@ final class StartupController {
         connectionStatus=text;
         app.runOnUiThread(()->{if(!app.destroyed&&app.browser.web!=null)app.browser.web.evaluateJavascript("window.dispatchEvent(new CustomEvent('aco-connection',{detail:"+JSONObject.quote(text)+"}))",null);});
     }
-    void connected(RootSession session)throws Exception{
+    void connected(RootSession session,JSONObject status)throws Exception{
         synchronized(channelLock){
             if(app.destroyed||root!=session||channelLost)throw new IOException("前台连接已关闭。");rootReady=true;
+            initialStatus=status.toString();
             QueuedRequest queued;
             while((queued=waitingRequests.poll())!=null){
                 if(!queued.stale(app.browser.pageGeneration,SystemClock.elapsedRealtime()))root.request(queued.request);
             }
         }
         connectionPhase("");
+    }
+    String takeInitialStatus(){
+        synchronized(channelLock){
+            if(app.destroyed||!rootReady)return "";
+            String status=initialStatus;
+            initialStatus="";
+            return status;
+        }
     }
     void copyFailure(){
         String report=errorPage!=null&&errorPage.getVisibility()==View.VISIBLE?openedReport:errorReport;if(report.isEmpty())return;
@@ -210,8 +226,10 @@ final class StartupController {
     }
     void openReport(String report,boolean fallback){
         if(app.destroyed||report.isEmpty()||app.contentFrame==null)return;showingFallbackReport=fallback;
-        if(errorPage==null){
-            boolean dark=app.launchDark();
+        boolean dark=app.browser.activeDarkTheme==null?app.launchDark():app.browser.activeDarkTheme;
+        if(errorPage==null||!Boolean.valueOf(dark).equals(errorPageDark)){
+            if(errorPage!=null&&errorPage.getParent() instanceof android.view.ViewGroup)((android.view.ViewGroup)errorPage.getParent()).removeView(errorPage);
+            errorPageDark=dark;
             LinearLayout page=new LinearLayout(app);page.setOrientation(LinearLayout.VERTICAL);page.setPadding(app.dp(20),app.dp(16),app.dp(20),app.dp(16));page.setBackgroundColor(MainActivity.surface(dark));
             LinearLayout header=new LinearLayout(app);header.setGravity(Gravity.CENTER_VERTICAL);
             Button back=app.pageBackButton(this::closeErrorPage);LinearLayout.LayoutParams backLine=new LinearLayout.LayoutParams(app.dp(62),app.dp(40));backLine.rightMargin=app.dp(10);header.addView(back,backLine);
@@ -304,7 +322,7 @@ final class StartupController {
         if(!canRebuild||awaitingDatabaseBackup||rebuilding||app.destroyed)return;
         LinearLayout panel=new LinearLayout(app);panel.setOrientation(LinearLayout.VERTICAL);panel.setPadding(app.dp(22),app.dp(20),app.dp(22),app.dp(12));
         TextView title=new TextView(app);title.setText("重建数据库？");title.setTextSize(21);title.setTypeface(null,Typeface.BOLD);panel.addView(title);
-        TextView text=new TextView(app);text.setText("数据库内的记录和设置会重置，当前记录也会结束。\n请选择外部位置保存原数据库，保存并校验成功后才会重建。");text.setTextSize(15);text.setLineSpacing(app.dp(3),1.05f);text.setPadding(0,app.dp(14),0,app.dp(18));panel.addView(text);
+        TextView text=new TextView(app);text.setText("数据库内的记录和设置会重置，当前记录也会结束。\n请选择外部位置保存原数据库，保存并校验成功后才会重建");text.setTextSize(15);text.setLineSpacing(app.dp(3),1.05f);text.setPadding(0,app.dp(14),0,app.dp(18));panel.addView(text);
         LinearLayout buttons=new LinearLayout(app);buttons.setGravity(Gravity.CENTER_VERTICAL);panel.addView(buttons,new LinearLayout.LayoutParams(-1,app.dp(48)));
         Button cancel=new Button(app);cancel.setText("取消");cancel.setTextColor(Color.rgb(7,130,103));cancel.setBackgroundColor(Color.TRANSPARENT);buttons.addView(cancel,new LinearLayout.LayoutParams(-2,-1));
         buttons.addView(new View(app),new LinearLayout.LayoutParams(0,1,1));
@@ -414,7 +432,7 @@ final class StartupController {
     void initialize(RootSession authorized){
         if(app.destroyed||awaitingDatabaseBackup){if(authorized!=null)authorized.close();return;}
         if(app.getSharedPreferences("maintenance",Context.MODE_PRIVATE).getBoolean("clearPending",false)){if(authorized!=null)authorized.close();app.clearAllData();return;}
-        synchronized(channelLock){rootReady=false;waitingRequests.clear();}
+        synchronized(channelLock){rootReady=false;waitingRequests.clear();initialStatus="";}
         canRebuild=false;if(rebuild!=null)rebuild.setVisibility(View.GONE);
         probeReport=null;downgradeReport="";pendingNotices=java.util.Collections.emptyList();
         if(startupNotice!=null){startupNotice.dismiss();startupNotice=null;}
@@ -462,7 +480,7 @@ final class StartupController {
                 if(!updating){checkProbe(RUNTIME);}
                 phase("连接记录服务","确认后台运行状态并建立前台连接。");
                 if(!updating)root.command("if [ ! -f "+BASE+"/update.transaction ]; then /system/bin/rm -f "+BASE+"/update.pending; fi",10);
-                JSONObject startupStatus=connectRoot(text->{connectionPhase(text);phase("连接记录服务",text);},updating);
+                JSONObject startupStatus=connectRoot(text->phase("连接记录服务",text),updating);
                 RootSession session=root;
                 if(session!=null&&!app.destroyed)session.installBootEntry(startupStatus);
                 java.util.List<StartupFeedback.Notice> notices=StartupFeedback.notices(probeReport,startupStatus);
@@ -496,27 +514,33 @@ final class StartupController {
     void connectExisting(){
         if(app.destroyed)return;
         rootReady=false;
-        connectionPhase("等待 root 授权…");
         app.worker.execute(()->{
             try{
-                openRoot();if(!root.command("id -u",10).equals("0"))throw new IOException("未获得 root 权限。");
+                RootSession session=openRoot();
                 if(app.destroyed)return;
-                verifyOwner(root,false);
-                connectionPhase("正在连接后台…");recoverRuntime(root);
                 String version=assetText("payload.sha256");
-                String state=root.command("if "+RuntimeSetup.hasOwner()+" && [ -f "+BASE+"/initialized ] && [ -f "+RUNTIME+"/bin/daemon.dex.jar ] && [ ! -e "+BASE+"/update.pending ] && [ ! -e "+BASE+"/cleanup.request ] && [ \"$(cat "+BASE+"/runtime.version 2>/dev/null)\" = "+RootSession.quote(version)+" ]; then echo READY; else echo SETUP; fi",10);
-                if(!state.equals("READY")){
-                    RootSession authorized=root;
-                    app.runOnUiThread(()->{if(app.destroyed)return;app.browser.destroy();showInitialization();initialize(authorized);});return;
+                String state;
+                try{state=session.command(RuntimeSetup.existingPreflight(app,version),10);}
+                catch(RootSession.CommandFailure failure){throw ownerFailure(failure);}
+                if(state.equals("NOT_ROOT"))throw new IOException("未获得 root 权限。");
+                if(state.equals("RECOVER")){
+                    recoverRuntime(session);
+                    state=session.command(RuntimeSetup.existingState(version),10);
                 }
+                if(state.equals("SETUP")){
+                    app.runOnUiThread(()->{if(app.destroyed||root!=session)return;app.browser.destroy();showInitialization();initialize(session);});return;
+                }
+                if(!state.equals("READY"))throw new IOException("无法确认后台运行环境，请重试连接。");
                 // Reuse a healthy recorder, or restart it without re-probing.
-                JSONObject startupStatus=connectRoot(this::connectionPhase,false);
+                JSONObject startupStatus=connectRoot(text->{},false);
+                discardOldReports();
                 java.util.List<StartupFeedback.Notice> notices=StartupFeedback.notices(null,startupStatus);
                 String report=prepareDowngradeReport(null,startupStatus,notices);
                 app.runOnUiThread(()->{if(!app.destroyed){pendingNotices=notices;downgradeReport=report;showStartupNotice();}});
             }catch(Exception e){
                 disconnect();
                 if(app.clearingData||app.transferringData)return;
+                discardOldReports();
                 String report=failureReport("连接已有后台",e);
                 writeFailure(report);
                 app.runOnUiThread(()->{
@@ -530,11 +554,12 @@ final class StartupController {
     }
     void verifyOwner(RootSession session,boolean claim)throws Exception{
         try{session.command(RuntimeSetup.ownerCheck(app,claim),10);}
-        catch(RootSession.CommandFailure failure){
-            if(failure.diagnostics.contains("历史目录签名不一致"))throw new InitFailure("历史 root 目录的签名与当前安装不一致，已停止初始化。请安装同一签名的版本；如需重建目录，请先备份记录。",failure.diagnostics);
-            if(failure.diagnostics.contains("历史记录属于另一 Android 用户"))throw new InitFailure("历史记录属于另一 Android 用户，请切换回原用户后打开应用。",failure.diagnostics);
-            throw failure;
-        }
+        catch(RootSession.CommandFailure failure){throw ownerFailure(failure);}
+    }
+    private static Exception ownerFailure(RootSession.CommandFailure failure){
+        if(failure.diagnostics.contains("历史目录签名不一致"))return new InitFailure("历史 root 目录的签名与当前安装不一致，已停止初始化。请安装同一签名的版本；如需重建目录，请先备份记录。",failure.diagnostics);
+        if(failure.diagnostics.contains("历史记录属于另一 Android 用户"))return new InitFailure("历史记录属于另一 Android 用户，请切换回原用户后打开应用。",failure.diagnostics);
+        return failure;
     }
     void showStartupNotice(){
         if(app.destroyed||app.isFinishing()||!rootReady||!app.browser.pageLoaded||pendingNotices.isEmpty()||startupNotice!=null)return;

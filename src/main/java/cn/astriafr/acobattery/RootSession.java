@@ -18,6 +18,7 @@ final class RootSession implements Closeable {
     }
     private Process process;
     private BufferedWriter input;
+    private volatile Thread outputReader,channelReader;
     private final BlockingQueue<String> output=new LinkedBlockingQueue<>(512);
     private volatile boolean closed;
     private final ConcurrentHashMap<String,CompletableFuture<JSONObject>> nativeResults=new ConcurrentHashMap<>();
@@ -40,8 +41,8 @@ final class RootSession implements Closeable {
         Thread reader=new Thread(()->{
             try(BufferedReader in=new BufferedReader(new InputStreamReader(process.getInputStream(),StandardCharsets.UTF_8))){String line;while((line=in.readLine())!=null&&!closed)output.put(line);}
             catch(Exception ignored){}
-            finally{output.offer(EOF);}
-        },"aco-root-output");reader.setDaemon(true);reader.start();
+            finally{if(!output.offer(EOF)){output.clear();output.offer(EOF);}}
+        },"aco-root-output");outputReader=reader;reader.setDaemon(true);reader.start();
     }
     private synchronized void write(String text)throws IOException{if(closed)throw new IOException("root 连接已关闭。");input.write(text);input.flush();}
     String command(String command,int timeoutSeconds)throws Exception{
@@ -91,11 +92,14 @@ final class RootSession implements Closeable {
                     }catch(Exception ignored){}
                 }catch(InterruptedException e){return;}catch(Exception ignored){}
             }
-        },"aco-root-channel");reader.setDaemon(true);reader.start();
+        },"aco-root-channel");channelReader=reader;reader.setDaemon(true);reader.start();
     }
     void request(JSONObject request)throws IOException{write(request.toString()+"\n");}
     JSONObject api(String arguments)throws Exception{
         return call(new JSONObject().put("command","/data/adb/aco_battery_app/runtime/bin/curve-client "+arguments));
+    }
+    void restoreUpgradeDefaults(long versionCode,boolean updatedInstall)throws Exception{
+        call(new JSONObject().put("action","restore_upgrade_defaults").put("versionCode",versionCode).put("updatedInstall",updatedInstall));
     }
     void installBootEntry(JSONObject status)throws org.json.JSONException{
         try{
@@ -133,5 +137,5 @@ final class RootSession implements Closeable {
         if(status==null||!status.optBoolean("ok")||!status.optBoolean("frameworkHealthy",true)||!status.optBoolean("recorderReady",true))throw new IOException("后台连接尚未就绪，请重试初始化。");
         return status;
     }
-    @Override public void close(){closed=true;failNativeResults();try{input.close();}catch(Exception ignored){}if(process!=null)process.destroy();output.offer(EOF);}
+    @Override public void close(){closed=true;failNativeResults();try{input.close();}catch(Exception ignored){}if(process!=null)process.destroy();if(outputReader!=null)outputReader.interrupt();if(channelReader!=null)channelReader.interrupt();output.clear();output.offer(EOF);}
 }

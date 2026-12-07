@@ -8,6 +8,7 @@ import java.io.*;
 import java.lang.reflect.InvocationTargetException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 
 final class Owner {
@@ -29,7 +30,7 @@ final class Owner {
     static String read(File file)throws IOException{return new String(Files.readAllBytes(file.toPath()),StandardCharsets.UTF_8).trim();}
     static void write(File file,String text)throws IOException{
         File tmp=new File(file.getPath()+".next");Files.write(tmp.toPath(),text.getBytes(StandardCharsets.UTF_8));
-        if(!tmp.renameTo(file))throw new IOException("state write failed");
+        Files.move(tmp.toPath(),file.toPath(),StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);
     }
     /** 1 installed, 0 confirmed absent, -1 unavailable. Never infer absence from a shell error. */
     static int check(Context context){

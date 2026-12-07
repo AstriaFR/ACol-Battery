@@ -12,6 +12,10 @@ import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.PosixFilePermission;
 import java.util.EnumSet;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -32,12 +36,11 @@ final class OplusVotes {
     private static final Range FLOAT_VOLTAGE_RANGE=new Range(4200,FLOAT_VOLTAGE_MAX_MV);
     private static final Path DEC_CV=Paths.get("/proc/charger/dec_cv_cc");
     private static final Path DEC_DELTA=Paths.get("/sys/class/oplus_chg/common/dec_delta");
-    private static final Path CHARGING_ENABLE=Paths.get("/sys/class/oplus_chg/battery/mmi_charging_enable");
-    private static final Path BCC_CURRENT=Paths.get(BatteryService.BAT,"bcc_current");
+    static final Path CHARGING_ENABLE=Paths.get("/sys/class/oplus_chg/battery/mmi_charging_enable");
+    static final Path BCC_CURRENT=Paths.get(BatteryService.BAT,"bcc_current");
     private static final Path PLC_CONTROL=Paths.get("/sys/class/oplus_chg/common/plc");
     private static final Pattern EFFECTIVE=Pattern.compile("^\\w+: effective=(\\S+) .* v=(-?\\d{1,10})[ \\t]*$",Pattern.MULTILINE);
-    private static final Pattern MIN_CURRENT=Pattern.compile("^\\w+: effective=(\\S+) type=Min v=(-?\\d{1,9})[ \\t]*$",Pattern.MULTILINE);
-    private static final Pattern CURRENT_CLIENT=Pattern.compile("^\\w+: ([^:\\r\\n]+):[ \\t]*en=([01]) v=(-?\\d{1,9})[ \\t]*$",Pattern.MULTILINE);
+    static final Pattern CURRENT_CLIENT=Pattern.compile("^\\w+: ([^:\\r\\n]+):[ \\t]*en=([01]) v=(-?\\d{1,9})[ \\t]*$",Pattern.MULTILINE);
     private static final Pattern FV_DEC_VALUE=Pattern.compile("\\bfv_dec=(\\d{1,5})(?:,|$)");
     private static final Pattern DEC_DELTA_VALUE=Pattern.compile("^delta=(-?\\d{1,5})$");
     private static final Pattern PLC_STATUS=Pattern.compile("^status=([0-6])$");
@@ -58,6 +61,17 @@ final class OplusVotes {
     }
 
     private static final Node[] CHARGING_MODES={Node.CHG_DISABLE,Node.WIRED_CHARGE_SUSPEND,Node.PLC};
+    private static final ExecutorService snapshotWorker=Executors.newSingleThreadExecutor(task->{
+        Thread thread=new Thread(task,"aco-parameter-read");
+        thread.setDaemon(true);
+        return thread;
+    });
+    interface PauseOverride {
+        Boolean manualPause();
+        void remember(boolean paused)throws IOException;
+    }
+    static PauseOverride pauseOverride;
+
     private OplusVotes(){}
 
     static Node editable(String name){
@@ -66,20 +80,42 @@ final class OplusVotes {
     }
 
     static synchronized JSONObject snapshot()throws JSONException {
+        Node[] nodes=Node.values();
+        JSONObject[] readings=new JSONObject[nodes.length];
+        int split=Node.FV_MIN.ordinal();
+        // The helper reads ordinary vote nodes while the caller reads the rest.
+        // Keep the class lock until both finish so internal writes stay serialized.
+        CompletableFuture<Void> ordinary=CompletableFuture.runAsync(()->{
+            try{readSnapshotRows(nodes,readings,0,split);}
+            catch(JSONException error){throw new CompletionException(error);}
+        },snapshotWorker);
+        try{readSnapshotRows(nodes,readings,split,nodes.length);}
+        finally{
+            try{ordinary.join();}
+            catch(CompletionException failure){
+                if(failure.getCause() instanceof JSONException)throw (JSONException)failure.getCause();
+                throw failure;
+            }
+        }
         JSONObject result=new JSONObject();
-        for(Node node:Node.values()){
+        for(int i=0;i<nodes.length;i++)result.put(nodes[i].name(),readings[i]);
+        return result;
+    }
+
+    private static void readSnapshotRows(Node[] nodes,JSONObject[] readings,int from,int to)throws JSONException {
+        for(int i=from;i<to;i++){
+            Node node=nodes[i];
             try{
                 JSONObject item;
                 synchronized(node){item=read(node);}
                 Range range=node.dischargeVoltage()?new Range(DISCHARGE_VOLTAGE_MIN_MV,node.maximum)
                     :node.floatingVoltage()?FLOAT_VOLTAGE_RANGE:node==Node.COOL_DOWN?new Range(0,node.maximum):null;
                 if(range!=null)item.put("min",range.min).put("max",range.max);
-                result.put(node.name(),item);
+                readings[i]=item;
             }
-            catch(NoSuchFileException missing){result.put(node.name(),new JSONObject().put("missing",true));}
-            catch(IOException unreadable){result.put(node.name(),new JSONObject());}
+            catch(NoSuchFileException missing){readings[i]=new JSONObject().put("missing",true);}
+            catch(IOException unreadable){readings[i]=new JSONObject();}
         }
-        return result;
     }
 
     private static JSONObject read(Node node)throws IOException,JSONException {
@@ -109,7 +145,8 @@ final class OplusVotes {
             String active=read(activePath);
             if(active.equals("0")||active.equals("1")){
                 long value=Long.parseLong(read(valuePath));
-                if(value>=0)result.put("forced",active.equals("1")).put("forceValue",value);
+                if(value==-22)result.put("controlMissing",true);
+                else if(value>=0)result.put("forced",active.equals("1")).put("forceValue",value);
             }
         }catch(IOException|NumberFormatException ignored){}
         return result;
@@ -129,35 +166,36 @@ final class OplusVotes {
         return level;
     }
 
-    static void releaseLegacyForce(Node node,int applied,int pending)throws IOException {
-        if(Files.notExists(node.directory.resolve("force_active")))return;
-        int force=readForceValue(node);
-        if(force==applied||force==pending)apply(node,null,null);
+    static final class ForceState {
+        final boolean active;
+        final int value;
+
+        ForceState(boolean active,int value){this.active=active;this.value=value;}
+        boolean matches(ForceState other){return active==other.active&&value==other.value;}
     }
 
-    static void releaseLegacyBcc(int applied,int pending,int alternate)throws IOException {
-        if(applied==0&&pending==0&&alternate==0)return;
-        boolean owned=false;
-        for(Node node:new Node[]{Node.UFCS_CURR,Node.PPS_CURR,Node.VOOC_CURR}){
-            Path status=node.directory.resolve("status");
-            if(Files.notExists(status))continue;
-            Matcher client=CURRENT_CLIENT.matcher(read(status));
-            while(client.find()){
-                if(!"BCC_VOTER".equals(client.group(1))||!"1".equals(client.group(2)))continue;
-                int current=Integer.parseInt(client.group(3));
-                if(current<=0)continue;
-                if(current!=applied&&current!=pending&&current!=alternate)return;
-                owned=true;
-            }
-        }
-        if(owned)write(BCC_CURRENT,"0");
+    static ForceState forceState(Node node,boolean preflight)throws IOException {
+        Path active=node.directory.resolve("force_active"),value=node.directory.resolve("force_val");
+        if(preflight&&(!Files.isWritable(active)||!Files.isWritable(value)))
+            throw new IOException(node.name()+" 写入接口不可用。");
+        boolean forced=readSwitch(active);
+        Integer setting=BatteryService.integer(read(value));
+        if(setting==null||setting<0)throw new IOException(node.name()+" 强制值不可读。");
+        if(preflight)verifyForce(node,forced,setting.toString());
+        return new ForceState(forced,setting);
     }
 
-    static void releaseLegacyPause()throws IOException {
-        if(!Files.notExists(CHARGING_ENABLE)&&!readSwitch(CHARGING_ENABLE))writePhysicalPause(false);
+    static void writeForceState(Node node,ForceState target)throws IOException {
+        Path active=node.directory.resolve("force_active"),value=node.directory.resolve("force_val");
+        ForceState before=forceState(node,false);
+        if(before.active&&!target.active)writeForce(node,active,"0");
+        if(before.value!=target.value)writeForce(node,value,Integer.toString(target.value));
+        if(target.active||!before.active&&!target.matches(before))writeForce(node,active,target.active?"1":"0");
+        if(!target.matches(forceState(node,false)))throw new IOException(node.name()+" 写入读回不一致。");
+        verifyForce(node,target.active,Integer.toString(target.value));
     }
 
-    private static void writePhysicalPause(boolean pause)throws IOException {
+    static void writePhysicalPause(boolean pause)throws IOException {
         write(CHARGING_ENABLE,pause?"0":"1");
         if(readSwitch(CHARGING_ENABLE)==pause)throw new IOException("充电暂停状态读回不一致。");
     }
@@ -205,8 +243,11 @@ final class OplusVotes {
     }
 
     private static void applyForce(Node node,Integer value)throws IOException {
+        if(node.dischargeVoltage()){
+            applyDischargeVoltage(node,value);
+            return;
+        }
         boolean enable=value!=null&&(value>0||node==Node.COOL_DOWN);
-        boolean restoringShutdown=!enable&&node==Node.GAUGE_SHUTDOWN_VOLTAGE;
         Path active=node.directory.resolve("force_active"), setting=node.directory.resolve("force_val");
         String before=read(active), previous=read(setting);
         if(!before.equals("0")&&!before.equals("1"))throw new IOException("无法识别强制覆盖状态。");
@@ -215,28 +256,53 @@ final class OplusVotes {
             if(enable){
                 if(!previous.equals(target))writeForce(node,setting,target);
                 writeForce(node,active,"1");
-            }else if(before.equals("1")||restoringShutdown)writeForce(node,active,"0");
-            if(!enable&&node.dischargeVoltage()&&!previous.equals("0"))write(setting,"0");
+            }else if(before.equals("1"))writeForce(node,active,"0");
             if(!read(active).equals(enable?"1":"0")||enable&&!read(setting).equals(target))
                 throw new IOException("写入读回不一致。");
-            if(!enable&&node.dischargeVoltage()&&!read(setting).equals("0"))throw new IOException("写入读回不一致。");
-            if(node.dischargeVoltage())verifyDischargeVoltage(node,enable,target);
-            else verifyForce(node,enable,target);
+            verifyForce(node,enable,target);
         }catch(IOException e){
-            if(node.dischargeVoltage()){
-                try{
-                    if(!read(setting).equals(previous))write(setting,previous);
-                    if(!before.equals("0")||!read(active).equals(before))write(active,before);
-                    if(!read(active).equals(before)||!read(setting).equals(previous))throw new IOException();
-                    verifyDischargeVoltage(node,before.equals("1"),previous);
-                }catch(IOException reset){e.addSuppressed(reset);throw new IOException("修改失败，无法确认原值已恢复。",e);}
-                throw e;
-            }
             try{
                 writeForce(node,active,"0");
                 if(!read(active).equals("0"))throw new IOException();
             }catch(IOException reset){throw new IOException("修改失败，无法确认是否已解除覆盖。",reset);}
             throw new IOException("驱动未能应用该设置，已关闭强制覆盖。",e);
+        }
+    }
+
+    private static void applyDischargeVoltage(Node node,Integer value)throws IOException{
+        Path active=node.directory.resolve("force_active"),setting=node.directory.resolve("force_val");
+        String before=read(active),previous=read(setting);
+        if(!before.equals("0")&&!before.equals("1"))throw new IOException("无法识别强制覆盖状态。");
+        String target;
+        if(value==null){
+            Node targetNode=node==Node.GAUGE_TERM_VOLTAGE?Node.TARGET_TERM_VOLTAGE:Node.TARGET_SHUTDOWN_VOLTAGE;
+            Long stock=readEffectiveValue(targetNode);
+            if(stock==null||stock<DISCHARGE_VOLTAGE_MIN_MV||stock>node.maximum)
+                throw new IOException("无法读取有效的 "+targetNode.name()+"，恢复默认未执行。");
+            target=stock.toString();
+        }else target=value.toString();
+        try{
+            if(!previous.equals(target))writeForce(node,setting,target);
+            writeForce(node,active,"1");
+            if(!read(active).equals("1")||!read(setting).equals(target))throw new IOException("电压写入读回不一致。");
+            verifyDischargeVoltage(node,true,target);
+            if(value==null){
+                writeForce(node,active,"0");
+                if(!read(active).equals("0"))throw new IOException("电压覆盖未解除。");
+                verifyDischargeVoltage(node,false,target);
+            }
+        }catch(IOException failure){
+            try{
+                if(before.equals("0")&&!read(active).equals("0"))write(active,"0");
+                if(!read(setting).equals(previous))write(setting,previous);
+                if(before.equals("1"))write(active,"1");
+                if(!read(active).equals(before)||!read(setting).equals(previous))throw new IOException();
+                verifyDischargeVoltage(node,before.equals("1"),previous);
+            }catch(IOException rollback){
+                failure.addSuppressed(rollback);
+                throw new IOException("修改失败，无法确认原值已恢复。",failure);
+            }
+            throw failure;
         }
     }
 
@@ -263,19 +329,21 @@ final class OplusVotes {
         StringBuilder failed=new StringBuilder();
         for(Node node:Node.values()){
             if(node.maximum==0&&!node.chargingMode())continue;
-            try{
-                synchronized(node){
-                    if(!isAdjusted(node))continue;
-                    if(node.chargingMode())writeChargingMode(node,false);
-                    else apply(node,null,gaugeUpdate);
-                }
-            }
+            try{restoreIfAdjusted(node,gaugeUpdate);}
             catch(IOException e){
                 if(failed.length()>0)failed.append("、");
                 failed.append(node.name());
             }
         }
         return failed.toString();
+    }
+
+    static synchronized void restoreIfAdjusted(Node node,GaugeUpdate gaugeUpdate)throws IOException{
+        synchronized(node){
+            if(!isAdjusted(node))return;
+            if(node.chargingMode())writeChargingMode(node,false);
+            else apply(node,null,gaugeUpdate);
+        }
     }
 
     private static boolean isAdjusted(Node node)throws IOException {
@@ -285,9 +353,11 @@ final class OplusVotes {
         return !Files.notExists(active)&&!read(active).equals("0");
     }
 
-    private static Boolean modeEnabled(Node node)throws IOException {
+    static Boolean modeEnabled(Node node)throws IOException {
         switch(node){
             case CHG_DISABLE:
+                Boolean manual=pauseOverride==null?null:pauseOverride.manualPause();
+                if(manual!=null)return manual;
                 return Files.notExists(CHARGING_ENABLE)?null:!readSwitch(CHARGING_ENABLE);
             case WIRED_CHARGE_SUSPEND:
                 Path active=node.directory.resolve("force_active"),value=node.directory.resolve("force_val");
@@ -357,7 +427,8 @@ final class OplusVotes {
     private static void writeChargingMode(Node node,boolean enable)throws IOException {
         switch(node){
             case CHG_DISABLE:
-                writePhysicalPause(enable);
+                if(pauseOverride!=null&&pauseOverride.manualPause()!=null)pauseOverride.remember(enable);
+                else writePhysicalPause(enable);
                 break;
             case WIRED_CHARGE_SUSPEND:applyForce(node,enable?1:null);break;
             case PLC:writePlc(enable);break;
@@ -366,7 +437,7 @@ final class OplusVotes {
         if(!Boolean.valueOf(enable).equals(modeEnabled(node)))throw new IOException("充电模式读回不一致。");
     }
 
-    private static boolean readSwitch(Path path)throws IOException {
+    static boolean readSwitch(Path path)throws IOException {
         String value=read(path);
         if(value.equals("0"))return false;
         if(value.equals("1"))return true;
@@ -462,11 +533,11 @@ final class OplusVotes {
         }catch(IOException ignored){return fallback;}
     }
 
-    private static String read(Path path)throws IOException {
+    static String read(Path path)throws IOException {
         return new String(Files.readAllBytes(path),StandardCharsets.US_ASCII).trim();
     }
 
-    private static void write(Path path,String value)throws IOException {
+    static void write(Path path,String value)throws IOException {
         Files.write(path,value.getBytes(StandardCharsets.US_ASCII),StandardOpenOption.WRITE);
     }
 

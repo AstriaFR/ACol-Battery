@@ -1,12 +1,14 @@
+import {createChargingCard} from './charging-acceleration.js';
+
 const LOW_VOLTAGE_CONFIRM_MV=2700;
 const dischargeVoltageFields=[
   {key:'GAUGE_TERM_VOLTAGE',label:'电量计截止电压',unit:'mV',confirmVoltage:true},
   {key:'GAUGE_SHUTDOWN_VOLTAGE',label:'软件关机电压',unit:'mV',confirmVoltage:true}
 ];
-const floatCorrection={key:'DEC_DELTA',interfaceName:'dec_delta',label:'浮充降压修正',unit:'mV',deviceRange:true,signed:true};
+const floatCorrection={key:'DEC_DELTA',label:'浮充降压修正',unit:'mV',deviceRange:true,signed:true};
 const floatFields=[
   {key:'FV_MAX',label:'浮充电压上限',unit:'mV',deviceRange:true},
-  {key:'FV_MIN',label:'浮充电压下限',unit:'mV',deviceRange:true}
+  {key:'FV_MIN',label:'浮充电压设定',unit:'mV',deviceRange:true}
 ];
 const gaugeInterval={key:'GAUGE_UPDATE',label:'电流计采样间隔',unit:'s',min:0.5,max:20,scale:1000};
 const coolDown={key:'COOL_DOWN',label:'充电降温限流档位',unit:'',deviceRange:true};
@@ -27,8 +29,8 @@ const modeReading={label:'限制充电'};
 const batteryTypeReading={label:'电池类型'};
 const groups=[
   ['advancedDischargeVoltageFields',dischargeVoltageFields],
-  ['advancedFloatFields',floatFields],
   ['advancedFloatCorrection',[floatCorrection]],
+  ['advancedFloatFields',floatFields],
   ['advancedCoolDown',[coolDown]],
   ['advancedGaugeInterval',[gaugeInterval]],
   ['advancedWiredCurrentFields',wiredCurrentFields],
@@ -37,8 +39,8 @@ const groups=[
 const fields=groups.flatMap(([,items])=>items);
 const capacityReadings=[
   ...dischargeVoltageFields,
-  ...floatFields,
   floatCorrection,
+  ...floatFields,
   {key:'FV_DEC',unit:'mV'},
   batteryTypeReading,
   {key:'TARGET_TERM_VOLTAGE',unit:'mV'},{key:'TARGET_SHUTDOWN_VOLTAGE',unit:'mV'}
@@ -57,13 +59,15 @@ export function createAdvancedPage(api,keypad){
   const confirmation=$('advancedConfirm');
   const reset=$('resetAdvancedSettings');
   const voltageAdvice=$('advancedDischargeVoltageAdvice'),voltageAdviceValue=$('advancedDischargeVoltageAdviceValue');
+  const floatAdvice=$('advancedFloatCorrectionAdvice'),floatAdviceValue=$('advancedFloatCorrectionAdviceValue');
   const autoRestore=$('advancedAutoRestore'),cellButtons=[$('singleCell'),$('dualCell')];
   const ufcsToggle=$('advancedDisableUfcs'),ufcsUnavailable=$('advancedUfcsUnavailable');
   const modeGroup=$('advancedChargingMode'),modeUnavailable=$('advancedChargingModeUnavailable');
   const capacityList=$('advancedCapacityReadings'),chargingList=$('advancedChargingReadings');
   const rows=new Map(),controls=new Map();
   const limitedModes=chargingModes.slice(1);
-  let timer,revision=0,reading=false,refreshPending=false,applying=false,state,resetError='';
+  let timer,revision=0,pendingRead,refreshPending=false,restoreKeypadPending=false,applying=false,state,resetError='';
+  const chargingCard=createChargingCard($('advancedThermalCard'),keypad,writeChargingAcceleration);
 
   for(const [list,readings] of [[capacityList,capacityReadings],[chargingList,chargingReadings]])for(const field of readings){
     const row=document.createElement('div');
@@ -100,7 +104,7 @@ export function createAdvancedPage(api,keypad){
     label.className='advanced-field-label';
     label.textContent=field.label;
     nodeName.className='advanced-field-node';
-    nodeName.textContent=field.interfaceName??field.key;
+    nodeName.textContent=field.key;
     label.append(nodeName);
     button.type='button';
     button.textContent='—';
@@ -129,11 +133,18 @@ export function createAdvancedPage(api,keypad){
     state=data;
     voltageAdvice.hidden=typeof data?.highDesignCapacity!=='boolean';
     if(!voltageAdvice.hidden){
-      const value=data.highDesignCapacity?'2600':'2850';
+      const value=data.highDesignCapacity?'2600 mV':'2850 mV';
       if(voltageAdviceValue.textContent!==value)voltageAdviceValue.textContent=value;
     }
     const snapshot=data?.nodes,nodes=snapshot??{};
     const isMissing=key=>!!snapshot&&(!nodes[key]||nodes[key].missing===true);
+    const floatReduction=nodes.FV_DEC?.effective;
+    const floatVoltageOverridden=floatFields.some(field=>nodes[field.key]?.forced===true);
+    const showFloatAdvice=Number.isFinite(floatReduction)&&floatReduction>0&&
+      nodes[floatCorrection.key]?.forced===false&&!floatVoltageOverridden;
+    const floatAdviceText=showFloatAdvice?`${floatReduction} mV`:'';
+    if(floatAdviceValue.textContent!==floatAdviceText)floatAdviceValue.textContent=floatAdviceText;
+    floatAdvice.hidden=!showFloatAdvice;
     for(const [field,{row,value}] of rows){
       if(field===modeReading)continue;
       if(field===batteryTypeReading){
@@ -158,7 +169,7 @@ export function createAdvancedPage(api,keypad){
         (node.forced?[displayValue(field,node.forceValue),field.unit].filter(Boolean).join(' '):'厂商策略'):'—';
       if(button.textContent!==text)button.textContent=text;
       button.hidden=missing;
-      button.disabled=!canEdit||applying;
+      button.disabled=!canEdit||applying||field===coolDown&&data?.chargeThermal?.enabled===true;
       unavailable.hidden=!missing;
     }
     const editing=keypad.keypad.open&&fields.find(field=>field.key===keypad.editor?.key);
@@ -192,37 +203,51 @@ export function createAdvancedPage(api,keypad){
       if(button.getAttribute('aria-pressed')!==pressed)button.setAttribute('aria-pressed',pressed);
       button.disabled=applying||!data;
     });
-    reset.disabled=!data||applying||!data.hasAdvancedTargets&&!ufcs?.forced&&!fields.some(field=>nodes[field.key]?.forced)&&!active.length;
+    chargingCard.render(data?.chargeThermal,applying,error);
+    reset.disabled=!data||applying||!data.hasAdvancedTargets&&!ufcs?.forced&&!fields.some(field=>nodes[field.key]?.forced)&&
+      !active.length&&!data.chargeThermal?.configured&&!data.chargeThermal?.recovering;
     const message=error||resetError||(!data?'正在读取…':Object.keys(nodes).length?'':'未读取到投票节点。');
     if(status.textContent!==message)status.textContent=message;
     status.hidden=!message;
   }
-  async function refresh(restoreKeypad=false){
+  async function refresh(initial=null){
     if(!visible()||applying)return;
-    if(reading){refreshPending=true;return;}
-    reading=true;
-    const requested=revision;
+    if(pendingRead){refreshPending=true;return;}
+    const request={revision};
+    pendingRead=request;
+    const current=()=>pendingRead===request&&visible()&&request.revision===revision;
     try{
-      const data=await api('oplus_votes');
-      if(visible()&&requested===revision){
+      const data=await (initial??api('oplus_votes'));
+      if(current()){
         render(data);
-        if(restoreKeypad)syncKeypad(history.state);
+        if(restoreKeypadPending){
+          restoreKeypadPending=false;
+          syncKeypad(history.state);
+        }
       }
     }catch(error){
-      if(visible()&&requested===revision)render(null,error.message);
+      if(current())render(null,error.message);
     }finally{
-      reading=false;
-      if(refreshPending){refreshPending=false;refresh();}
+      if(pendingRead===request){
+        pendingRead=undefined;
+        if(refreshPending){refreshPending=false;refresh();}
+      }
     }
   }
   function pause(){
     clearInterval(timer);
     timer=undefined;
+    // Ignore late reads from the previous display and refresh immediately on return.
+    pendingRead=undefined;
+    refreshPending=false;
+    floatAdvice.hidden=true;
+    floatAdviceValue.textContent='';
   }
-  function resume(restoreKeypad=false){
+  function resume(initial=null){
     if(!visible()||timer!==undefined)return;
-    refresh(restoreKeypad);
+    const reading=refresh(initial);
     timer=setInterval(()=>refresh(),2000);
+    return reading;
   }
 
   function askChange(title,description,label='确定'){
@@ -258,10 +283,10 @@ export function createAdvancedPage(api,keypad){
   cellButtons.forEach((button,index)=>{
     const count=index+1;
     button.onclick=()=>{
-      if(!state||state.cellCount===count)return;
+      if(!state||state.cellCount===count&&state.confirmedCellCount!==0)return;
       const hint=count!==(state.cellCount||1)?
-        '请确认与设备规格一致。进行中的记录会结束，后续记录将使用新的电芯数量。':
-        '请确认与设备规格一致。后台将按此计算电流和功率。';
+        '请确认与设备规格一致。进行中的记录会结束，后续记录将使用新的电芯数量':
+        '请确认与设备规格一致。后台将按此计算电流和功率';
       return updateOption('set_cell_count',count,()=>askChange(`设为${button.textContent}？`,hint));
     };
   });
@@ -288,9 +313,28 @@ export function createAdvancedPage(api,keypad){
       refresh();
     }
   }
+  async function writeChargingAcceleration(args,onError,onSettled){
+    if(!visible()||applying||!state?.chargeThermal){onSettled();return false;}
+    applying=true;
+    revision++;
+    render(state);
+    try{
+      const result=await api('set_charge_thermal',...args);
+      state={...state,chargeThermal:result.chargeThermal};
+      return true;
+    }catch(error){
+      onError(error);
+      return false;
+    }finally{
+      applying=false;
+      onSettled();
+      if(visible())render(state);
+      refresh();
+    }
+  }
   async function confirmVoltage(field,value){
     if(value===null)return await askChange('确定恢复厂商截止电压？',
-      `取消「${field.label}」的手动覆盖，交回厂商动态策略。恢复值由驱动决定。`)&&!root.hidden;
+      `取消「${field.label}」的手动覆盖，交回厂商动态策略。恢复值由驱动决定`)&&!root.hidden;
     if(value<LOW_VOLTAGE_CONFIRM_MV&&state?.highDesignCapacity!==true){
       return await askChange('低电压风险确认',
         `${field.label}：${value} mV\n\n设置低于 ${LOW_VOLTAGE_CONFIRM_MV} mV 的电压可能会对电池造成损伤。是否仍要应用？`,'确认应用')&&!root.hidden;
@@ -322,11 +366,12 @@ export function createAdvancedPage(api,keypad){
   reset.onclick=async()=>{
     if(applying||!state)return;
     resetError='';
+    chargingCard.clearError();
     applying=true;
     revision++;
-    reset.disabled=true;
+    render(state);
     try{
-      if(!await askChange('恢复默认？','将参数设置中的手动调整恢复为默认。')||root.hidden)return;
+      if(!await askChange('恢复默认？','将参数设置中的手动调整恢复为默认')||root.hidden)return;
       try{
         const {failed}=await api('reset_oplus_votes');
         if(failed)resetError=`部分参数恢复失败。${failed}`;
@@ -350,17 +395,23 @@ export function createAdvancedPage(api,keypad){
     if(entry?.page!=='advanced')return;
     if(entry.keypad){
       const field=fields.find(item=>item.key===entry.key);
-      if(field&&!keypad.keypad.open)openEditor(field,false);
+      if(!keypad.keypad.open){
+        if(field)openEditor(field,false);
+        else chargingCard.restoreEditor(entry.key);
+      }
     }else if(keypad.editor?.commit)keypad.closeEditor();
   }
   return {
     get active(){return !root.hidden;},
-    open(){
+    get busy(){return applying;},
+    open(initial=null){
       if(!root.hidden)return;
       root.hidden=false;
       resetError='';
+      chargingCard.clearError();
+      restoreKeypadPending=true;
       render(null);
-      resume(true);
+      return resume(initial);
     },
     handleHistory:syncKeypad,
     close(){
@@ -368,6 +419,7 @@ export function createAdvancedPage(api,keypad){
       root.hidden=true;
       if(confirmation.open)confirmation.close('cancel');
       if(keypad.editor?.commit)keypad.closeEditor();
+      restoreKeypadPending=false;
       revision++;
       pause();
     },

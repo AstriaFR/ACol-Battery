@@ -72,16 +72,14 @@ public final class BatteryHistorySnapshot {
     }
     public static JSONObject capture(JSONObject info)throws JSONException {
         JSONObject out=new JSONObject();
-        for(String key:new String[]{"cycles","qmax","fcc","rawFcc","soh","rawSoh","cutoffMv","floatVoltageMaxMv","designCapacity"})out.put(key,info.has(key)?info.get(key):JSONObject.NULL);
-        double cutoff=info.optDouble("cutoffMv",Double.NaN),qmax=info.optDouble("qmax",Double.NaN);
+        for(String key:new String[]{"cycles","qmax","fcc","rawFcc","soh","rawSoh","cutoffMv","floatVoltageMv","designCapacity"})out.put(key,info.has(key)?info.get(key):JSONObject.NULL);
+        double cutoff=info.optDouble("cutoffMv",Double.NaN);
         boolean known=Double.isFinite(cutoff)&&cutoff>0,noCompensation=uncompensated(info,cutoff,known);
-        double reference=info.optDouble(noCompensation?"fcc":"rawFcc",Double.NaN);
         boolean rawBounded=known&&!noCompensation&&positive(info,"rawFccAbove");
         boolean fccBounded=known&&uncompensatedFccLimited(info,cutoff,noCompensation);
         boolean bounded=rawBounded||fccBounded;
         if(rawBounded)out.put("rawFccAbove",info.get("rawFccAbove"));
         if(fccBounded)out.put("fccAbove",info.get("fcc"));
-        out.put("lockedCapacity",!bounded&&Double.isFinite(qmax)&&qmax>0&&Double.isFinite(reference)&&reference>0?Math.max(0,qmax-reference):JSONObject.NULL);
         JSONArray references=new JSONArray();
         if(positive(info,"qmax"))references.put("qmax");
         String capacityKey=noCompensation?"fcc":"rawFcc";

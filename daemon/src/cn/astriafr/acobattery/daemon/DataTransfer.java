@@ -54,9 +54,32 @@ final class DataTransfer {
         for(;;){if(ready.isFile()&&Owner.read(ready).equals(token))return;Thread.sleep(Math.min(100,OperationTimeout.remaining(deadline)));}
     }
     static void launcher()throws Exception{command(new File(Owner.RUNTIME,"bin/aco-launcher").getPath(),new File(Owner.RUNTIME,"transfer.sh").getPath());}
+    /** Remove finished transfer directories left behind after a missed cleanup. */
+    static void cleanOrphaned(){
+        try{
+            if(PENDING.exists()||!HOME.isDirectory()||Files.isSymbolicLink(HOME.toPath())||running())return;
+            File[] entries=HOME.listFiles();if(entries==null)return;
+            for(File entry:entries){
+                String name=entry.getName();
+                if(!name.matches("[0-9a-f-]{36}")||!entry.isDirectory()||Files.isSymbolicLink(entry.toPath()))continue;
+                try{
+                    File dir=job(name);
+                    JSONObject data=read(new File(dir,"state.json"));
+                    if(!data.optBoolean("safe")||new File(dir,"journal.json").exists())continue;
+                    String appPath=data.optString("app");
+                    if(!appPath.isEmpty()){
+                        File uiMarker=new File(appPath,"no_backup/acol-transfer.pending");
+                        if(uiMarker.isFile()&&Owner.read(uiMarker).contains(name))continue;
+                    }
+                    DataArchive.removeTree(HOME,dir);
+                }catch(Exception ignored){}
+            }
+        }catch(Exception ignored){}
+    }
     static JSONObject start(String mode,String token)throws Exception{
         if(!mode.equals("backup")&&!mode.equals("restore"))throw new IOException("数据操作无效。");
         if(PENDING.exists()||running()||new File(Owner.BASE,"update.transaction").exists())throw new IOException("已有后台任务正在进行，请稍后重试。");
+        cleanOrphaned();
         PackageInfo info=owner(Admin.context());File app=new File(info.applicationInfo.dataDir).getCanonicalFile(),dir=job(token);Files.createDirectories(dir.toPath());
         if(new File(dir,"state.json").exists())throw new IOException("数据任务已存在。");
         JSONObject data=new JSONObject().put("token",token).put("mode",mode).put("created",System.currentTimeMillis()).put("app",app.getPath()).put("uid",info.applicationInfo.uid).put("version",info.versionName).put("safe",false);
@@ -132,7 +155,7 @@ final class DataTransfer {
             db.execSQL("UPDATE sessions SET active=0,reason='backup_restored' WHERE active=1");
             db.execSQL("DELETE FROM runtime WHERE key IN ('session_progress_v1','game_progress_v1','full_tail_boot','cell_count_v1','manual_cell_count_v1')");
             db.execSQL("DELETE FROM runtime WHERE key=?",new Object[]{AdvancedRestore.KEY});
-            LegacyChargingState.discardImported(db);
+            ChargingThermal.discardImported(db);
             RecordStore.markSamplingDefaultsMigrated(db);
             try(android.database.Cursor checkpoint=db.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)",null)){if(!checkpoint.moveToFirst()||checkpoint.getInt(0)!=0)throw new IOException("备份数据库尚未完成写入。");}
         }

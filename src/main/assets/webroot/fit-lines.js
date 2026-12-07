@@ -42,8 +42,8 @@ export function installLineFitting(){
   const schedule=()=>{if(!frame)frame=requestAnimationFrame(fit);};
   // Child/text mutations cover live values and newly opened pages. Hidden
   // attribute changes cover a cached page becoming visible again.
-  const observer=new MutationObserver(records=>{
-    for(const record of records){
+  const observer=new MutationObserver(mutations=>{
+    for(const record of mutations){
       if(record.type==='attributes')collect(record.target);
       else{
         const line=(record.target.nodeType===1?record.target:record.target.parentElement)?.closest(selector);if(line)queue(line);

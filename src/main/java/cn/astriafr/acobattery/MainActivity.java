@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.Typeface;
@@ -11,15 +12,19 @@ import android.graphics.Canvas;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
 import android.os.Build;
+import android.view.Display;
 import android.view.Gravity;
 import android.view.View;
 import android.view.WindowInsets;
+import android.view.WindowInsetsController;
+import android.view.WindowManager;
 import android.view.KeyEvent;
 import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
 import android.widget.*;
 import org.json.JSONObject;
 import java.io.IOException;
+import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -40,6 +45,7 @@ public final class MainActivity extends Activity {
     }
     @Override public void onConfigurationChanged(Configuration configuration){
         super.onConfigurationChanged(configuration);
+        updateWindowRefreshRate();
         if(browser!=null&&browser.web!=null){
             browser.web.getSettings().setTextZoom(100);
             browser.web.evaluateJavascript("window.dispatchEvent(new CustomEvent('aco-system-theme',{detail:"+systemDark()+"}))",null);
@@ -48,20 +54,59 @@ public final class MainActivity extends Activity {
     boolean systemDark(){return (getResources().getConfiguration().uiMode&Configuration.UI_MODE_NIGHT_MASK)==Configuration.UI_MODE_NIGHT_YES;}
     boolean launchDark(){return getSharedPreferences("display",MODE_PRIVATE).getBoolean("manualDark",systemDark());}
     static int surface(boolean dark){return dark?Color.BLACK:Color.rgb(246,248,251);}
+    private void updateWindowRefreshRate(){
+        Display display=getDisplay();
+        if(display==null)return;
+        int sdk=Build.VERSION.SDK_INT;
+        boolean useViewRate=sdk==35||sdk>=36&&display.hasArrSupport();
+        float preferred=0;
+        if(!useViewRate){
+            Display.Mode current=display.getMode();
+            for(Display.Mode mode:display.getSupportedModes()){
+                if(mode.getPhysicalWidth()==current.getPhysicalWidth()&&mode.getPhysicalHeight()==current.getPhysicalHeight()
+                    &&mode.getRefreshRate()>60f)preferred=Math.max(preferred,mode.getRefreshRate());
+            }
+        }
+        WindowManager.LayoutParams params=getWindow().getAttributes();
+        if(params.preferredRefreshRate!=preferred){
+            params.preferredRefreshRate=preferred;
+            getWindow().setAttributes(params);
+        }
+    }
+    @SuppressWarnings("deprecation")
+    private void configureLegacySystemBars(){
+        if(Build.VERSION.SDK_INT<35){
+            getWindow().setStatusBarContrastEnforced(false);
+            getWindow().setStatusBarColor(Color.TRANSPARENT);
+            getWindow().setNavigationBarColor(Color.TRANSPARENT);
+        }
+    }
+    void applySystemBarAppearance(boolean dark){
+        View decor=getWindow().getDecorView();
+        WindowInsetsController controller=decor.getWindowInsetsController();
+        if(controller==null)controller=getWindow().getInsetsController();
+        if(controller!=null){
+            int appearance=WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS|WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+            controller.setSystemBarsAppearance(dark?0:appearance,appearance);
+        }
+    }
     int dp(float value){return Math.round(getResources().getDisplayMetrics().density*value);}
     @Override public void onCreate(Bundle state){
         super.onCreate(state);boolean dark=launchDark();int background=surface(dark);
-        getWindow().setDecorFitsSystemWindows(false);getWindow().setStatusBarColor(background);getWindow().setNavigationBarColor(background);
+        getWindow().setDecorFitsSystemWindows(false);
+        getWindow().setNavigationBarContrastEnforced(false);
+        configureLegacySystemBars();
         getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(background));
-        getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE|View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN|View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION|
-            (dark?0:View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR));
+        applySystemBarAppearance(dark);
         recordListCache=new RecordListCache(getCacheDir());
         startup=new StartupController(this,state);browser=new WebViewHost(this);chartExport=new ChartExport(this,state);browser.tileSettingsPending=isTileSettingsIntent(getIntent());
         dataTransfer=new DataTransferUi(this);if(dataTransfer.resume())return;
         if(getSharedPreferences("maintenance",MODE_PRIVATE).getBoolean("clearPending",false)){clearAllData();return;}
-        worker.execute(startup::discardOldReports);
         if(startup.resumeDatabaseBackupPicker())return;
-        if(getSharedPreferences("startup",MODE_PRIVATE).getBoolean("initialized",false)&&getSharedPreferences("startup",MODE_PRIVATE).getInt("androidSdk",0)==Build.VERSION.SDK_INT){browser.showWeb();startup.connectExisting();}
+        if(getSharedPreferences("startup",MODE_PRIVATE).getBoolean("initialized",false)&&getSharedPreferences("startup",MODE_PRIVATE).getInt("androidSdk",0)==Build.VERSION.SDK_INT){
+            startup.connectExisting();
+            browser.showWeb();
+        }
         else{startup.showInitialization();startup.initialize();}
     }
     static boolean isTileSettingsIntent(Intent intent){return intent!=null&&"android.service.quicksettings.action.QS_TILE_PREFERENCES".equals(intent.getAction());}
@@ -78,7 +123,7 @@ public final class MainActivity extends Activity {
         dispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_OVERLAY,backCallback);
     }
     @Override public void onAttachedToWindow(){super.onAttachedToWindow();registerBack();}
-    @Override protected void onResume(){super.onResume();getWindow().getDecorView().post(this::registerBack);}
+    @Override protected void onResume(){super.onResume();updateWindowRefreshRate();getWindow().getDecorView().post(this::registerBack);}
     @Override public void onWindowFocusChanged(boolean focused){super.onWindowFocusChanged(focused);if(focused)registerBack();}
     @Override public void onBackPressed(){back();}
     @Override public boolean dispatchKeyEvent(KeyEvent event){
@@ -135,7 +180,7 @@ public final class MainActivity extends Activity {
         LinearLayout panel=new LinearLayout(this);panel.setOrientation(LinearLayout.VERTICAL);panel.setPadding(dp(22),dp(22),dp(22),dp(12));
         GradientDrawable box=new GradientDrawable();box.setColor(dark?Color.rgb(22,27,25):Color.WHITE);box.setCornerRadius(dp(22));panel.setBackground(box);
         TextView title=new TextView(this);title.setText(step==1?"清除所有数据？":"确认清除所有数据？");title.setTextSize(21);title.setTypeface(null,Typeface.BOLD);title.setTextColor(textColor);panel.addView(title);
-        TextView text=new TextView(this);text.setText(step==1?"将停止当前记录，并删除全部充放电记录、设置、使用时间缓存和错误日志。\n完成后应用会关闭，重新打开时重新初始化。":"这些数据将永久删除，无法恢复。\n确认后立即开始清除。");text.setTextSize(15);text.setTextColor(muted);text.setLineSpacing(dp(3),1.05f);text.setPadding(0,dp(14),0,dp(16));panel.addView(text);
+        TextView text=new TextView(this);text.setText(step==1?"将停止当前记录，并删除全部充放电记录、设置、使用时间缓存和错误日志。\n完成后应用会关闭，重新打开时重新初始化":"这些数据将永久删除，无法恢复。\n确认后立即开始清除");text.setTextSize(15);text.setTextColor(muted);text.setLineSpacing(dp(3),1.05f);text.setPadding(0,dp(14),0,dp(16));panel.addView(text);
         LinearLayout actions=new LinearLayout(this);actions.setGravity(Gravity.CENTER_VERTICAL);panel.addView(actions,new LinearLayout.LayoutParams(-1,dp(48)));
         Button cancel=new Button(this);cancel.setText("取消");cancel.setTextSize(16);cancel.setTextColor(dark?Color.rgb(112,211,173):Color.rgb(7,130,103));cancel.setBackgroundColor(Color.TRANSPARENT);
         Button confirm=new Button(this);confirm.setText(step==1?"继续（3）":"确认清除");confirm.setTextSize(16);confirm.setTextColor(Color.rgb(190,65,65));confirm.setBackgroundColor(Color.TRANSPARENT);
@@ -154,15 +199,32 @@ public final class MainActivity extends Activity {
     }
     void clearAllData(){
         if(clearingData||transferringData||destroyed)return;
-        if(!getSharedPreferences("maintenance",MODE_PRIVATE).edit().putBoolean("clearPending",true).commit()){Toast.makeText(this,"无法保存清除状态，未开始清除。",Toast.LENGTH_LONG).show();return;}
+        SharedPreferences maintenance=getSharedPreferences("maintenance",MODE_PRIVATE);
+        boolean resuming=maintenance.getBoolean("clearPending",false);
+        boolean rootDone=resuming&&maintenance.getBoolean("clearRootDone",false);
+        String token=resuming?maintenance.getString("clearToken",""):UUID.randomUUID().toString();
+        if(!resuming&&!maintenance.edit().putBoolean("clearPending",true).putString("clearToken",token).remove("clearRootDone").commit()){
+            Toast.makeText(this,"无法保存清除状态，未开始清除。",Toast.LENGTH_LONG).show();return;
+        }
         clearingData=true;if(errorLogs!=null)errorLogs.close();startup.closeErrorPage();
         startup.disconnect();browser.destroy();
         startup.showInitialization();startup.retry.setVisibility(View.GONE);if(startup.errorActions!=null)startup.errorActions.setVisibility(View.GONE);startup.phase("清除所有数据","正在停止独立后台并清除记录、设置和日志。");
         worker.execute(()->{
+            boolean preserveResume=resuming;
             try{
+                if(!rootDone){
+                    startup.openRoot();if(!startup.root.command("id -u",10).equals("0"))throw new IOException("未获得 root 权限，尚未清除数据。");
+                    String action=token.isEmpty()?"clear-all-data":"clear-all-data "+RootSession.quote(token);
+                    preserveResume=true;
+                    JSONObject result=new JSONObject(startup.root.command(startup.admin(action),10));
+                    if(!result.optBoolean("ok")){
+                        preserveResume=token.isEmpty()||!result.optBoolean("safeToCancel",false);
+                        throw new StartupController.InitFailure(result.optString("error","后台数据清除未完成。"),result.optString("diagnostics"));
+                    }
+                    // Older runtimes only return success; persist the app-only stage before asking Android to wipe.
+                    if(!maintenance.edit().putBoolean("clearRootDone",true).commit())throw new IOException("无法保存清除进度，请重试。");
+                }
                 recordListCache.clear();
-                startup.openRoot();if(!startup.root.command("id -u",10).equals("0"))throw new IOException("未获得 root 权限，尚未清除数据。");
-                JSONObject result=new JSONObject(startup.root.command(startup.admin("clear-all-data"),10));if(!result.optBoolean("ok"))throw new IOException("后台数据清除未完成。");
                 startup.disconnect();
                 runOnUiThread(()->{
                     if(destroyed)return;
@@ -171,18 +233,33 @@ public final class MainActivity extends Activity {
                         if(manager==null||!manager.clearApplicationUserData())throw new IOException("系统未接受清除应用数据请求，重新打开后会继续清除。");
                     }catch(Exception failure){clearingData=false;startup.fail("清除应用数据",failure);}
                 });
-            }catch(Exception failure){startup.disconnect();clearingData=false;startup.fail("清除所有数据",failure);}
+            }catch(Exception failure){
+                startup.disconnect();
+                clearingData=false;
+                if(!preserveResume&&maintenance.edit().remove("clearPending").remove("clearToken").remove("clearRootDone").commit()){
+                    startup.archiveError("failure","清除所有数据",startup.failureReport("清除所有数据",failure));
+                    runOnUiThread(()->{
+                        if(destroyed)return;
+                        Toast.makeText(this,failure.getMessage(),Toast.LENGTH_LONG).show();
+                        startup.initialize();
+                    });
+                }else startup.fail("清除所有数据",failure);
+            }
         });
     }
     void mount(View child){
         contentFrame=new FrameLayout(this);contentFrame.setBackgroundColor(surface(launchDark()));
+        if(Build.VERSION.SDK_INT>=35){
+            contentFrame.setRequestedFrameRate(View.REQUESTED_FRAME_RATE_CATEGORY_HIGH);
+            child.setRequestedFrameRate(View.REQUESTED_FRAME_RATE_CATEGORY_HIGH);
+        }
         contentFrame.addView(child,new FrameLayout.LayoutParams(-1,-1));
         contentFrame.setPadding(0,0,0,0);
         contentFrame.setOnApplyWindowInsetsListener((view,insets)->{
             android.graphics.Insets bars=insets.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout());
             view.setPadding(bars.left,bars.top,bars.right,bars.bottom);return new WindowInsets.Builder(insets).setInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout(),android.graphics.Insets.NONE).build();
         });
-        setContentView(contentFrame);contentFrame.requestApplyInsets();contentFrame.post(this::registerBack);
+        setContentView(contentFrame);applySystemBarAppearance(browser!=null&&browser.activeDarkTheme!=null?browser.activeDarkTheme:launchDark());contentFrame.requestApplyInsets();contentFrame.post(this::registerBack);
     }
     void back(){
         if(clearingData)return;
@@ -196,7 +273,7 @@ public final class MainActivity extends Activity {
         destroyed=true;
         if(dataTransfer!=null)dataTransfer.close();if(clearDataDialog!=null)clearDataDialog.dismiss();if(errorLogs!=null)errorLogs.close();
         if(backDispatcher!=null)backDispatcher.unregisterOnBackInvokedCallback(backCallback);
-        if(chartExport!=null)chartExport.close();if(startup!=null)startup.close();if(browser!=null)browser.destroy();
+        if(chartExport!=null)chartExport.close();if(startup!=null)startup.close();if(browser!=null){browser.destroy();browser.shutdown();}
         worker.shutdownNow();super.onDestroy();
     }
 }

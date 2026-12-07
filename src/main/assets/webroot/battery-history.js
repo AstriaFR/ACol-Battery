@@ -1,7 +1,7 @@
-import{Chart,systemTimeLabel,windowPoints}from'./chart.js?v=acol-2.2s';
-import{bindExport,exportTime}from'./chart-export.js?v=acol-2.2s';
-import{lockedCapacityText,rawFccBoundText}from'./battery-info.js?v=acol-2.2s';
-import{longPressFeedback}from'./record-display.js?v=acol-2.2s';
+import{Chart,systemTimeLabel,windowPoints}from'./chart.js';
+import{bindExport,exportTime}from'./chart-export.js';
+import{rawFccBoundText}from'./battery-info.js';
+import{longPressFeedback}from'./record-display.js';
 const finite=v=>typeof v==='number'&&Number.isFinite(v);
 const positive=v=>finite(v)&&v>0?v:null;
 const historyRefreshMs=5000;
@@ -12,16 +12,18 @@ export const healthMetrics=[
   {key:'fcc',index:3,name:'满充容量',axis:'满充容量',unit:'mAh',color:'#26957d',digits:0},
   tailRmMetric
 ];
-export function healthScale(values,step=100){
-  const known=values.filter(finite);if(!known.length)return{base:0,full:1,min:0,label:'暂无数据'};
+export function healthScale(values,step=100,defaults=null){
+  const known=values.filter(finite);if(!known.length&&!defaults)return{base:0,full:1,min:0,label:'暂无数据'};
   let low=Infinity,high=-Infinity;for(const v of known){low=Math.min(low,v);high=Math.max(high,v);}
-  let base=Math.max(0,Math.floor(low/step)*step),full=Math.ceil(high/step)*step;
+  let base=defaults?.base??Math.max(0,Math.floor(low/step)*step),full=defaults?.full??Math.ceil(high/step)*step;
+  if(low<base)base=Math.max(0,base-Math.ceil((base-low)/step)*step);
+  if(high>full)full+=Math.ceil((high-full)/step)*step;
   if(full===base){base=Math.max(0,base-step);full+=step;}
   return{base,full,min:base,label:`${base.toLocaleString()}–${full.toLocaleString()}`};
 }
-export async function loadHealthTrend(api,cancelled=()=>false){
+export async function loadHealthTrend(api,cancelled=()=>false,initial=null){
   const items=[];let after=0,through=0;
-  do{const data=await api('battery_history_trend',after,through);if(cancelled())return null;items.push(...data.items);through=data.through;
+  do{const data=await (after===0&&initial?initial:api('battery_history_trend',after,through));if(cancelled())return null;items.push(...data.items);through=data.through;
     if(!finite(data.nextAfter))break;if(data.nextAfter<=after)throw Error('历史记录分页未前进');after=data.nextAfter;
   }while(true);
   return items.filter(i=>finite(i.wall)).sort((a,b)=>a.wall-b.wall||a.id-b.id);
@@ -62,15 +64,13 @@ export function batteryHistoryFields(snapshot){
   const info=snapshot??{},references=Array.isArray(info.nearActual)?info.nearActual:[],noCompensation=info.noCompensation===true;
   const rawFccBound=noCompensation?null:rawFccBoundText(info.rawFccAbove);
   const uncompensatedFccBound=noCompensation?rawFccBoundText(info.fccAbove):null;
-  const fccAbove=noCompensation?info.fccAbove:info.rawFccAbove;
   const marked=key=>references.includes(key)&&positive(info[key])!==null;
   const referenceKey=rawFccBound||!noCompensation&&marked('rawFcc')?'rawFcc':uncompensatedFccBound||marked('fcc')?'fcc':null;
   const fcc=key=>{
     const value=positive(info[key]);
     return key===referenceKey?ratio(value,info.designCapacity):number(value,'mAh');
   };
-  const locked=lockedCapacityText(info.qmax,info.lockedCapacity,fccAbove);
-  const values={qmax:ratio(positive(info.qmax),info.designCapacity),fcc:uncompensatedFccBound??fcc('fcc'),rawFcc:noCompensation?'——':rawFccBound??fcc('rawFcc'),lockedCapacity:locked,soh:number(positive(info.soh),'%'),rawSoh:noCompensation?'——':number(positive(info.rawSoh),'%',2),cutoffMv:number(info.cutoffMv,'mV'),floatVoltageMaxMv:number(info.floatVoltageMaxMv,'mV'),tailRm:number(positive(info.tailRm),'mAh')};
+  const values={qmax:ratio(positive(info.qmax),info.designCapacity),fcc:uncompensatedFccBound??fcc('fcc'),rawFcc:noCompensation?'——':rawFccBound??fcc('rawFcc'),soh:number(positive(info.soh),'%'),rawSoh:noCompensation?'——':number(positive(info.rawSoh),'%',2),cutoffMv:number(info.cutoffMv,'mV'),floatVoltageMv:number(info.floatVoltageMv??info.floatVoltageMaxMv,'mV'),tailRm:number(positive(info.tailRm),'mAh')};
   return{values,referenceKey};
 }
 export class BatteryHistoryPanel{
@@ -113,6 +113,9 @@ export class BatteryHistoryPanel{
     this.rows.addEventListener('keydown',event=>{const row=event.target.closest('[data-history-id]');if(row&&(event.key==='Delete'||event.key==='F10'&&event.shiftKey)){event.preventDefault();this.askDelete(Number(row.dataset.historyId));}});
     this.more.onclick=()=>this.load();
     this.scroller.addEventListener('scroll',()=>{if(this.active&&this.state?.page==='battery-history'&&this.scroller.scrollTop>0&&this.scroller.scrollHeight-this.scroller.scrollTop-this.scroller.clientHeight<60)this.load();},{passive:true});
+    document.addEventListener('visibilitychange',()=>{if(document.hidden)this.pauseRefresh();else this.resumeRefresh();});
+    window.addEventListener('pagehide',()=>this.pauseRefresh());
+    window.addEventListener('pageshow',event=>{if(event.persisted)this.resumeRefresh();});
   }
   close(){clearTimeout(this.refreshTimer);this.refreshTimer=null;this.stopPress();this.backFullscreen();this.trendChart?.clearInspect();if(this.trend)this.trend.hidden=true;if(this.deleteDialog.open)this.deleteDialog.close();if(this.recordDialog.open)this.recordDialog.close();if(this.state?.page==='battery-history')this.scrollTop=this.scroller.scrollTop;this.token++;this.loading=false;this.refreshing=false;this.active=false;this.list.hidden=true;this.detail.hidden=true;}
   refreshTheme(){if(this.active&&!this.trend.hidden)this.trendChart.draw();}
@@ -155,18 +158,18 @@ export class BatteryHistoryPanel{
     }catch(error){if(token===this.token)document.getElementById('batteryHistoryDeleteStatus').textContent=error.message;}
     finally{this.deleting=false;this.deleteApply.disabled=this.deleteCancel.disabled=false;}
   }
-  async open(state,fresh=false){
+  async open(state,fresh=false,initial=null){
     this.backFullscreen();
     if(this.state?.page==='battery-history')this.scrollTop=this.scroller.scrollTop;
     clearTimeout(this.refreshTimer);this.refreshTimer=null;
     this.token++;this.loading=false;this.refreshing=false;this.active=true;this.state={...state};
     this.list.hidden=state.page!=='battery-history';this.detail.hidden=state.page!=='battery-history-detail';
     this.trend.hidden=state.page!=='battery-history-trend';
-    if(state.page==='battery-history-trend'){await this.openTrend();return;}
+    if(state.page==='battery-history-trend'){await this.openTrend(initial);return;}
     if(state.page==='battery-history'){
       if(fresh||this.listDirty)this.resetList();
       this.scroller.scrollTop=this.scrollTop;this.more.disabled=false;this.scheduleRefresh();
-      if(this.loaded)await this.refreshHead();else await this.load();return;
+      if(this.loaded)await this.refreshHead();else await this.load(initial);return;
     }
     const token=this.token;this.detailDelete.disabled=true;document.getElementById('batterySnapshotStatus').textContent='正在读取快照…';
     const rmRow=document.getElementById('batterySnapshotTailRm');rmRow.hidden=true;
@@ -174,7 +177,13 @@ export class BatteryHistoryPanel{
     document.getElementById('batterySnapshotDate').textContent='—';document.getElementById('batterySnapshotCycles').textContent='—';
     document.getElementById('batterySnapshotScroll').scrollTop=0;
     try{
-      let item=this.snapshots.get(state.id);if(!item){item=(await this.api('battery_history_detail',state.id)).item;this.snapshots.set(state.id,item);while(this.snapshots.size>12)this.snapshots.delete(this.snapshots.keys().next().value);}
+      let item=this.snapshots.get(state.id);
+      if(!item){
+        item=(await (initial??this.api('battery_history_detail',state.id))).item;
+        if(token!==this.token||!this.active)return;
+        this.snapshots.set(state.id,item);
+        while(this.snapshots.size>12)this.snapshots.delete(this.snapshots.keys().next().value);
+      }
       if(token!==this.token||!this.active)return;
       document.getElementById('batterySnapshotDate').textContent=batteryHistoryDate(item.completed_wall);document.getElementById('batterySnapshotCycles').textContent='循环次数：'+number(item.cycles);
       const fields=batteryHistoryFields(item.snapshot);
@@ -187,11 +196,11 @@ export class BatteryHistoryPanel{
       this.detailDelete.disabled=false;
     }catch(error){if(token===this.token)document.getElementById('batterySnapshotStatus').textContent=error.message;}
   }
-  async load(){
+  async load(initial=null){
     if(!this.active||this.state?.page!=='battery-history'||this.loading||this.loaded&&!this.morePages)return;
     const token=this.token;this.loading=true;this.more.disabled=true;this.status.textContent='正在读取历史记录…';
     try{
-      const data=await this.api('battery_history',this.before,0);if(token!==this.token||!this.active)return;
+      const data=await (initial??this.api('battery_history',this.before,0));if(token!==this.token||!this.active)return;
       if(!this.loaded)this.latest=data.items[0]?.id??0;
       this.before=data.items.at(-1)?.id??this.before;this.morePages=data.more;this.loaded=true;
       if(data.items.length)this.rows.append(...this.buildRows(data.items));
@@ -199,10 +208,12 @@ export class BatteryHistoryPanel{
     }catch(error){if(token===this.token){this.status.textContent=error.message;this.more.hidden=false;}}
     finally{if(token===this.token){this.loading=false;this.more.disabled=false;}}
   }
+  pauseRefresh(){clearTimeout(this.refreshTimer);this.refreshTimer=null;}
+  resumeRefresh(){if(!document.hidden&&this.active&&this.state?.page==='battery-history'){this.refreshHead();this.scheduleRefresh();}}
   scheduleRefresh(){
-    if(this.refreshTimer!==null||!this.active||this.state?.page!=='battery-history')return;
+    if(this.refreshTimer!==null||document.hidden||!this.active||this.state?.page!=='battery-history')return;
     this.refreshTimer=setTimeout(async()=>{
-      this.refreshTimer=null;if(!document.hidden)await this.refreshHead();this.scheduleRefresh();
+      this.refreshTimer=null;if(document.hidden)return;await this.refreshHead();this.scheduleRefresh();
     },historyRefreshMs);
   }
   async refreshHead(){
@@ -264,17 +275,20 @@ export class BatteryHistoryPanel{
     try{this.fullScreen(enabled);}catch{}
     this.trendChart.draw();
   }
-  async openTrend(){
+  async openTrend(initial=null){
     const token=this.token,status=document.getElementById('batteryTrendStatus'),button=document.getElementById('batteryTrendExport');
     button.disabled=true;this.trendItems=[];this.trendChart.clearInspect();this.trendChart.set([],1,null,{kind:'health',fast:true});status.textContent='正在读取历史数据…';
     try{
-      const items=await loadHealthTrend(this.api,()=>token!==this.token||!this.active);if(!items)return;
+      const items=await loadHealthTrend(this.api,()=>token!==this.token||!this.active,initial);if(!items)return;
       this.trendItems=items;const start=items[0]?.wall??0;
       const points=items.map(i=>{
         const bounded=finite(i.fccAbove)&&i.fccAbove>0;
         return [i.wall-start,i.cycles??null,i.qmax??null,bounded?i.fccAbove:i.fcc??null,bounded,i.tailRm??null];
       });
-      this.trendChart.healthScales=new Map(healthMetrics.map(s=>[s.key,healthScale(points.map(p=>p[s.index]),s.key==='cycles'?10:100)]));
+      const designCapacity=items.findLast(item=>positive(item.designCapacity))?.designCapacity;
+      const capacityRange=designCapacity?{base:Math.floor(designCapacity*0.8/100)*100,full:Math.ceil(designCapacity/100)*100}:null;
+      const cycleRange={base:0,full:1000};
+      this.trendChart.healthScales=new Map(healthMetrics.map(s=>[s.key,healthScale(points.map(p=>p[s.index]),100,s.key==='cycles'?cycleRange:capacityRange)]));
       this.trendChart.set(points,Math.max(1,(items.at(-1)?.wall??start)-start),null,{kind:'health',fast:true,startWall:start,cellCount:0});
       const legend=document.getElementById('batteryTrendLegend');legend.replaceChildren();
       const chart=this.trendChart;

@@ -1,4 +1,4 @@
-import{ScreenTimeCache}from'./screen-time-cache.js?v=acol-2.2s';
+import{ScreenTimeCache}from'./screen-time-cache.js';
 
 /** One compact persistent result per record; read only the selected record. */
 export class IntervalAppCache extends ScreenTimeCache{

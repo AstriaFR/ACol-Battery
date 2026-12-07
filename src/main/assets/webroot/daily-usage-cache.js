@@ -1,6 +1,6 @@
-import{openDatabase}from'./indexed-db.js?v=acol-2.2s';
-import{isoWeek}from'./usage-calendar.js?v=acol-2.2s';
-import{compareUsageApps}from'./usage-stack.js?v=acol-2.2s';
+import{openDatabase}from'./indexed-db.js';
+import{isoWeek}from'./usage-calendar.js';
+import{compareUsageApps}from'./usage-stack.js';
 const finite=value=>Number.isFinite(value)&&value>=0;
 export const midnight=wall=>{const date=new Date(wall);date.setHours(0,0,0,0);return date.getTime()};
 export const nextDate=(day,amount=1)=>{const date=new Date(day);date.setDate(date.getDate()+amount);return date.getTime()};

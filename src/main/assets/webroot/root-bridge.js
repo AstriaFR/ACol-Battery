@@ -13,15 +13,19 @@ const page=`${Date.now().toString(16)}-${Math.random().toString(16).slice(2,10)}
 const pending=new Map();
 class Emitter{constructor(){this.listeners=new Map();}on(name,handler){const list=this.listeners.get(name)||[];list.push(handler);this.listeners.set(name,list);return this;}emit(name,value){for(const handler of this.listeners.get(name)||[])handler(value);}}
 function send(command,stream=false){
-  const id=`${page}-${(++sequence).toString(16)}`;
   if(stream){
+    const id=`${page}-${(++sequence).toString(16)}`;
     const child=new Emitter();child.stdout=new Emitter();child.stderr=new Emitter();pending.set(id,{child});
     queueMicrotask(()=>{try{AcoNative.post(JSON.stringify({id,command,stream:true}));}catch{pending.delete(id);child.emit('error',Error('root 连接不可用，请重新打开 App。'));}});return child;
   }
+  return request((id,expiresAt)=>AcoNative.post(JSON.stringify({id,command,stream:false,expiresAt})));
+}
+function request(submit){
+  const id=`${page}-${(++sequence).toString(16)}`;
   return new Promise((resolve,reject)=>{
     const timeout=10000,expiresAt=Date.now()+timeout;
     const timer=setTimeout(()=>{pending.delete(id);reject(Error('操作超时，请重试。'));},timeout);pending.set(id,{resolve,reject,timer});
-    try{AcoNative.post(JSON.stringify({id,command,stream:false,expiresAt}));}catch{clearTimeout(timer);pending.delete(id);reject(Error('root 连接不可用，请重新打开 App。'));}
+    try{submit(id,expiresAt);}catch{clearTimeout(timer);pending.delete(id);reject(Error('root 连接不可用，请重新打开 App。'));}
   });
 }
 window.__acoDeliver=message=>{
@@ -39,6 +43,12 @@ window.__acoDeliver=message=>{
   }
 };
 export function exec(command){return send(command);}
+export async function readRecordListCache(key){
+  const bridge=window.AcoNative;
+  if(typeof bridge?.requestRecordListCache!=='function')return '';
+  try{return (await request(id=>bridge.requestRecordListCache(id,key))).stdout;}
+  catch{return '';}
+}
 export function validateApiArgs(action,args){
   if(action==='set_monitor_order'){
     if(args.length!==1||!/^[1-8]{8}$/.test(String(args[0])))throw Error('性能监视器显示顺序无效。');
@@ -66,6 +76,11 @@ export function validateApiArgs(action,args){
     return;
   }
   for(const [index,arg] of args.entries()){
+    if(action==='live'&&index===1&&String(arg)==='-1')continue;
+    if(action==='list'&&args.length===8&&index===7){
+      if(!/^(?:0|[1-9]\d{0,15}(?:,[1-9]\d{0,15}){0,199})$/.test(String(arg)))throw Error('收藏记录参数无效');
+      continue;
+    }
     const format=action==='set_settings'&&(index===10||index===13)?/^\d{1,2}(?:\.\d)?$/:/^\d+$/;
     if(!format.test(String(arg)))throw Error('参数无效');
   }
@@ -79,6 +94,23 @@ export function requestDischargeNotificationPermission(){
     try{AcoNative.requestDischargeNotificationPermission();}catch{finish(false);}
   });
 }
+const pendingIcons=new Map();
+window.__acoAppIcons=(id,icons)=>{
+  const item=pendingIcons.get(id);if(!item)return;
+  pendingIcons.delete(id);clearTimeout(item.timer);
+  item.resolve(icons&&typeof icons==='object'?icons:{});
+};
 export function readAppIcons(packages){
-  try{return JSON.parse(AcoNative.appIcons(JSON.stringify(packages)))||{};}catch{return{};}
+  if(!Array.isArray(packages)||!packages.length)return Promise.resolve({});
+  if(typeof window.AcoNative?.requestAppIcons==='function'){
+    const id=`${page}-${(++sequence).toString(16)}`;
+    return new Promise(resolve=>{
+      const timer=setTimeout(()=>{pendingIcons.delete(id);resolve({});},10000);
+      pendingIcons.set(id,{resolve,timer});
+      try{window.AcoNative.requestAppIcons(id,JSON.stringify(packages));}
+      catch{clearTimeout(timer);pendingIcons.delete(id);resolve({});}
+    });
+  }
+  try{return Promise.resolve(JSON.parse(window.AcoNative?.appIcons?.(JSON.stringify(packages))||'{}')||{});}
+  catch{return Promise.resolve({});}
 }

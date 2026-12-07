@@ -1,4 +1,4 @@
-import{spawn,exec}from'./root-bridge.js?v=acol-2.2s';
+import{spawn,exec}from'./root-bridge.js';
 const client='/data/adb/aco_battery_app/runtime/bin/curve-client';
 export const DETAIL_WATCH_MODE=0, BATTERY_INFO_WATCH_MODE=1, SETTINGS_WATCH_MODE=4, HOME_WATCH_MODE=5, SUMMARY_WATCH_MODE=6;
 export const LIVE_READING_REFRESH_MS=1500;
@@ -7,11 +7,11 @@ export const recordRank=record=>record.active?(Number(record.fast_seconds)>0?0:1
 export function compareRecords(a,b){return recordRank(a)-recordRank(b)||b.id-a.id;}
 
 export class LiveChannel{
-  constructor(){this.connection=null;this.latest=null;this.sequence=0;this.consumed=0;this.waiters=[];this.rows=new Map();this.resumeId=0;this.resumeAfter=0;this.detailId=0;this.detailAfter=0;this.lists=null;this.listSequence=0;this.mode=3;this.small=0;this.infoSnapshot=null;this.deleted=new Set();this.minimumListVersion=0;}
+  constructor(){this.connection=null;this.latest=null;this.sequence=0;this.consumed=0;this.waiters=[];this.rows=new Map();this.resumeId=0;this.resumeAfter=-1;this.detailId=0;this.detailAfter=-1;this.lists=null;this.listSequence=0;this.mode=3;this.small=0;this.infoSnapshot=null;this.deleted=new Set();this.minimumListVersion=0;}
   selectSmall(value){
     this.small=Number(!!value);
   }
-  setMode(mode){if(this.mode===mode)return;this.close();this.mode=mode;this.detailId=0;this.detailAfter=0;this.latest=null;this.receivedAt=0;this.consumed=this.sequence;if(mode===BATTERY_INFO_WATCH_MODE)this.infoSnapshot=null;}
+  setMode(mode){if(this.mode===mode)return;this.close();this.mode=mode;this.detailId=0;this.detailAfter=-1;this.latest=null;this.receivedAt=0;this.consumed=this.sequence;if(mode===BATTERY_INFO_WATCH_MODE)this.infoSnapshot=null;}
   seedRecord(id,after){
     if(this.mode!==DETAIL_WATCH_MODE)return;
     if(this.detailId!==id){
@@ -75,7 +75,7 @@ export class LiveChannel{
       for(const key of ['apps','drainSummary','statsVersion','usagePending'])delete packet[key];
     }
     for(const point of packet.points??[])if(!points.length||point[0]>points.at(-1)[0])points.push(point);
-    let pointsFloor=old?.pointsFloor??(id===this.detailId?this.detailAfter:0);
+    let pointsFloor=old?.pointsFloor??(id===this.detailId?this.detailAfter:id===this.resumeId?this.resumeAfter:-1);
     const excess=points.length-24000;
     if(excess>0){pointsFloor=points[excess-1][0];points.splice(0,excess);}
     this.rows.set(id,{...old,...packet,points,pointsFloor});
@@ -90,7 +90,7 @@ export class LiveChannel{
     this.merge(packet.previous);this.merge(packet.parallelPrevious);this.merge(packet.parallel);this.merge(packet);
     this.latest=packet;this.receivedAt=Date.now();++this.sequence;
     const resumeId=Math.max(0,packet.status.session);
-    this.resumeAfter=resumeId?Math.max(this.rows.get(resumeId)?.points.at(-1)?.[0]??0,resumeId===this.resumeId?this.resumeAfter:0):0;
+    this.resumeAfter=resumeId?Math.max(this.rows.get(resumeId)?.points.at(-1)?.[0]??-1,resumeId===this.resumeId?this.resumeAfter:-1):-1;
     this.resumeId=resumeId;
     if(Array.isArray(packet.records)&&(packet.listVersion??0)>=this.minimumListVersion){
       if(packet.listSmall!==undefined){
@@ -164,16 +164,16 @@ export class LiveChannel{
     return{records:records.map(row=>row.id===active?.id?active:row.active&&this.rows.get(row.id)?.record||row).sort(compareRecords),
       total:small?this.lists.totalAll:this.lists.total,totalRecords:this.lists.totalAll,listVersion:small?this.lists.versionAll:this.lists.version};
   }
-  async live(args){
+  async live(args,fresh=false){
     const [id,after,wantList,small]=args;
     this.selectSmall(small);
     if(id>0)this.seedRecord(id,after);
-    await this.wait(this.consumed);this.consumed=this.sequence;
+    await this.wait(fresh?this.sequence:this.consumed);this.consumed=this.sequence;
     const packet=this.latest;
     const result={ok:true,status:packet.status,activeRecord:packet.activeRecord,batteryInfo:this.infoSnapshot};
     const row=id>0?this.rows.get(id):null;
     // A cursor older than the retained points falls back to an exact live read.
-    if(row&&after>=(row.pointsFloor??0)){
+    if(row&&after>=(row.pointsFloor??-1)){
       const nextAfter=id===this.detailId&&Number.isFinite(row.nextAfter)&&row.nextAfter>after?row.nextAfter:null;
       Object.assign(result,{record:row.record,points:row.points.filter(p=>p[0]>after),nextAfter,ranges:row.ranges,rawCount:row.rawCount,statsVersion:row.statsVersion,statsEpoch:row.statsEpoch,usagePending:row.usagePending,apps:row.apps,drainSummary:row.drainSummary});
     }

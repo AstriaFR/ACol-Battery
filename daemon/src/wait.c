@@ -23,10 +23,16 @@ enum {
 
 static int timer=-1, alarm_fd=-1, events=-1, notify=-1, module_events=-1, wake_hold=0;
 static pthread_mutex_t notify_lock=PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t error_lock=PTHREAD_MUTEX_INITIALIZER;
 static char wait_errors[4096];
+static void disable_fd(int *fd);
 static void wait_error(const char *operation,int number) {
+    char message[128];
+    const char *text=strerror_r(number,message,sizeof(message));
+    pthread_mutex_lock(&error_lock);
     size_t used=strlen(wait_errors);
-    if(used<sizeof(wait_errors)-1)snprintf(wait_errors+used,sizeof(wait_errors)-used,"%s: errno=%d (%s)\n",operation,number,strerror(number));
+    if(used<sizeof(wait_errors)-1)snprintf(wait_errors+used,sizeof(wait_errors)-used,"%s: errno=%d (%s)\n",operation,number,text?text:"unknown");
+    pthread_mutex_unlock(&error_lock);
 }
 static int write_node(const char *path,const char *value) {
     int fd=open(path,O_WRONLY|O_CLOEXEC);
@@ -39,22 +45,40 @@ static void hold(void) {
 }
 JNIEXPORT jint JNICALL Java_cn_astriafr_acobattery_daemon_Main_waitCapabilities(JNIEnv *env,jclass cls) {
     (void)env;(void)cls;
-    return (alarm_fd>=0?1:0)|(events>=0?2:0)|(wake_hold?4:0)|(timer>=0||alarm_fd>=0?8:0)|(notify>=0?16:0);
+    pthread_mutex_lock(&notify_lock);
+    int has_notify=notify>=0;
+    pthread_mutex_unlock(&notify_lock);
+    return (alarm_fd>=0?1:0)|(events>=0?2:0)|(wake_hold?4:0)|(timer>=0||alarm_fd>=0?8:0)|(has_notify?16:0);
 }
 JNIEXPORT jint JNICALL Java_cn_astriafr_acobattery_daemon_Main_initWait(JNIEnv *env,jclass cls) {
     (void)env;(void)cls;
+    pthread_mutex_lock(&error_lock);
     wait_errors[0]=0;
+    pthread_mutex_unlock(&error_lock);
+    if(timer>=0)disable_fd(&timer);
+    if(alarm_fd>=0)disable_fd(&alarm_fd);
+    if(events>=0)disable_fd(&events);
+    pthread_mutex_lock(&notify_lock);
+    if(notify>=0)disable_fd(&notify);
+    pthread_mutex_unlock(&notify_lock);
+    wake_hold=0;
     timer=timerfd_create(CLOCK_BOOTTIME,TFD_CLOEXEC|TFD_NONBLOCK);
     if(timer<0)wait_error("timerfd_create(CLOCK_BOOTTIME)",errno);
     alarm_fd=timerfd_create(CLOCK_BOOTTIME_ALARM,TFD_CLOEXEC|TFD_NONBLOCK);
     if(alarm_fd<0)wait_error("timerfd_create(CLOCK_BOOTTIME_ALARM)",errno);
     else {
         // Verify CAP_WAKE_ALARM without leaving an alarm armed during initialization.
-        struct itimerspec test={0};
-        if(timerfd_settime(alarm_fd,0,&test,NULL)<0){wait_error("timerfd_settime(CLOCK_BOOTTIME_ALARM)",errno);close(alarm_fd);alarm_fd=-1;}
+        struct itimerspec test={.it_value={.tv_sec=60}},disarmed={0};
+        if(timerfd_settime(alarm_fd,0,&test,NULL)<0||timerfd_settime(alarm_fd,0,&disarmed,NULL)<0){
+            wait_error("timerfd_settime(CLOCK_BOOTTIME_ALARM)",errno);
+            disable_fd(&alarm_fd);
+        }
     }
-    notify=eventfd(0,EFD_CLOEXEC|EFD_NONBLOCK);
-    if(notify<0)wait_error("eventfd",errno);
+    int next_notify=eventfd(0,EFD_CLOEXEC|EFD_NONBLOCK);
+    if(next_notify<0)wait_error("eventfd",errno);
+    pthread_mutex_lock(&notify_lock);
+    notify=next_notify;
+    pthread_mutex_unlock(&notify_lock);
     events=socket(AF_NETLINK,SOCK_DGRAM|SOCK_CLOEXEC|SOCK_NONBLOCK,NETLINK_KOBJECT_UEVENT);
     if(events<0)wait_error("socket(NETLINK_KOBJECT_UEVENT)",errno);
     if(events>=0) {
@@ -66,7 +90,12 @@ JNIEXPORT jint JNICALL Java_cn_astriafr_acobattery_daemon_Main_initWait(JNIEnv *
     return Java_cn_astriafr_acobattery_daemon_Main_waitCapabilities(env,cls);
 }
 JNIEXPORT jstring JNICALL Java_cn_astriafr_acobattery_daemon_Main_waitDiagnostics(JNIEnv *env,jclass cls) {
-    (void)cls;return (*env)->NewStringUTF(env,wait_errors);
+    (void)cls;
+    char snapshot[sizeof(wait_errors)];
+    pthread_mutex_lock(&error_lock);
+    snprintf(snapshot,sizeof(snapshot),"%s",wait_errors);
+    pthread_mutex_unlock(&error_lock);
+    return (*env)->NewStringUTF(env,snapshot);
 }
 JNIEXPORT void JNICALL Java_cn_astriafr_acobattery_daemon_Main_interruptWait(JNIEnv *env,jclass cls) {
     (void)env;(void)cls;uint64_t count=1;
@@ -76,8 +105,10 @@ JNIEXPORT void JNICALL Java_cn_astriafr_acobattery_daemon_Main_interruptWait(JNI
 }
 JNIEXPORT jboolean JNICALL Java_cn_astriafr_acobattery_daemon_Main_watchModule(JNIEnv *env,jclass cls,jstring path) {
     (void)cls;
+    if(!path)return JNI_FALSE;
     const char *directory=(*env)->GetStringUTFChars(env,path,NULL);
     if(!directory)return JNI_FALSE;
+    if(module_events>=0)disable_fd(&module_events);
     module_events=inotify_init1(IN_CLOEXEC|IN_NONBLOCK);
     if(module_events<0)wait_error("inotify_init1",errno);
     if(module_events>=0&&inotify_add_watch(module_events,directory,IN_CREATE|IN_MOVED_TO|IN_ATTRIB|IN_DELETE_SELF|IN_MOVE_SELF)<0) {
@@ -195,11 +226,11 @@ JNIEXPORT jint JNICALL Java_cn_astriafr_acobattery_daemon_Main_waitEvent(JNIEnv 
     int result=arm_timer(&alarm_fd,wake_due,WAIT_ALARM_LOST);
     int64_t normal_due=due<wake_due?due:alarm_fd>=0?INT64_MAX:wake_due;
     result|=arm_timer(&timer,normal_due,WAIT_TIMER_LOST);
-    if(result)return result;
+    if(result){hold();return result;}
     struct pollfd fds[]={{timer,POLLIN,0},{alarm_fd,POLLIN,0},{watch_power?events:-1,POLLIN,0},{notify,POLLIN,0},{module_events,POLLIN,0}};
     for(;;){
         int n=poll(fds,sizeof(fds)/sizeof(fds[0]),timer>=0?-1:remaining_timeout(normal_due));
-        if(n<0){if(errno==EINTR)continue;return -1;}
+        if(n<0){if(errno==EINTR)continue;hold();return -1;}
         if(n==0){hold();return WAIT_TIMER;}
         result=consume_counter(&timer,fds[0].revents,WAIT_TIMER,WAIT_TIMER_LOST)|
             consume_counter(&alarm_fd,fds[1].revents,WAIT_TIMER,WAIT_ALARM_LOST);

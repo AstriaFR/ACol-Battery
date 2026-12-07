@@ -45,7 +45,7 @@ final class DataTransferUi {
         while((n=in.read(bytes))!=-1){if(expectedGeneration!=generation||app.destroyed)throw new IOException("操作已取消。");total+=n;if(total>DataArchive.MAX_BYTES)throw new IOException("数据包过大。");out.write(bytes,0,n);}
     }
     void validate(Uri uri){
-        active=true;int task=++generation;File file=input();preview=new AlertDialog.Builder(app).setTitle("检查数据包").setMessage("正在读取并校验，现有数据不会更改。").setNegativeButton("取消",(d,w)->cancelPreview()).create();preview.setOnCancelListener(d->cancelPreview());preview.show();
+        active=true;int task=++generation;File file=input();preview=new AlertDialog.Builder(app).setTitle("检查数据包").setMessage("正在读取并校验，现有数据不会更改").setNegativeButton("取消",(d,w)->cancelPreview()).create();preview.setOnCancelListener(d->cancelPreview());preview.show();
         app.worker.execute(()->{
             try{
                 try(InputStream in=app.getContentResolver().openInputStream(uri);FileOutputStream out=new FileOutputStream(file)){copy(in,out,task);out.getFD().sync();}
@@ -57,7 +57,7 @@ final class DataTransferUi {
     void cancelPreview(){generation++;active=false;if(preview!=null){preview.dismiss();preview=null;}}
     void confirm(JSONObject meta){
         String date=new SimpleDateFormat("yyyy/MM/dd HH:mm:ss",Locale.US).format(new Date(meta.optLong("created")));
-        confirmation=new AlertDialog.Builder(app).setTitle("恢复备份并覆盖现有数据？").setMessage("备份时间："+date+"\n将覆盖现有记录、设置、使用时间缓存和错误日志。未包含在备份中的数据也会被删除。\n应用会短暂重启，恢复完成后重新初始化。").setNegativeButton("取消",(d,w)->{active=false;input().delete();}).setPositiveButton("确认覆盖",(d,w)->begin()).create();
+        confirmation=new AlertDialog.Builder(app).setTitle("恢复备份并覆盖现有数据？").setMessage("备份时间："+date+"\n将覆盖现有记录、设置、使用时间缓存和错误日志。未包含在备份中的数据也会被删除。\n应用会短暂重启，恢复完成后重新初始化").setNegativeButton("取消",(d,w)->{active=false;input().delete();}).setPositiveButton("确认覆盖",(d,w)->begin()).create();
         confirmation.setOnCancelListener(d->{active=false;input().delete();});confirmation.setOnDismissListener(d->confirmation=null);confirmation.show();confirmation.getButton(-2).setTextColor(Color.rgb(7,130,103));confirmation.getButton(-1).setTextColor(Color.rgb(190,65,65));
     }
     void page(String title,String message){

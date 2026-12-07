@@ -316,7 +316,7 @@ public final class Core {
         // Lifecycle events belong to an activity instance, not the whole package.
         // A previous page may stop after the next page has already resumed.
         private final LinkedHashMap<String,String> resumed = new LinkedHashMap<>();
-        private boolean screen = false, locked = true, screenKnown = false;
+        private boolean screen = false, locked = false, screenKnown = false;
         static final class State {
             boolean screen,locked,known;
             final LinkedHashMap<String,String> resumed=new LinkedHashMap<>();
@@ -336,7 +336,7 @@ public final class Core {
                 case 16: screen=false;screenKnown=true;break;
                 case 17: locked=true; break;
                 case 18: locked=false; break;
-                case 26: case 27: resumed.clear();screen=false;locked=true;screenKnown=true;break;
+                case 26: case 27: resumed.clear();screen=false;locked=false;screenKnown=true;break;
             }
         }
         public void seed(boolean interactive, boolean keyguard) { resumed.clear();screen=interactive;locked=keyguard;screenKnown=true; }

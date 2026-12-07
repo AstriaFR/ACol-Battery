@@ -1,5 +1,5 @@
-import{ScreenTimeCache,resetScreenEntry,normalizeSpans,missingSpans,hourlyTotals,normalizeAppSpans,hourAppRows}from'./screen-time-cache.js?v=acol-2.2s';
-import{drawUsageStack,svg}from'./usage-stack.js?v=acol-2.2s';
+import{ScreenTimeCache,resetScreenEntry,normalizeSpans,missingSpans,hourlyTotals,normalizeAppSpans,hourAppRows}from'./screen-time-cache.js';
+import{drawUsageStack,svg}from'./usage-stack.js';
 const startOfDay=wall=>{const d=new Date(wall);d.setHours(0,0,0,0);return d.getTime()};
 const moveDay=(wall,amount)=>{const d=new Date(wall);d.setDate(d.getDate()+amount);return d.getTime()};
 const clock=hour=>`${String(hour).padStart(2,'0')}:00`;

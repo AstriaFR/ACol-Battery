@@ -26,6 +26,7 @@ public abstract class BatteryTileService extends TileService {
     protected String toggleCommand(boolean enabled){return QuickTileState.command(gameMode(),enabled);}
     private final Handler ui=new Handler(Looper.getMainLooper());
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
+    private final Object connectionLock=new Object();
     private volatile RootSession connection;
     private volatile boolean destroyed;
     private boolean listening,busy;private int queued=-1;private long generation;
@@ -39,7 +40,7 @@ public abstract class BatteryTileService extends TileService {
         super.onClick();if(destroyed)return;
         if(isLocked())unlockAndRun(()->request(1));else request(1);
     }
-    private void disconnect(){RootSession old=connection;connection=null;if(old!=null)old.close();}
+    private void disconnect(){RootSession old;synchronized(connectionLock){old=connection;connection=null;}if(old!=null)old.close();}
     private void checkInitialized()throws IOException {
         if(!getSharedPreferences("startup",MODE_PRIVATE).getBoolean("initialized",false)
             ||getSharedPreferences("startup",MODE_PRIVATE).getInt("androidSdk",0)!=Build.VERSION.SDK_INT)
@@ -56,7 +57,9 @@ public abstract class BatteryTileService extends TileService {
             version=new String(bytes.toByteArray(),StandardCharsets.US_ASCII).trim();
         }
         if(!version.matches("[a-f0-9]{64}"))throw new IOException("运行文件版本信息无效");
-        OperationTimeout.remaining(until);RootSession session=new RootSession();connection=session;
+        if(destroyed)throw new IOException("控制中心开关已关闭");
+        OperationTimeout.remaining(until);RootSession session=new RootSession();
+        synchronized(connectionLock){if(destroyed){session.close();throw new IOException("控制中心开关已关闭");}connection=session;}
         Runnable timeout=session::close;ui.postDelayed(timeout,OperationTimeout.remaining(until));
         try{
             String check=RuntimeSetup.ownerCheck(this,false)+"; if "+RuntimeSetup.hasOwner()+" && [ -f /data/adb/aco_battery_app/initialized ] && [ ! -e /data/adb/aco_battery_app/update.pending ] && [ ! -e /data/adb/aco_battery_app/cleanup.request ] && [ \"$(cat /data/adb/aco_battery_app/runtime.version 2>/dev/null)\" = "+RootSession.quote(version)+" ]; then id -u; else echo SETUP; fi";
@@ -115,6 +118,6 @@ public abstract class BatteryTileService extends TileService {
         tile.setContentDescription(label()+(description.isEmpty()?"":"，"+description));tile.updateTile();
     }
     @Override public void onDestroy(){
-        destroyed=true;listening=false;ui.removeCallbacksAndMessages(null);disconnect();worker.shutdownNow();super.onDestroy();
+        synchronized(connectionLock){destroyed=true;}listening=false;ui.removeCallbacksAndMessages(null);disconnect();worker.shutdownNow();super.onDestroy();
     }
 }

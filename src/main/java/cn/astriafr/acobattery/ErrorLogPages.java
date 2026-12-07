@@ -45,7 +45,7 @@ final class ErrorLogPages {
     Button plain(String text,int color){Button b=new Button(app);b.setText(text);b.setTextSize(14);b.setTextColor(color);b.setBackgroundColor(Color.TRANSPARENT);b.setMinWidth(0);b.setMinimumWidth(0);b.setPadding(app.dp(8),0,app.dp(8),0);return b;}
     void confirmClear(){
         if(busy||!active)return;
-        new android.app.AlertDialog.Builder(app).setTitle("清理错误日志？").setMessage("将清除应用和后台保存的错误日志。")
+        new android.app.AlertDialog.Builder(app).setTitle("清理错误日志？").setMessage("将清除应用和后台保存的错误日志")
             .setNegativeButton("取消",null).setPositiveButton("清理",(dialog,which)->clear()).show();
     }
     void clear(){
@@ -106,14 +106,14 @@ final class ErrorLogPages {
         if(busy)return;busy=true;int token=generation;status.setText("正在读取报告…");app.worker.execute(()->{
             boolean background=item.optString("origin").equals("root");
             String report;
-            try{report=background?app.startup.root.api("error_log "+item.getString("id")).getString("report"):local.read(item.getString("id"));}
+            try{if(background){RootSession session=app.startup.root;if(session==null||!app.startup.rootReady)throw new java.io.IOException("后台未连接");report=session.api("error_log "+item.getString("id")).getString("report");}else report=local.read(item.getString("id"));}
             catch(Exception error){report="报告读取失败："+error.getMessage();}
             String title=item.optString("title","错误报告"),source="来源："+(background?"后台":"应用");
             if(!report.equals(title)&&!report.startsWith(title+"\n"))source+=" · "+title;
             String time=report.startsWith("时间：")||report.contains("\n时间：")?"":
                 "时间："+new SimpleDateFormat("yyyy-MM-dd HH:mm:ss Z",Locale.US).format(new Date(item.optLong("time")))+"\n";
             String text=source+"\n"+time+report;
-            app.runOnUiThread(()->{if(!active||token!=generation||app.destroyed)return;busy=false;status.setText("");app.startup.openReport(text,true);app.startup.errorTitle.setText("错误日志详情");});
+            app.runOnUiThread(()->{if(!active||token!=generation||app.destroyed)return;busy=false;status.setText("");app.startup.openReport(text,true);if(app.startup.errorTitle!=null)app.startup.errorTitle.setText("错误日志详情");});
         });
     }
 }

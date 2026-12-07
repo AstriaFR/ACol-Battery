@@ -1,7 +1,8 @@
-import{isoWeek,moveWeek,firstUsageWeek,calendarMonth,moveMonth,firstUsageMonth}from'./usage-calendar.js?v=acol-2.2s';
-import{roundedDuration,dateText}from'./daily-usage-chart.js?v=acol-2.2s';
-import{midnight,canDeleteUsageWeek}from'./daily-usage-cache.js?v=acol-2.2s';
-import{drawUsageStack,rankUsageApps,svg,usageSegments}from'./usage-stack.js?v=acol-2.2s';
+import{isoWeek,moveWeek,firstUsageWeek,calendarMonth,moveMonth,firstUsageMonth}from'./usage-calendar.js';
+import{roundedDuration,dateText}from'./daily-usage-chart.js';
+import{midnight,canDeleteUsageWeek}from'./daily-usage-cache.js';
+import{drawUsageStack,rankUsageApps,svg,usageSegments}from'./usage-stack.js';
+import{readUsagePage}from'./usage-navigation.js';
 const names=['一','二','三','四','五','六','日'];
 export class UsageWeekPanel{
   constructor(getCache,navigate,options={}){
@@ -32,7 +33,7 @@ export class UsageWeekPanel{
   cancel(){clearTimeout(this.hold);this.hold=null;this.press=null;}
   close(){this.token++;this.cancel();}
   change(amount){if(!this.week)return;const week=(this.monthMode?moveMonth:moveWeek)(this.week.start,amount),first=this.firstPeriod(),current=this.period(Date.now());if(week.start<first.start||week.start>current.start)return;this.navigate({page:this.page,day:week.start,...(this.appMode?{pkg:this.pkg,label:this.label}:{})},false);}
-  async display(day,pkg=null,label=''){
+  async display(day,pkg=null,label='',initial=null){
     const token=++this.token;let week=this.period(day);if(week.year<2026)week=this.firstPeriod();
     const changed=this.week?.start!==week.start||this.appMode&&this.pkg!==pkg;this.week=week;this.pkg=this.appMode?pkg:null;this.label=label||pkg;if(changed)this.cancel();
     if(changed)this.selected=week.days.indexOf(midnight(day));
@@ -42,7 +43,8 @@ export class UsageWeekPanel{
     if(changed){if(this.deleteButton)this.deleteButton.hidden=true;this.rows=null;this.data=null;this.node('usageWeekAverage').textContent='—';this.node('usageWeekAverageLabel').textContent='日均';this.node('usageWeekTotal').textContent='总计 —';this.node('usageWeekHint').textContent=`正在读取${this.periodText}汇总…`;this.draw();}
     try{
       // Monthly charts read only daily summaries; weekly app views use their bounded totals.
-      const result=this.monthMode?{summaries:await this.getCache().summaries(week.start,week.end,31)}:this.appMode?await this.getCache().weeklyApp(week.start,week.end,this.pkg):await this.getCache().weeklyOverview(week.start,week.end);if(token!==this.token)return;
+      const result=await (initial??readUsagePage(this.getCache(),{page:this.page,day:week.start,pkg:this.pkg}));
+      if(token!==this.token)return;
       this.data=result;const byDay=new Map(result.summaries.map(row=>[row.dayStart,row])),byApp=new Map((result.appTotals??[]).map(row=>[row.dayStart,row])),today=midnight(Date.now());
       const ranks=this.monthMode||this.appMode?null:rankUsageApps(result.apps??[]);
       if(this.deleteButton)this.deleteButton.hidden=!canDeleteUsageWeek(week)||!result.summaries.some(row=>!row.deleted&&row.through>row.dayStart);

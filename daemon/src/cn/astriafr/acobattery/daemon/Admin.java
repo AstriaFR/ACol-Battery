@@ -1,6 +1,9 @@
 package cn.astriafr.acobattery.daemon;
 
 import android.content.Context;
+import android.database.Cursor;
+import android.database.sqlite.SQLiteDatabase;
+import android.database.sqlite.SQLiteDatabaseCorruptException;
 import android.os.Looper;
 import android.net.LocalSocket;
 import android.net.Credentials;
@@ -17,6 +20,8 @@ import cn.astriafr.acobattery.common.AllDataReset;
 import java.io.*;
 import java.nio.channels.*;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.StandardOpenOption;
 
 public final class Admin {
     static Context context()throws Exception{
@@ -35,11 +40,26 @@ public final class Admin {
         for(int i=0;i<100;i++){
             OperationTimeout.remaining(deadline);
             try(RandomAccessFile f=new RandomAccessFile(new File(Owner.BASE,"daemon.lock"),"rw")){
-                try(FileLock lock=f.getChannel().tryLock()){if(lock!=null)return;}
+                try(FileLock lock=f.getChannel().tryLock()){if(lock!=null){waitSupervisorStopped(deadline);return;}}
             }catch(OverlappingFileLockException ignored){}
             Thread.sleep(Math.min(100,OperationTimeout.remaining(deadline)));
         }
         throw new IOException("后台尚未完成当前记录，请稍后重试。");
+    }
+    private static void waitSupervisorStopped(long deadline)throws Exception{
+        File launcher=new File(Owner.RUNTIME,"bin/aco-launcher");
+        if(new File(Owner.BASE,"update.transaction").exists()){
+            File staged=new File(Owner.RUNTIME,"update-stage/bin/aco-launcher");
+            if(staged.isFile()&&staged.canExecute())launcher=staged;
+        }
+        if(!launcher.isFile()||!launcher.canExecute())return;
+        Process process=new ProcessBuilder(launcher.getPath(),"--wait-stopped").redirectErrorStream(true).start();
+        try{
+            if(!process.waitFor(OperationTimeout.remaining(deadline),java.util.concurrent.TimeUnit.MILLISECONDS)){
+                process.destroy();
+                throw new IOException("后台监护进程尚未退出，请稍后重试。");
+            }
+        }finally{process.destroy();}
     }
     static JSONObject ensure()throws Exception{long deadline=OperationTimeout.deadline();return ensure(status(deadline),deadline);}
     static JSONObject ensure(JSONObject current)throws Exception{return ensure(current,OperationTimeout.deadline());}
@@ -52,6 +72,7 @@ public final class Admin {
     }
     private static JSONObject ensure(JSONObject current,long deadline,String restoreToken)throws Exception{
         DataTransfer.checkPending(restoreToken);
+        if(restoreToken==null)DataTransfer.cleanOrphaned();
         if(new File(Owner.BASE,AllDataReset.PENDING).exists())throw new IOException("清除全部数据未完成，请重新打开应用继续清除。");
         if(ready(current))return current;
         // A living collector reconnects framework services and resumes its session.
@@ -160,14 +181,62 @@ public final class Admin {
         }
     }
     static void clearAllData(long deadline)throws Exception{
-        if(DataTransfer.PENDING.exists()||DataTransfer.running())throw new IOException("数据备份或恢复正在进行，请稍后清除数据。");
+        clearAllData(deadline,"");
+    }
+    private static JSONObject clearAllData(long deadline,String token)throws Exception{
         if(!Owner.BASE.getCanonicalPath().equals("/data/adb/aco_battery_app")||Files.isSymbolicLink(Owner.BASE.toPath()))throw new IOException("数据目录异常，已取消清除。");
-        if(new File(Owner.BASE,"update.transaction").exists())throw new IOException("后台更新尚未结束，请稍后清除数据。");
-        stopForUpdate(deadline);
-        try(RandomAccessFile file=new RandomAccessFile(new File(Owner.BASE,"daemon.lock"),"rw");FileLock lock=file.getChannel().tryLock()){
-            if(lock==null)throw new IOException("后台仍在使用数据，已取消清除。");
-            AllDataReset.clear(Owner.BASE,new java.util.HashSet<>(java.util.Arrays.asList("runtime","runtime.version","owner.cert","owner.user","daemon.lock")),()->OperationTimeout.remaining(deadline));
+        File clearLock=new File(Owner.BASE,AllDataReset.LOCK);
+        try(FileChannel channel=FileChannel.open(clearLock.toPath(),StandardOpenOption.CREATE,StandardOpenOption.WRITE,LinkOption.NOFOLLOW_LINKS);FileLock clear=channel.tryLock()){
+            if(clear==null)throw new IOException("数据清除正在进行，请稍后重试。");
+            if(AllDataReset.resumeCompleted(Owner.BASE,token))return new JSONObject().put("ok",true);
+            File pending=new File(Owner.BASE,AllDataReset.PENDING);
+            boolean resuming=!Files.notExists(pending.toPath(),LinkOption.NOFOLLOW_LINKS);
+            try{
+                if(DataTransfer.PENDING.exists()||DataTransfer.running())throw new IOException("数据备份或恢复正在进行，请稍后清除数据。");
+                if(new File(Owner.BASE,"update.transaction").exists())throw new IOException("后台更新尚未结束，请稍后清除数据。");
+                // Preserve active sessions in case hardware restoration aborts the wipe.
+                stopForUpdate(deadline,false,"service_updated");
+                try(RandomAccessFile file=new RandomAccessFile(new File(Owner.BASE,"daemon.lock"),"rw");FileLock lock=file.getChannel().tryLock()){
+                    if(lock==null)throw new IOException("后台仍在使用数据，已取消清除。");
+                    OperationTimeout.remaining(deadline);
+                    if(!resuming)restoreParametersBeforeClear();
+                    OperationTimeout.remaining(deadline);
+                    AllDataReset.clear(Owner.BASE,new java.util.HashSet<>(java.util.Arrays.asList("runtime","runtime.version","owner.cert","owner.user","daemon.lock",AllDataReset.LOCK)),()->OperationTimeout.remaining(deadline),token);
+                }
+                return new JSONObject().put("ok",true);
+            }catch(Exception failure){
+                if(token.isEmpty()||resuming||!Files.notExists(pending.toPath(),LinkOption.NOFOLLOW_LINKS))throw failure;
+                if(AllDataReset.resumeCompleted(Owner.BASE,token))return new JSONObject().put("ok",true);
+                return new JSONObject().put("ok",false).put("safeToCancel",true).put("error",FriendlyError.message(failure))
+                    .put("diagnostics",StartupFailure.details(failure));
+            }
         }
+    }
+    private static void restoreParametersBeforeClear()throws IOException{
+        String boot=Owner.read(new File("/proc/sys/kernel/random/boot_id")).trim();
+        GaugeUpdate gaugeUpdate=new GaugeUpdate(Owner.BASE,boot);
+        Pd20W pd20w=new Pd20W(Owner.BASE,boot);
+        File records=new File(Owner.BASE,"records.db");
+        String failed;
+        if(Files.notExists(records.toPath(),LinkOption.NOFOLLOW_LINKS)){
+            failed=AdvancedRestore.restoreHardwareDefaults(null,pd20w,gaugeUpdate);
+        }else{
+            if(!Files.isRegularFile(records.toPath(),LinkOption.NOFOLLOW_LINKS))throw new IOException("记录数据库路径异常，无法恢复参数。");
+            SafeDatabase.initializeForStandaloneProcess();
+            try(SQLiteDatabase db=SQLiteDatabase.openDatabase(records,SafeDatabase.parameters(SQLiteDatabase.OPEN_READWRITE|SQLiteDatabase.ENABLE_WRITE_AHEAD_LOGGING))){
+                boolean hasRuntime;
+                try(Cursor row=db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='runtime'",null)){
+                    hasRuntime=row.moveToFirst();
+                }
+                ChargingThermal acceleration=hasRuntime?new ChargingThermal(db,Owner.BASE,boot,()->{}):null;
+                failed=AdvancedRestore.restoreHardwareDefaults(acceleration,pd20w,gaugeUpdate);
+            }catch(SQLiteDatabaseCorruptException damaged){
+                // An acceleration owner may have registered a callback that writes to the broken database.
+                OplusVotes.pauseOverride=null;
+                failed=AdvancedRestore.restoreHardwareDefaults(null,pd20w,gaugeUpdate);
+            }
+        }
+        if(!failed.isEmpty())throw new IOException("部分参数未能恢复，请重试清除。未恢复："+failed);
     }
     public static void main(String[] args)throws Exception{
         if(android.os.Process.myUid()!=0)throw new SecurityException("root required");
@@ -176,18 +245,28 @@ public final class Admin {
             if(action.startsWith("transfer-")){System.out.println(DataTransfer.handle(args));}
             else if(action.equals("ensure")){ensure();System.out.println("READY");}
             else if(action.equals("clear-all-data")){
-                clearAllData(OperationTimeout.deadline());System.out.println(new JSONObject().put("ok",true));
+                if(args.length==1){clearAllData(OperationTimeout.deadline());System.out.println(new JSONObject().put("ok",true));}
+                else if(args.length==2&&args[1].matches("[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"))System.out.println(clearAllData(OperationTimeout.deadline(),args[1]));
+                else throw new IOException("数据清除标识无效。");
             }
             else if(action.equals("prepare-database-export")){
                 if(args.length!=2)throw new IOException("数据库备份参数无效。");
-                System.out.println(DatabaseRebuild.prepareExternal(Owner.BASE,"records.db",args[1],Admin::stopForUpdate,DatabaseRebuild.reportProgress(System.out)));
+                stopForUpdate();
+                try(RandomAccessFile file=new RandomAccessFile(new File(Owner.BASE,"daemon.lock"),"rw");FileLock lock=file.getChannel().tryLock()){
+                    if(lock==null)throw new IOException("后台仍在使用数据，请稍后重试。");
+                    System.out.println(DatabaseRebuild.prepareExternal(Owner.BASE,"records.db",args[1],()->{},DatabaseRebuild.reportProgress(System.out)));
+                }
             }
             else if(action.equals("cancel-database-export")){
                 if(args.length!=2)throw new IOException("数据库备份参数无效。");DatabaseRebuild.cancelExternal(Owner.BASE,args[1]);System.out.println(new JSONObject().put("ok",true));
             }
             else if(action.equals("rebuild-database-external")){
                 if(args.length!=2)throw new IOException("数据库重建参数无效。");
-                DatabaseRebuild.commitExternal(Owner.BASE,"records.db",args[1],Admin::stopForUpdate,DatabaseRebuild.reportProgress(System.out));System.out.println(new JSONObject().put("ok",true));
+                stopForUpdate();
+                try(RandomAccessFile file=new RandomAccessFile(new File(Owner.BASE,"daemon.lock"),"rw");FileLock lock=file.getChannel().tryLock()){
+                    if(lock==null)throw new IOException("后台仍在使用数据，请稍后重试。");
+                    DatabaseRebuild.commitExternal(Owner.BASE,"records.db",args[1],()->{},DatabaseRebuild.reportProgress(System.out));System.out.println(new JSONObject().put("ok",true));
+                }
             }
             else if(action.equals("apply-update")){
                 if(args.length!=4||!args[1].matches("[0-9a-f]{64}"))throw new IOException("后台更新参数无效。");

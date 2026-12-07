@@ -1,9 +1,9 @@
-import{DailyUsageChart,roundedDuration}from'./daily-usage-chart.js?v=acol-2.2s';
-import{UsageWeekPanel}from'./usage-week.js?v=acol-2.2s';
-import{isoWeek}from'./usage-calendar.js?v=acol-2.2s';
-import{readAppIcons}from'./root-bridge.js?v=acol-2.2s';
-import{usageRoots as roots}from'./usage-navigation.js?v=acol-2.2s';
-import{compareUsageApps}from'./usage-stack.js?v=acol-2.2s';
+import{DailyUsageChart,roundedDuration}from'./daily-usage-chart.js';
+import{UsageWeekPanel}from'./usage-week.js';
+import{isoWeek}from'./usage-calendar.js';
+import{readAppIcons}from'./root-bridge.js';
+import{usageRoots as roots}from'./usage-navigation.js';
+import{compareUsageApps}from'./usage-stack.js';
 const $=id=>document.getElementById(id);
 const scrolls={'usage-day':'usageDayScroll','usage-week':'usageWeekScroll','usage-month':'usageMonthScroll','usage-app':'usageAppScroll','usage-app-week':'usageAppWeekScroll'};
 const lists={day:{page:'usage-day',rows:'usageAppRows',status:'usageAppListStatus',scroll:'usageDayScroll'},week:{page:'usage-week',rows:'usageWeekAppRows',status:'usageWeekAppListStatus',scroll:'usageWeekScroll'}};
@@ -25,7 +25,10 @@ export class UsageDetailsPanel{
         navigate({page:kind==='week'?'usage-app-week':'usage-app',day:kind==='week'?this.weekChart.week.start:this.state.day,pkg:value.pkg,label:value.label},true);
       });
     }
-    document.addEventListener('visibilitychange',()=>{if(document.hidden)this.hideTips();});
+    document.addEventListener('visibilitychange',()=>{
+      if(document.hidden)this.hideTips();
+      else if(this.iconQueue.size&&!this.iconTimer)this.flushIcons();
+    });
   }
   viewKey(state){const week=state.page.endsWith('week');return`${state.page}:${week?isoWeek(state.day).start:state.day}:${state.pkg||''}`;}
   hideTips(){this.dayChart.hideTip();this.appChart.hideTip();}
@@ -47,17 +50,19 @@ export class UsageDetailsPanel{
   appHeader(state,prefix){
     $(prefix+'Name').textContent=state.label||state.pkg;$(prefix+'Package').textContent=state.pkg.startsWith('__')?'':state.pkg;$(prefix+'Package').hidden=state.pkg.startsWith('__');this.paintIcon($(prefix+'Icon'),state.pkg,state.label||state.pkg);
   }
-  async open(state){
+  async open(state,initial=null){
     this.rememberView();const changed=!this.state||this.viewKey(this.state)!==this.viewKey(state);this.token++;this.state={...state};const current=this.state;this.hideTips();this.stopIcons();
     for(const [page,id]of Object.entries(roots))$(id).hidden=state.page!==page;
     if(state.page!=='usage-day')this.dayChart.close();if(state.page!=='usage-app')this.appChart.close();if(state.page!=='usage-week')this.weekChart.close();if(state.page!=='usage-month')this.monthChart.close();if(state.page!=='usage-app-week')this.appWeekChart.close();
-    if(state.page==='usage-week')await this.renderWeek();
-    else if(state.page==='usage-month')await this.monthChart.display(state.day);
+    if(state.page==='usage-week')await this.renderWeek(initial);
+    else if(state.page==='usage-month')await this.monthChart.display(state.day,null,'',initial);
     else if(state.page==='usage-app-week'){
-      this.appHeader(state,'usageAppWeek');await this.appWeekChart.display(state.day,state.pkg,state.label||state.pkg);if(this.state!==current)return;this.loadIcon($('usageAppWeekIcon'),state.pkg);
+      this.appHeader(state,'usageAppWeek');this.loadIcon($('usageAppWeekIcon'),state.pkg);
+      await this.appWeekChart.display(state.day,state.pkg,state.label||state.pkg,initial);
     }else if(state.page==='usage-app'){
-      this.appHeader(state,'usageApp');await this.appChart.display(state.day,state.pkg,state.label||state.pkg);if(this.state!==current)return;this.loadIcon($('usageAppIcon'),state.pkg);
-    }else await this.renderDay();
+      this.appHeader(state,'usageApp');this.loadIcon($('usageAppIcon'),state.pkg);
+      await this.appChart.display(state.day,state.pkg,state.label||state.pkg,initial);
+    }else await this.renderDay(initial);
     if(this.state!==current)return;
     if(state.page==='usage-day'&&this.hourSelections.has(state.day))this.dayChart.requestHourDetails(this.hourSelections.get(state.day));
     if(changed){
@@ -78,19 +83,19 @@ export class UsageDetailsPanel{
     let context=this.lists.get(kind);if(context?.key===key)return context;
     context={key,nodes:new Map(),rows:new Map(),fresh:true};this.lists.set(kind,context);$(lists[kind].rows).replaceChildren();$(lists[kind].status).textContent=kind==='week'?'正在读取本周应用汇总…':'正在读取当天应用汇总…';return context;
   }
-  async renderDay(){
+  async renderDay(initial=null){
     const token=++this.token,key=this.viewKey(this.state),day=this.state.day;this.prepareList('day',key);
     try{
-      const data=await this.dayChart.display(day);
+      const data=await this.dayChart.display(day,null,'',initial);
       if(token!==this.token||this.state?.page!=='usage-day'||this.viewKey(this.state)!==key)return;
       if(!data)throw Error('当天应用汇总暂不可用');
       await this.renderRows(data.apps,data.ranks,'day',key,token);
     }catch{if(token===this.token)$('usageAppListStatus').textContent='当天应用汇总暂不可用';}
   }
-  async renderWeek(){
+  async renderWeek(initial=null){
     const token=++this.token,key=this.viewKey(this.state);this.prepareList('week',key);
     try{
-      const data=await this.weekChart.display(this.state.day);
+      const data=await this.weekChart.display(this.state.day,null,'',initial);
       if(token!==this.token||this.state?.page!=='usage-week'||this.viewKey(this.state)!==key)return;
       if(!data)throw Error('本周汇总暂不可用');await this.renderRows(data.apps??[],data.ranks,'week',key,token);
     }catch{if(token===this.token)$('usageWeekAppListStatus').textContent='本周应用汇总暂不可用';}
@@ -135,10 +140,21 @@ export class UsageDetailsPanel{
     if(!pkg||pkg.startsWith('__'))return;if(this.icons.has(pkg)){this.paintIcon(node,pkg);return;}
     if(!this.iconQueue.has(pkg))this.iconQueue.set(pkg,new Set());this.iconQueue.get(pkg).add(node);if(!this.iconTimer)this.iconTimer=setTimeout(()=>this.flushIcons(),40);
   }
-  flushIcons(){
-    this.iconTimer=null;if(!this.state||document.hidden)return;
-    const packages=[...this.iconQueue.keys()].slice(0,6),images=readAppIcons(packages);
-    for(const pkg of packages){const nodes=this.iconQueue.get(pkg);this.iconQueue.delete(pkg);const source=images[pkg];if(typeof source==='string'&&source.startsWith('data:image/')){this.icons.set(pkg,source);while(this.icons.size>40)this.icons.delete(this.icons.keys().next().value);for(const node of nodes)if(node.isConnected&&node.dataset.pkg===pkg)this.paintIcon(node,pkg);}}
-    if(this.iconQueue.size)this.iconTimer=setTimeout(()=>this.flushIcons(),40);
+  async flushIcons(){
+    this.iconTimer=null;if(this.iconFlushing)return;
+    if(!this.state||document.hidden)return;
+    const state=this.state,packages=[...this.iconQueue.keys()].slice(0,6);
+    if(!packages.length)return;
+    const pending=new Map();
+    for(const pkg of packages){pending.set(pkg,this.iconQueue.get(pkg));this.iconQueue.delete(pkg);}
+    this.iconFlushing=true;
+    try{
+      const images=await readAppIcons(packages)||{};
+      if(this.state!==state)return;
+      for(const [pkg,nodes]of pending){const source=images[pkg];if(typeof source==='string'&&source.startsWith('data:image/')){this.icons.set(pkg,source);while(this.icons.size>40)this.icons.delete(this.icons.keys().next().value);for(const node of nodes)if(node.isConnected&&node.dataset.pkg===pkg)this.paintIcon(node,pkg);}}
+    }finally{
+      this.iconFlushing=false;
+      if(this.state&&!document.hidden&&this.iconQueue.size&&!this.iconTimer)this.iconTimer=setTimeout(()=>this.flushIcons(),40);
+    }
   }
 }

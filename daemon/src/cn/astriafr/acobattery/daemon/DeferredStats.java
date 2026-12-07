@@ -23,7 +23,7 @@ final class DeferredStats {
     interface Host {
         boolean activeSession(long id);
         Core.Reading settledReading(long id);
-        boolean interactive();double credit();
+        boolean interactive();double credit(long id);
         void usageError(Throwable error);void observe(Throwable error);void statsChanged();
         default void eventsReady(){}
     }
@@ -119,7 +119,7 @@ final class DeferredStats {
     void register(long id,Core.Reading r,long start,boolean baseline){
         if(owns(id))return;
         long x=Math.max(0,r.elapsed-start);
-        db.execSQL("INSERT INTO usage_deferred(session,start_x,baseline_credit) VALUES(?,?,?)",new Object[]{id,x,baseline?host.credit():0});
+        db.execSQL("INSERT INTO usage_deferred(session,start_x,baseline_credit) VALUES(?,?,?)",new Object[]{id,x,baseline?host.credit(id):0});
         if(baseline)db.execSQL("INSERT INTO usage_baseline SELECT session,pkg,ms,mah,energy_mwh,energy_ms,mah_ms FROM apps WHERE session=?",new Object[]{id});
         modes.put(id,true);raw(id,start,r,0,90000);requestCapture();
     }
@@ -342,7 +342,7 @@ final class DeferredStats {
                     ScreenUsage.Builder spans=new ScreenUsage.Builder();Map<String,Long> split;
                     if(!attributable){
                         split=Collections.singletonMap(Core.UNATTRIBUTED,dt);
-                        if(!resetTimeline)for(int i=first;i<eventIndex;i++)timeline.apply(events.get(i));
+                        if(!clockJump&&!overlapping)for(int i=first;i<eventIndex;i++)timeline.apply(events.get(i));
                         if(gap)depletion.reset();
                     }
                     else split=timeline.split(previous.wall,current.wall,events.subList(first,eventIndex),spans);
@@ -476,7 +476,7 @@ final class DeferredStats {
     }
     /** Read settled screen spans for chart rendering without backfilling UsageStats. */
     JSONObject screenOffSpans(long id)throws Exception{
-        JSONArray found=rows("SELECT kind,start_wall,start_elapsed,end_elapsed FROM sessions WHERE id=?",new String[]{""+id});
+        JSONArray found=rows("SELECT kind,start_wall,start_elapsed,end_elapsed,app_revision FROM sessions WHERE id=?",new String[]{""+id});
         if(found.length()==0)throw new IOException("记录不存在或已删除");
         JSONObject record=found.getJSONObject(0);
         if(!record.getString("kind").equals("discharge"))throw new IOException("息屏投影仅用于放电记录");
@@ -489,7 +489,8 @@ final class DeferredStats {
             if(previous!=null&&previous.end==span.start&&previous.on!=span.on)transitions.put(span.start-start);
             previous=span;
         }
-        return new JSONObject().put("ok",true).put("spans",intervals).put("transitions",saved.isEmpty()?JSONObject.NULL:transitions);
+        return new JSONObject().put("ok",true).put("spans",intervals).put("transitions",saved.isEmpty()?JSONObject.NULL:transitions)
+            .put("appRevision",record.optLong("app_revision")).put("endElapsed",record.getLong("end_elapsed"));
     }
     JSONObject screenUsage(long id,long requested,long requestedFrom,long requestedTo,int seed)throws Exception{
         JSONArray found=rows("SELECT start_wall,start_elapsed,end_elapsed,active,kind,clock_adjusted FROM sessions WHERE id=?",new String[]{""+id});
@@ -597,7 +598,7 @@ final class DeferredStats {
                     long a=holes.get(0).start,b=holes.get(holes.size()-1).end;
                     List<Core.Event> events=queryUsage(ctx,Math.max(0,a-86400000L),b);
                     List<ScreenUsage.Span> known=ScreenUsage.fromEvents(events,a,b);
-                    Core.Timeline history=new Core.Timeline();history.seed(false,true);ScreenUsage.Builder captured=new ScreenUsage.Builder();history.split(a,b,events,captured);
+                    Core.Timeline history=new Core.Timeline();history.seed(false,false);ScreenUsage.Builder captured=new ScreenUsage.Builder();history.split(a,b,events,captured);
                     List<ScreenUsage.AppSpan> extra=new ArrayList<>();
                     for(ScreenUsage.Span gap:holes)for(ScreenUsage.Span confirmed:known){
                         long lo=Math.max(gap.start,confirmed.start),hi=Math.min(gap.end,confirmed.end);if(hi<=lo)continue;
@@ -654,7 +655,7 @@ final class DeferredStats {
         try{
             int user=(Integer)Class.forName("android.app.ActivityManager").getMethod("getCurrentUser").invoke(null);if(user!=0)return;
             long a=holes.get(0).start,b=holes.get(holes.size()-1).end;List<Core.Event> events=queryUsage(ctx,Math.max(0,a-86400000L),b);
-            List<ScreenUsage.Span> known=ScreenUsage.fromEvents(events,a,b);Core.Timeline timeline=new Core.Timeline();timeline.seed(false,true);
+            List<ScreenUsage.Span> known=ScreenUsage.fromEvents(events,a,b);Core.Timeline timeline=new Core.Timeline();timeline.seed(false,false);
             ScreenUsage.Builder captured=new ScreenUsage.Builder();timeline.split(a,b,events,captured);List<ScreenUsage.AppSpan> extra=new ArrayList<>();
             for(ScreenUsage.Span hole:holes)for(ScreenUsage.Span confirmed:known){long lo=Math.max(hole.start,confirmed.start),hi=Math.min(hole.end,confirmed.end);if(hi<=lo)continue;for(ScreenUsage.AppSpan span:captured.apps){long x=Math.max(lo,span.start),y=Math.min(hi,span.end);if(y>x)extra.add(new ScreenUsage.AppSpan(x,y,span.pkg));}}
             if(!extra.isEmpty()){

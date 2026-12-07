@@ -20,6 +20,11 @@ public final class FriendlyError {
         if(lower.contains("sqlitediskio")||lower.contains("disk i/o error"))return "读写记录数据库时发生存储错误，请检查可用空间和目录权限。";
         if(lower.contains("database is locked")||lower.contains("sqlitedatabaselocked"))return "记录数据库正被另一个后台进程使用，请稍后重试。";
         if(lower.contains("enospc")||lower.contains("no space left"))return "手机存储空间不足，无法写入后台程序或记录。";
+        for(String line:output.split("\\n")){
+            String text=line.trim();int separator=text.indexOf(": ");
+            if(separator>=0&&text.substring(0,separator).matches("[a-zA-Z0-9_.$]+(?:Exception|Error|Failure)"))text=text.substring(separator+2).trim();
+            if(text.length()>0&&text.length()<200&&text.matches("^[\\p{IsHan}].*")&&!text.contains("{")&&!text.contains("}")&&!text.contains("CLASSPATH")&&!text.startsWith("异常堆栈"))return text;
+        }
         if(lower.contains("permission denied")||lower.contains("eacces")||lower.contains("operation not permitted"))return "系统拒绝访问所需文件，请确认 root 授权与访问权限。";
         if(lower.contains("unsatisfiedlinkerror")||lower.contains("dlopen failed"))return "无法加载底层采样组件，设备架构或系统库可能不兼容。";
         if(lower.contains("noclassdeffound")||lower.contains("classnotfound")||lower.contains("could not find class"))return "后台程序文件不完整，请重新初始化以部署程序。";
@@ -30,11 +35,6 @@ public final class FriendlyError {
         if(lower.contains("broken pipe")||lower.contains("epipe")||lower.contains("socket closed"))return "与记录服务的连接已中断，请重新打开 App。";
         if(lower.contains("jsonexception"))return "后台返回的数据格式不正确，请重新初始化。";
         if(lower.contains("no such file")||lower.contains("enoent")||lower.contains("not found"))return "所需运行文件未找到，请重新初始化以部署后台程序。";
-        for(String line:output.split("\\n")){
-            String text=line.trim();int separator=text.indexOf(": ");
-            if(separator>=0&&text.substring(0,separator).matches("[a-zA-Z0-9_.$]+(?:Exception|Error|Failure)"))text=text.substring(separator+2).trim();
-            if(text.length()>0&&text.length()<200&&text.matches("^[\\p{IsHan}].*")&&!text.contains("{")&&!text.contains("}")&&!text.contains("CLASSPATH")&&!text.startsWith("异常堆栈"))return text;
-        }
         return fallback;
     }
 }

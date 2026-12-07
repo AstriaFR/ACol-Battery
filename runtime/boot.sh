@@ -1,6 +1,7 @@
 #!/system/bin/sh
 BASE=/data/adb/aco_battery_app
 RUNTIME=$BASE/runtime
+if [ -f "$BASE/boot.log" ] && [ "$(wc -c < "$BASE/boot.log" 2>/dev/null || echo 0)" -gt 262144 ]; then : > "$BASE/boot.log"; fi
 while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 5; done
 if [ -f "$BASE/update.transaction" ]; then
   for RECOVERY in "$RUNTIME/update-stage/bin/daemon.dex.jar" "$RUNTIME/bin/daemon.dex.jar" "$BASE/runtime.rollback/bin/daemon.dex.jar"; do

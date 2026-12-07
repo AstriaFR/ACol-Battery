@@ -12,7 +12,7 @@ import java.util.regex.Pattern;
 /** Small, disposable list snapshots outside the application backup. */
 final class RecordListCache {
     private static final int MAX_BYTES=32768,MAX_ENTRIES=8;
-    private static final Pattern KEY=Pattern.compile("(all|charge|discharge|game)\\.[0-9]{1,4}\\.[0-9]{1,2}\\.[01]\\.[0-9]{1,2}");
+    private static final Pattern KEY=Pattern.compile("(all|charge|discharge|game)\\.[0-9]{1,4}\\.[0-9]{1,2}\\.[01]\\.[01]\\.[0-9]{1,2}");
     private final File directory;
     private long generation;
 

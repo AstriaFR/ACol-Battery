@@ -6,22 +6,32 @@ const{runCases}=require('./helpers.cjs');
 async function liveCursors(){
 const source=fs.readFileSync(path.join(__dirname,'../src/main/assets/webroot/live-channel.js'),'utf8').replace(/^import[^\n]+\n/,'');
  const stub='export const watches=[];const spawn=(_,args)=>{watches.push(args);return{stdout:{on(){}},on(){}}},exec=async()=>{};';
- const {LiveChannel,DETAIL_WATCH_MODE,watches}=await import('data:text/javascript;base64,'+Buffer.from(stub+source).toString('base64'));
+ const {LiveChannel,BATTERY_INFO_WATCH_MODE,DETAIL_WATCH_MODE,watches}=await import('data:text/javascript;base64,'+Buffer.from(stub+source).toString('base64'));
  const channel=new LiveChannel();
  const packet=(id,extra={})=>({ok:true,status:{session:id,settings:{hidePct:30}},...extra});
+ const batteryPanelChannel=new LiveChannel();batteryPanelChannel.setMode(BATTERY_INFO_WATCH_MODE);
+ batteryPanelChannel.accept(packet(107,{batteryInfo:{cutoffMv:3050}}));
+ let firstReading;
+ const entry=batteryPanelChannel.live([0,0,0,0],true).then(reading=>firstReading=reading);
+ await new Promise(setImmediate);
+ const receivedStale=firstReading!==undefined;
+ batteryPanelChannel.accept(packet(107,{batteryInfo:{cutoffMv:3100}}));
+ await entry;batteryPanelChannel.close();
+ assert.equal(receivedStale,false,'entering battery info waits for a fresh packet');
+ assert.equal(firstReading.batteryInfo.cutoffMv,3100);
  channel.accept(packet(107,{record:{id:107},points:[[3600000,1000]]}));
  assert.equal(channel.resumeAfter,3600000);
  channel.setMode(1);channel.accept(packet(107,{batteryInfo:{cutoffMv:3050}}));
  assert.equal(channel.resumeAfter,3600000); // Same-record metadata preserves its cursor.
  channel.accept(packet(108,{batteryInfo:{cutoffMv:3050}}));
- assert.equal(channel.resumeId,108);assert.equal(channel.resumeAfter,0);
+  assert.equal(channel.resumeId,108);assert.equal(channel.resumeAfter,-1);
  channel.setMode(0);channel.accept(packet(108,{record:{id:108},points:[[2000,999]]}));
  assert.equal(channel.resumeAfter,2000);
  channel.accept(packet(108));assert.equal(channel.resumeAfter,2000);
  channel.setMode(1);channel.accept(packet(109,{batteryInfo:{cutoffMv:3050}}));
- assert.equal(channel.resumeAfter,0);
+  assert.equal(channel.resumeAfter,-1);
  channel.accept(packet(108));assert.equal(channel.resumeAfter,2000); // Reuse only this ID's cached cursor.
- channel.accept(packet(-1));assert.equal(channel.resumeId,0);assert.equal(channel.resumeAfter,0);
+  channel.accept(packet(-1));assert.equal(channel.resumeId,0);assert.equal(channel.resumeAfter,-1);
  channel.accept(packet(-1,{records:[{id:21},{id:20}],total:60,totalRecords:80,listSmall:0}));
  assert.equal(channel.cachedList(false).total,60);assert.equal(channel.cachedList(false).totalRecords,80);assert.equal(channel.cachedList(true),null,'other visibility mode must not preload another page');
  channel.appendList(false,{records:[{id:19},{id:18}],total:60,totalRecords:80});
@@ -67,52 +77,78 @@ async function recordLists(){
  const root=path.join(__dirname,'../src/main/assets/webroot/');
  const dom=require('./helpers.cjs').recordDom();globalThis.document=dom.document;globalThis.window={};
  globalThis.history={state:{page:'records'},pushState(state){this.state=state},replaceState(state){this.state=state},go(){},back(){}};globalThis.location={href:'https://aco.local/webroot/index.html'};
+ const storage=new Map();Object.defineProperty(globalThis,'localStorage',{configurable:true,value:{getItem:key=>storage.get(key)??null,setItem:(key,value)=>storage.set(key,value)}});
  const{createRecords}=await import(pathToFileURL(path.join(root,'records.js')).href);
  const{LiveChannel}=await import(pathToFileURL(path.join(root,'live-channel.js')).href);
+ const{saveFavorites}=await import(pathToFileURL(path.join(root,'preferences.js')).href);
  const channel=new LiveChannel(),calls=[],deleted=[],opened=[];let database=[],version=1,delayGame=null,tab='home';
  dom.get('showSmall').checked=false;
  const ui=createRecords({liveChannel:channel,toast:message=>{if(message!=='记录已删除')throw Error(message)},getSettings:()=>({hidePct:30}),getStatus:()=>({recordingEnabled:true}),getDetail:()=>null,getTab:()=>tab,
   openRecord:(id,record)=>opened.push([id,record]),onKindChange(){},pauseRemaining(){},onDialogClose(){},onDeleted:id=>deleted.push(id),onRefresh(){},
   api:async(action,...args)=>{
    if(action==='delete'){database=database.filter(r=>r.id!==args[0]);return{listVersion:++version};}
-   calls.push(args);const[all,before,year,month,type,expected,rank]=args;if(type===3&&delayGame)return delayGame;
-   if(expected!==undefined&&expected!==version)return{listChanged:true,listVersion:version};
-   const filtered=database.filter(r=>(all||r.active||r.fast_seconds>0||r.delta>30)&&(!year||r.year===year&&r.month===month)&&(!type||(type===1?r.kind==='charge':type===2?r.kind==='discharge'&&!r.fast_seconds:r.kind==='discharge'&&r.fast_seconds>0)));
+   calls.push(args);const[all,before,year,month,type,expected,rank,ids]=args;if(type===3&&delayGame)return delayGame;
+   if(expected&&expected!==version)return{listChanged:true,listVersion:version};
+   const favoriteIds=ids?.split(',').map(Number);
+   const filtered=database.filter(r=>(all||r.active||r.fast_seconds>0||r.delta>30)&&(!year||r.year===year&&r.month===month)&&(!type||(type===1?r.kind==='charge':type===2?r.kind==='discharge'&&!r.fast_seconds:r.kind==='discharge'&&r.fast_seconds>0))&&(!favoriteIds||favoriteIds.includes(r.id)));
    const cursorRank=r=>r.active?(r.fast_seconds>0?0:1):2;
-   const rows=expected===undefined?filtered:filtered.filter(r=>cursorRank(r)>rank||cursorRank(r)===rank&&r.id<before);
-   return{records:rows.slice(0,40),total:filtered.length,totalRecords:database.length,listVersion:version};
+   const rows=before?filtered.filter(r=>cursorRank(r)>rank||cursorRank(r)===rank&&r.id<before):filtered;
+   return{records:rows.slice(0,30),total:filtered.length,totalRecords:database.length,listVersion:version};
   }});
  ui.bind();
  const flush=()=>new Promise(setImmediate),record=(id,kind,fast=0,month=10)=>({id,kind,fast_seconds:fast,delta:50,active:0,year:2026,month,start_wall:1000,start_elapsed:0,end_elapsed:120000,pct_start:80,pct_end:40,rm_start:5000,rm_end:2500});
  database=[...Array.from({length:101},(_,i)=>record(200-i,'charge')),record(1,'discharge',10)];
+ database[100].delta=10;
  const active={...database[0],active:1};await ui.receive({activeRecord:active},ui.pollRequest());
  assert.equal(calls.length,0,'home telemetry does not request history');assert.equal(ui.find(active.id),active);
- tab='records';ui.open();await flush();assert.equal(ui.snapshot().records.length,40);assert.equal(ui.snapshot().totalRecords,102);
+ ui.preload();ui.preload();await flush();
+ assert.equal(calls.length,1,'startup loads the default first page once while records are hidden');
+ assert.equal(dom.get('records').children.length,30,'record cards are prepared before the tab opens');
+ tab='records';ui.open();await flush();assert.equal(ui.snapshot().records.length,30);assert.equal(ui.snapshot().totalRecords,102);
+ assert.equal(calls.length,1,'opening records uses the preloaded page');
+ assert.equal(dom.get('recordCount').textContent,'101/共102条','hidden rows remain in the total across all pages');
+ dom.get('showSmall').checked=true;dom.get('showSmall').onchange();await flush();
+ assert.equal(dom.get('recordCount').textContent,'102/共102条','showing small records changes only the filtered count');
+ dom.get('showSmall').checked=false;dom.get('showSmall').onchange();await flush();
  ui.selectKind('game');await flush();assert.deepEqual(ui.snapshot().records.map(r=>r.id),[1]);assert.equal(ui.snapshot().total,1);assert.equal(ui.snapshot().totalRecords,database.length);assert.equal(calls.at(-1)[4],3);
+ assert.equal(dom.get('recordCount').textContent,'1/共102条','the selected type changes only the filtered count');
  ui.selectMonth(2026,10);await flush();database.unshift(record(201,'discharge',10));
- await ui.receive({records:[],activeRecord:null},ui.pollRequest());assert.deepEqual(ui.snapshot().records.map(r=>r.id),[201,1]);assert.equal(ui.snapshot().total,2,'live month queries refresh counts');
+ await ui.receive({records:[],activeRecord:null},ui.pollRequest());assert.deepEqual(ui.snapshot().records.map(r=>r.id),[201,1]);assert.equal(dom.get('recordCount').textContent,'2/共103条','live month queries refresh both counts');
  database=database.filter(r=>r.id!==1);version++;await ui.receive({records:[]},ui.pollRequest());assert.deepEqual(ui.snapshot().records.map(r=>r.id),[201],'automatic deletion removes stale filtered rows');
  ui.cancelMonth();await flush();assert.equal(ui.kind,'game');assert.equal(calls.at(-1)[2],0);
- database=Array.from({length:205},(_,i)=>record(500-i,'discharge',10));version++;ui.selectKind('game');await flush();assert.equal(ui.snapshot().records.length,40);
- await ui.more();assert.equal(ui.snapshot().records.length,80);await ui.receive({records:[]},ui.pollRequest());assert.equal(ui.snapshot().records.length,80,'head refresh retains loaded pages');assert.equal(new Set(ui.snapshot().records.map(r=>r.id)).size,80);
+ database=Array.from({length:205},(_,i)=>record(500-i,'discharge',10));version++;ui.selectKind('game');await flush();assert.equal(ui.snapshot().records.length,30);
+ await ui.more();assert.equal(ui.snapshot().records.length,60);await ui.receive({records:[]},ui.pollRequest());assert.equal(ui.snapshot().records.length,60,'head refresh retains loaded pages');assert.equal(new Set(ui.snapshot().records.map(r=>r.id)).size,60);
  let release;delayGame=new Promise(resolve=>release=resolve);const pending=ui.receive({records:[]},ui.pollRequest());
  database=[record(900,'charge')];ui.selectKind('charge');await flush();release({records:[record(1,'discharge',10)],total:1,listVersion:version});await pending;delayGame=null;
  assert.deepEqual(ui.snapshot().records.map(r=>r.id),[900],'old requests cannot overwrite a new filter');
  const card=dom.get('records').children[0];await card.click();assert.deepEqual(opened,[[900,database[0]]]);
  const remove=card.querySelector('.record-delete');await remove.click();assert.equal(dom.get('confirm').open,true);await dom.get('confirmDelete').click();
  assert.deepEqual(deleted,[900]);assert.equal(ui.snapshot().totalRecords,0);assert.equal(dom.get('confirm').open,false);
+ assert.equal(dom.get('recordCount').textContent,'0/共0条');
  const historyRows=Array.from({length:100},(_,i)=>record(100-i,'charge'));
  database=[{...record(101,'discharge'),active:1},...historyRows];version++;
  ui.selectKind('all');await flush();
- assert.equal(ui.snapshot().records.at(-1).id,62);
+ assert.equal(ui.snapshot().records.at(-1).id,72);
  database=historyRows;version++;
  await ui.more();
- assert.deepEqual(calls.at(-2).slice(1),[62,0,0,0,version-1,2],'page request uses the stable sort position and revision');
+ assert.deepEqual(calls.at(-2).slice(1),[72,0,0,0,version-1,2],'page request uses the stable sort position and revision');
  assert.equal(calls.at(-1)[1],0,'changed ordering must refresh the head before appending');
  assert.equal(ui.snapshot().records.some(r=>r.id===101),false);
- assert.equal(ui.snapshot().records.at(-1).id,61,'the record displaced by an auto-deleted active row stays visible');
- await ui.more();assert.equal(ui.snapshot().records.at(-1).id,21);
- assert.equal(ui.snapshot().records.length,80);
+ assert.equal(ui.snapshot().records.at(-1).id,71,'the record displaced by an auto-deleted active row stays visible');
+ await ui.more();assert.equal(ui.snapshot().records.at(-1).id,41);
+ assert.equal(ui.snapshot().records.length,60);
+ database=[record(302,'charge',0,11),{...record(301,'charge'),delta:10},...historyRows];version++;
+ saveFavorites(new Set([...historyRows.slice(-40).map(row=>row.id),...Array.from({length:165},(_,i)=>i+101),301,302]));
+ await dom.get('filterFavorite').click();await flush();
+ assert.equal(dom.get('recordCount').textContent,'41/共102条','favorites count all matching records across batches, including rows beyond the first page');
+ assert.equal(ui.snapshot().records[0].id,302,'favorite batches are merged in record order');
+ assert.equal(ui.snapshot().records.length,30);
+ await ui.more();assert.equal(ui.snapshot().records.length,41);
+ ui.selectMonth(2026,10);await flush();
+ assert.equal(dom.get('recordCount').textContent,'40/共102条','month and small-record filters also apply to favorites');
+ dom.get('showSmall').checked=true;dom.get('showSmall').onchange();await flush();
+ assert.equal(dom.get('recordCount').textContent,'41/共102条');
+ ui.selectKind('game');await flush();assert.equal(dom.get('recordCount').textContent,'0/共102条');
 }
 
 async function recordDisplay(){
@@ -147,61 +183,49 @@ const record={kind:'discharge',pct_start:81,pct_end:77,rm_start:5100,rm_end:4800
   const unchanged=recordChanges({...game,pct_end:40,rm_end:2500});assert.deepEqual(unchanged.primary,{text:'+0%',flow:''});assert.deepEqual(unchanged.secondary,{text:'+0',flow:''});
 }
 
-async function persistentListAndBatches(){
- const root=path.join(__dirname,'../src/main/assets/webroot/');
- const{createRecords}=await import(pathToFileURL(path.join(root,'records.js')).href);
- const{LiveChannel}=await import(pathToFileURL(path.join(root,'live-channel.js')).href);
- const dom=require('./helpers.cjs').recordDom(),frames=[],writes=[],requests=[];
- globalThis.document=dom.document;globalThis.history={state:{page:'records'},pushState(state){this.state=state},go(){}};
- globalThis.location={href:'https://aco.local/webroot/index.html'};
- globalThis.requestAnimationFrame=callback=>frames.push(callback);
- const record=id=>({id,kind:'charge',active:0,start_wall:1000,start_elapsed:0,end_elapsed:120000,pct_start:25,pct_end:80,rm_start:1000,rm_end:4000});
- const saved=Array.from({length:40},(_,i)=>record(80-i));
- let cleared=0;
- globalThis.window={AcoNative:{
-  readRecordListCache:key=>key==='all.0.0.0.30'?JSON.stringify({records:saved,total:80,totalRecords:81}):'',
-  writeRecordListCache:(key,text)=>writes.push([key,JSON.parse(text)]),clearRecordListCache:()=>cleared++
- }};
- const flush=()=>new Promise(setImmediate);
- const page=()=>{for(const callback of frames.splice(0))callback();};
- const list=dom.get('records'),scroller=dom.get('recordsPage').querySelector('.record-scroll');scroller.clientHeight=450;dom.get('showSmall').checked=false;
- const ui=createRecords({api:async(action,...args)=>{
-  if(action==='delete')return{listVersion:3};
-  return new Promise(resolve=>requests.push({args,resolve}));
- },liveChannel:new LiveChannel(),toast:message=>{if(message!=='记录已删除')throw Error(message);},getSettings:()=>({hidePct:30}),getStatus:()=>null,getDetail:()=>null,getTab:()=> 'records',
- openRecord(){},onKindChange(){},pauseRemaining(){},onDialogClose(){},onDeleted(){},onRefresh(){}});
- ui.bind();ui.open();assert.match(list.textContent,/正在读取/);
- page();assert.ok(list.children.length>0&&list.children.length<saved.length,'cached cards paint a screenful before the next batch');
- assert.equal(dom.get('recordCount').textContent,'共81条');
- while(frames.length)page();
- await ui.more();assert.equal(requests.length,1,'cached rows cannot determine a pagination offset');
- const reused=list.children[0],active={...record(81),active:1};
- requests[0].resolve({records:[active,...saved.slice(0,39)],total:81,totalRecords:82,listVersion:2});await flush();
- assert.equal(list.children[1],reused,'live reconciliation reuses unchanged cached cards');
- assert.equal(writes[0][1].records.length,39);assert.equal(writes[0][1].records.some(r=>r.id===81),false);
- scroller.scrollTop=145;ui.open();assert.equal(scroller.scrollTop,145);assert.equal(list.children[1],reused);
- await reused.querySelector('.record-delete').click();await dom.get('confirmDelete').click();
- assert.equal(cleared,1);assert.equal(ui.find(80),undefined);
- ui.invalidate();assert.equal(cleared,2);assert.equal(ui.snapshot().ready,false);
-}
-
 async function detailPaging(){
  globalThis.window={};
  const{readRecordDetail}=await import(pathToFileURL(path.join(__dirname,'../src/main/assets/webroot/record-detail.js')).href);
  const calls=[],record={id:9,start_elapsed:10,end_elapsed:310};
  const api=async(...args)=>{calls.push(args);return calls.length===1?{record,points:[[0]],nextAfter:100,apps:[]}:{record,points:[[200]],nextAfter:null};};
  const data=await readRecordDetail(api,9,0,1000,1600);assert.deepEqual(data.points,[[0],[200]]);assert.equal(calls[1][3],300,'later pages stay within the opened record endpoint');
- const preview=await readRecordDetail(async(action)=>{assert.equal(action,'detail_preview');return{record,preview:true,points:[[0],[300]]};},9,0,1000,1200,()=>false,true);
- assert.equal(preview.preview,true);assert.deepEqual(preview.points,[[0],[300]]);
  let canceled=false,count=0;
  const stale=await readRecordDetail(async()=>{count++;canceled=true;return{record,points:[[0]],nextAfter:100}},9,0,1000,1600,()=>canceled);
  assert.equal(stale,null);assert.equal(count,1,'leaving the page prevents additional detail pages');
+
+ const{prepareRecordDetail,fullRecordEnd,previewBudget}=await import(pathToFileURL(path.join(__dirname,'../src/main/assets/webroot/record-detail-data.js')).href);
+ const requests=[];
+ const discharge={...record,kind:'discharge',fast_seconds:0};
+ let sendFirst,sendUsage,sendSpans;
+ const foreground=(action,...args)=>{
+   requests.push([action,...args]);
+   if(action==='settle_usage')return new Promise(resolve=>{sendUsage=resolve;});
+   if(action==='screen_off_spans')return new Promise(resolve=>{sendSpans=resolve;});
+   if(args.length===5)return Promise.resolve({points:[[200]],nextAfter:null});
+   return new Promise(resolve=>{sendFirst=resolve;});
+ };
+ const prepared=prepareRecordDetail(foreground,9,discharge);
+ assert.deepEqual(requests.map(row=>row[0]),['detail_curve','settle_usage','screen_off_spans']);
+ let shown;
+ const curve=readRecordDetail(foreground,9,0,fullRecordEnd,previewBudget,()=>false,prepared.curve,r=>{shown=r;});
+ sendFirst({record:discharge,points:[[0]],nextAfter:100});
+ const opened=await curve;
+ assert.equal(shown,discharge);
+ assert.deepEqual(opened.points,[[0],[200]],'slow auxiliary data must not block the curve');
+ assert.deepEqual(requests.at(-1),['detail_curve',9,0,300,previewBudget,100]);
+ sendUsage({apps:[]});sendSpans({spans:[]});
+ await Promise.all([prepared.usage,prepared.screenOff]);
+
+ const gameRequests=[];
+ const game=prepareRecordDetail(async(action)=>{gameRequests.push(action);return{};},9,{...discharge,fast_seconds:3});
+ assert.deepEqual(gameRequests,['detail_curve','settle_usage','performance']);
+ await game.performance;
 }
 
 async function pausedDetailEnding(){
  const root=pathToFileURL(path.join(__dirname,'../src/main/assets/webroot/')).href;
  const{createRecordDetail}=await import(root+'record-detail.js');
- const{Chart}=await import(root+'chart.js?v=acol-2.2s');
+ const{Chart}=await import(root+'chart.js');
  const{stamp,reasons}=await import(root+'record-display.js');
  const{document,get}=require('./helpers.cjs').recordDom();
  document.documentElement=get('html');
@@ -267,4 +291,4 @@ async function usageCompletion(){
  }finally{globalThis.setTimeout=originalSet;globalThis.clearTimeout=originalClear;}
 }
 
-runCases([liveCursors,recordLists,recordDisplay,persistentListAndBatches,detailPaging,pausedDetailEnding,usageCompletion]).then(()=>console.log('Records: cache and staged rendering, pagination, filters, deletion, live cursors, ending while paused and deferred usage completion passed')).catch(error=>{console.error(error);process.exitCode=1;});
+runCases([liveCursors,recordLists,recordDisplay,detailPaging,pausedDetailEnding,usageCompletion]).then(()=>console.log('Records: pagination, filters, deletion, live cursors, detail paging, ending while paused and deferred usage completion passed')).catch(error=>{console.error(error);process.exitCode=1;});

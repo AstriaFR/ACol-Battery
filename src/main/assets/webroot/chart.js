@@ -1,10 +1,10 @@
-import{chartSettings}from'./config.js?v=acol-2.2s';
-import{valid,duration}from'./record-display.js?v=acol-2.2s';
-export{setChartSettings}from'./config.js?v=acol-2.2s';
+import{chartSettings}from'./config.js';
+import{valid,duration}from'./record-display.js';
+export{setChartSettings}from'./config.js';
 export{valid,duration};
-import{remainingEstimate,unclassifiedCells,gameEnergyDisabled,dischargeRatePercentPerHour,gameSampleIsCharging}from'./estimate.js?v=acol-2.2s';
-import{batteryColor}from'./curve-colors.js?v=acol-2.2s';
-import{recordedFpsText}from'./performance-scales.js?v=acol-2.2s';
+import{remainingEstimate,unclassifiedCells,gameEnergyDisabled,dischargeRatePercentPerHour,gameSampleIsCharging}from'./estimate.js';
+import{batteryColor}from'./curve-colors.js';
+import{recordedFpsText}from'./performance-scales.js';
 const rebootGap=64;
 const dischargeRebase=128;
 const continuousDischargeSignal=(kind,fast,key)=>kind==='discharge'&&!fast&&(key==='power'||key==='voltage');
@@ -14,10 +14,10 @@ const reachesHeadroom=(peak,base,full)=>Number.isFinite(peak)&&full>base
   &&peak-base>=(full-base)*1.1-Math.max(1,Math.abs(full-base))*1e-12;
 const powerLevels=[10,20,50,100,200],currentLevels=[1000,2000,5000,10000,20000];
 export const series=[
-  {key:'rm',index:1,name:'剩余容量',axis:'容量',unit:'mAh',digits:0},
   {key:'pct',index:2,name:'系统电量',axis:'电量',unit:'%',digits:0},
-  {key:'current',index:3,name:'充电电流',axis:'电流',unit:'mA',digits:0},
+  {key:'rm',index:1,name:'剩余容量',axis:'容量',unit:'mAh',digits:0},
   {key:'voltage',index:4,name:'电芯均压',axis:'电压',unit:'mV',digits:1},
+  {key:'current',index:3,name:'充电电流',axis:'电流',unit:'mA',digits:0},
   {key:'power',index:5,name:'实时功率',axis:'功率',unit:'W',digits:6},
   {key:'temp',index:10,name:'电池温度',axis:'温度',unit:'℃',digits:1},
   {key:'energy',index:11,name:'剩余能量(估算)',axis:'剩余能量(估算)',unit:'Wh',digits:2},
@@ -138,21 +138,22 @@ export function actualAxis(s,scale){
   const digits=s.key==='pct'?0:s.key==='current'&&factor===1?1:2;
   return{title:`${s.axis} ${unit}`,label:percent=>((scale.base+(scale.full-scale.base)*percent/100)/factor).toFixed(digits)};
 }
-export function timeLabel(ms){
+export function timeLabel(ms,subSecond=true){
   const tenths=Math.max(0,Math.floor(ms/100)),whole=Math.floor(tenths/10),h=Math.floor(whole/3600),m=Math.floor(whole%3600/60),s=whole%60;
   const label=h?`${h}:${String(m).padStart(2,'0')}:${String(s).padStart(2,'0')}`:`${m}:${String(s).padStart(2,'0')}`;
-  return `${label}.${tenths%10}`;
+  return subSecond?`${label}.${tenths%10}`:label;
 }
 export function elapsedMinuteLabel(ms){
   const minutes=Math.max(0,Math.floor(ms/60000));
   return `${Math.floor(minutes/60)}:${String(minutes%60).padStart(2,'0')}`;
 }
-export function systemTimeLabel(wall,precise=false,withYear=false){
+export function systemTimeLabel(wall,precise=false,withYear=false,subSecond=true){
   if(!valid(wall))return'—';const date=new Date(wall);if(!Number.isFinite(date.getTime()))return'—';
   const pad=value=>String(value).padStart(2,'0'),clock=`${pad(date.getHours())}:${pad(date.getMinutes())}`;
   if(!precise)return clock;
   const day=`${withYear?`${date.getFullYear()}/`:''}${pad(date.getMonth()+1)}/${pad(date.getDate())}`;
-  return `${day} ${clock}:${pad(date.getSeconds())}.${Math.floor(date.getMilliseconds()/100)}`;
+  const seconds=`${day} ${clock}:${pad(date.getSeconds())}`;
+  return subSecond?`${seconds}.${Math.floor(date.getMilliseconds()/100)}`:seconds;
 }
 export function sampleSystemWall(row,kind,wallByX){
   const wall=kind==='performance'?wallByX?.get(row[0]):row[13];
@@ -251,10 +252,12 @@ export function softenTemperature(points,noise){
   });
 }
 // Quantized paths use time-weighted monotone tangents after plateau consolidation.
-export function smoothPath(ctx,points,quantized=false,connect=false){
+export function smoothPath(ctx,points,quantized=false,previous=null){
   if(quantized)points=plateauAnchors(points);
   if(!points.length)return;
-  if(connect)ctx.lineTo(...points[0]);else ctx.moveTo(...points[0]);
+  const [x,y]=points[0];
+  if(!previous)ctx.moveTo(x,y);
+  else if(previous[0]!==x||previous[1]!==y)ctx.lineTo(x,y);
   if(points.length===1)return;
   const d=points.slice(1).map((p,i)=>(p[1]-points[i][1])/(p[0]-points[i][0]||1));
   const m=points.map((_,i)=>i===0?d[0]:i===points.length-1?d[d.length-1]:(d[i-1]*d[i]<=0?0:2*d[i-1]*d[i]/(d[i-1]+d[i])));
@@ -276,55 +279,57 @@ export function smoothPath(ctx,points,quantized=false,connect=false){
   }
   for(let i=0;i<points.length-1;i++){
     const a=points[i],b=points[i+1],dx=(b[0]-a[0])/3;
-    ctx.bezierCurveTo(a[0]+dx,a[1]+m[i]*dx,b[0]-dx,b[1]-m[i+1]*dx,...b);
+    ctx.bezierCurveTo(a[0]+dx,a[1]+m[i]*dx,b[0]-dx,b[1]-m[i+1]*dx,b[0],b[1]);
   }
 }
 function isScreenOffSection(from,end,spans){
   const mid=(from+end)/2;
   return spans.some(([start,stop])=>mid>=start&&mid<=stop);
 }
+function screenOffVoltageAnchors(samples,from,to,fallback,shared){
+  const anchors=shared?[shared]:[];
+  for(const [x,y,intervalStart] of samples){
+    if(x<=from||intervalStart!==undefined&&(intervalStart+x)/2<from)continue;
+    const end=Math.min(x,to),previous=anchors.at(-1);
+    const start=previous?Math.max(previous[0],intervalStart??previous[0]):from;
+    // Adjacent intervals share the earlier endpoint. A gap needs a new start anchor.
+    if(start<end&&(!previous||start>previous[0]+1e-6))anchors.push([start,y]);
+    if(!previous||end>previous[0])anchors.push([end,y]);
+  }
+  if(!anchors.length)anchors.push([from,fallback[1]]);
+  const tail=anchors.at(-1);
+  if(tail[0]<to)anchors.push([to,tail[1]]);
+  return anchors;
+}
 function traceScreenSections(ctx,points,boundaries,screenOffSpans=[]){
   const first=points[0][0],last=points.at(-1)[0];
-  let from=first,index=0,connect=false;
-  // Extend each side with its own value up to the recorded transition.
-  for(const to of [...boundaries.filter(x=>x>first&&x<=last),Infinity]){
+  if(first===last){smoothPath(ctx,points);return;}
+  const cuts=[...new Set([...boundaries,...screenOffSpans.flat()])]
+    .filter(x=>x>first&&x<last).sort((a,b)=>a-b);
+  let from=first,index=0,tail=null,previousOff=false;
+  for(const to of [...cuts,last]){
     const start=index;
     while(index<points.length&&points[index][0]<to)index++;
-    if(index>start){
-      const raw=points.slice(start,index),end=Math.min(to,last);
-      let section;
-      if(screenOffSpans.length&&isScreenOffSection(from,end,screenOffSpans)){
-        section=[];
-        let prevX=null,prevOffEnd=null;
-        for(const point of raw){
-          const [x,y,intervalStart]=point;
-          const mostlyBefore=intervalStart!==undefined&&intervalStart<from&&(from-intervalStart)>(x-from);
-          if(x<=from+1e-6||mostlyBefore){
-            if(prevX===null&&from<x)section.push([from,y]);
-            section.push([x,y]);
-            prevX=x;
-            continue;
-          }
-          const segStart=prevOffEnd===null
-            ?Math.min(x,Math.max(from,prevX??from))
-            :Math.min(x,Math.max(from,prevOffEnd,intervalStart??prevOffEnd));
-          const adjacent=prevOffEnd!==null&&segStart<=prevOffEnd+1e-6;
-          if(!adjacent&&segStart<x)section.push([segStart,y]);
-          section.push([x,y]);
-          prevX=x;
-          prevOffEnd=x;
-        }
-        const tail=raw.at(-1);
-        if(end>tail[0])section.push([end,tail[1]]);
-      }else{
-        section=raw;
-        const head=section[0],tail=section.at(-1);
+    const next=points[index],samples=points.slice(start,index),off=isScreenOffSection(from,to,screenOffSpans);
+    let section=samples;
+    if(off){
+      // A wake-up sample can close an earlier interval even when its timestamp is slightly late.
+      if(next&&(next[0]===to||next[2]!==undefined&&(next[0]+next[2])/2<=to))samples.push(next);
+      const fallback=samples[0]?.[0]===from?samples[0]:points[start-1]??samples[0]??next;
+      section=screenOffVoltageAnchors(samples,from,to,fallback,previousOff?tail:null);
+    }else{
+      if(to===last)section.push(next);
+      if(section.length){
+        const head=section[0],end=section.at(-1);
         if(from<head[0])section.unshift([from,head[1]]);
-        if(end>tail[0])section.push([end,tail[1]]);
+        if(to>end[0])section.push([to,end[1]]);
       }
-      smoothPath(ctx,section,false,connect);
-      connect=true;
     }
+    if(section.length){
+      smoothPath(ctx,section,false,tail);
+      tail=section.at(-1);
+    }
+    previousOff=off;
     from=to;
   }
 }
@@ -487,10 +492,10 @@ export class Chart{
   }
   traceSignal(ctx,points,signal,scale){
     if(!points.length)return;
-    if(this.kind==='discharge'&&!this.fast&&this.screenTransitions&&signal.key==='voltage'){
+    if(this.kind==='discharge'&&!this.fast&&signal.key==='voltage'&&(this.screenTransitions?.length||this.screenOffSpans?.length)){
       const [from,to]=this.window,pixelsPerMs=(this.width-this.left-this.right)/(to-from);
       const toPixel=x=>this.left+(x-from)*pixelsPerMs;
-      traceScreenSections(ctx,points,this.screenTransitions.map(toPixel),(this.screenOffSpans??[]).map(([a,b])=>[toPixel(a),toPixel(b)]));
+      traceScreenSections(ctx,points,(this.screenTransitions??[]).map(toPixel),(this.screenOffSpans??[]).map(([a,b])=>[toPixel(a),toPixel(b)]));
       return;
     }
     if(this.kind==='discharge'&&!this.fast&&signal.key==='power'){
@@ -597,11 +602,18 @@ export class Chart{
     this.marker=marker;this.inspectY=y;
     const recordedWall=sampleSystemWall(row,this.kind,this.wallByX),wall=recordedWall??(valid(this.startWall)?this.startWall+row[0]:null);
     const quality=row[6]&rebootGap?' · 重启衔接':row[6]&8?' · 后台衔接':row[6]&~(unclassifiedCells|dischargeRebase|gameEnergyDisabled)?' · 数据异常':'';
-    const signals=this.signals();
-    this.tooltip.textContent=`时间  ${systemTimeLabel(wall,true)}\n计时  ${timeLabel(row[0])}${quality}\n`+
-      (this.kind==='discharge'&&valid(row[7])?`区间  ${duration(row[7])}\n`:'')+
-      signals.filter(s=>this.enabled.has(s.key)).map(s=>{
-        const voltage=this.kind==='discharge'&&s.key==='voltage',value=voltage&&valid(row[s.index])?row[s.index]/1000:row[s.index];
+    const ordinaryDischarge=this.kind==='discharge'&&!this.fast,subSecond=!ordinaryDischarge;
+    const batteryChart=this.kind==='charge'||this.kind==='discharge';
+    const signals=this.signals().filter(s=>this.enabled.has(s.key)||(batteryChart&&s.key!=='ram'));
+    this.tooltip.textContent=`时间  ${systemTimeLabel(wall,true,false,subSecond)}\n计时  ${timeLabel(row[0],subSecond)}${quality}\n`+
+      (ordinaryDischarge&&valid(row[7])?`区间  ${duration(row[7])}\n`:'')+
+      signals.map(s=>{
+        const value=row[s.index];
+        if(batteryChart&&s.key==='voltage'){
+          if(this.cellCount===2&&!valid(row[8])&&!valid(row[9])&&valid(value))return `${s.name}  ${(value/1000).toFixed(3)}V`;
+          const cells=this.cellCount===2?[row[8],row[9]]:[value];
+          return `电压  ${cells.map(v=>valid(v)?`${(v/1000).toFixed(3)}V`:'缺失').join(' / ')}`;
+        }
         if(s.unit==='FPS')return`${s.name}  ${recordedFpsText(value)??'缺失'} ${s.unit}`;
         if(this.kind==='discharge'&&this.fast&&(s.key==='current'||s.key==='power'))return`${s.name}  ${gameSampleText(value,s.key,s.key==='current'?0:2)} ${s.unit}`;
         if(s.key==='power'&&(this.kind==='charge'||this.kind==='discharge')){
@@ -612,9 +624,8 @@ export class Chart{
           const rateText=valid(rate)?`${rate.toFixed(2)}%/h`:'缺失';
           return`${powerLine}\n放电速率(估算)  ${rateText}`;
         }
-        return`${s.name}  ${s.key==='temp'?(valid(value)?value.toFixed(1):'缺失'):s.key==='energy'?(valid(value)?value.toFixed(value<2?2:1):'缺失'):sampleText(value,voltage?3:s.digits)}${s.key==='rm'?'':' '+(voltage?'V':s.unit)}`;
-      }).join('\n')+
-      (this.cellCount===2&&this.enabled.has('voltage')?[[8,'电芯 1'],[9,'电芯 2']].filter(([i])=>valid(row[i])).map(([i,name])=>`\n${name}  ${(row[i]/1000).toFixed(3)} V`).join(''):'');this.tooltip.hidden=false;this.onInspect?.(row);this.refreshInspection();
+        return`${s.name}  ${s.key==='temp'?(valid(value)?value.toFixed(1):'缺失'):s.key==='energy'?(valid(value)?value.toFixed(value<2?2:1):'缺失'):sampleText(value,s.digits)}${s.key==='rm'?'':' '+s.unit}`;
+      }).join('\n');this.tooltip.hidden=false;this.onInspect?.(row);this.refreshInspection();
   }
   drawScreenOff(ctx,top,height,width){
     if(document.hidden||this.kind!=='discharge'||!this.enabled.has('screenOff'))return;

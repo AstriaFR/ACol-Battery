@@ -1,0 +1,181 @@
+package cn.astriafr.acobattery.daemon;
+
+import java.io.IOException;
+import java.lang.reflect.Field;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Arrays;
+import java.util.EnumMap;
+import org.json.JSONObject;
+import static cn.astriafr.acobattery.daemon.OplusVotes.ForceState;
+import static cn.astriafr.acobattery.daemon.OplusVotes.Node;
+
+/** Host-runnable daemon tests using JSON: bridge command routing/security and parallel recording context isolation. */
+public final class DaemonBridgeTest {
+    static void check(boolean value){if(!value)throw new AssertionError();}
+    static void rejected(String command){
+        try{AppBridge.parse(command);throw new AssertionError("Unsafe command accepted: "+command);}
+        catch(IllegalArgumentException expected){}
+    }
+    static void set(Main main,String name,Object value)throws Exception{
+        Field field=Main.class.getDeclaredField(name);field.setAccessible(true);field.set(main,value);
+    }
+
+    static void bridgeRouting()throws Exception{
+        JSONObject startup=new JSONObject().put("ok",true).put("frameworkHealthy",true);
+        check(Admin.ready(startup));
+        check(!Admin.ready(startup.put("recorderReady",false)));
+        check(Admin.ready(startup.put("recorderReady",true)));
+        Admin.requireShutdownReply(new JSONObject().put("ok",true));
+        try{
+            Admin.requireShutdownReply(new JSONObject().put("ok",false).put("error","stop failed"));
+            throw new AssertionError("Rejected shutdown accepted");
+        }catch(IOException expected){check("stop failed".equals(expected.getMessage()));}
+
+        String client=AppBridge.ROOT+"bin/curve-client ";
+        check(Arrays.equals(AppBridge.parse(client+"default_settings"),new String[]{"api","default_settings"}));
+        check(AppBridge.parse(client+"reset_settings")[1].equals("reset_settings"));
+        rejected(client+"reset_settings 1");
+        check(AppBridge.parse(client+"set_settings 5 30 560 1 300 450 50 60 2 120 0.7 1 2 0.5 10001 0").length==18);
+        check(AppBridge.parse(client+"set_settings 5 30 560 1 300 450 50 60 2 120 0.7 1 2 0.5 10001 0 0").length==19);
+        rejected(client+"set_settings 5 30 560 1 300 450 50 60 2 120 0.75 1 2 0.5 10001 0");
+        rejected(client+"set_settings 5 30 560 1 300 450 50 60 2 120 10 1 2 0.55 10001 0");
+        check(AppBridge.parse(client+"set_setting 13 0.7 0")[3].equals("0.7"));
+        rejected(client+"set_setting 2 0.7 0");
+        rejected(client+"set_setting 13 0.75 0");
+        rejected(client+"set_recording 0.5");
+        for(String count:new String[]{"1","2"})
+            check(Arrays.equals(AppBridge.parse(client+"set_cell_count "+count),new String[]{"api","set_cell_count",count}));
+        for(String invalid:new String[]{""," 0"," 3"," 1.0"," 1 2"})
+            rejected(client+"set_cell_count"+invalid);
+        check(Arrays.equals(AppBridge.parse(client+"set_game_metrics 73 1 1"),new String[]{"api","set_game_metrics","73","1","1"}));
+        check(AppBridge.parse(client+"set_oplus_vote GAUGE_TERM_VOLTAGE 3000")[2].equals("GAUGE_TERM_VOLTAGE"));
+        check(AppBridge.parse(client+"set_oplus_vote GAUGE_SHUTDOWN_VOLTAGE stock")[3].equals("stock"));
+        rejected(client+"set_oplus_vote TARGET_TERM_VOLTAGE 3000");
+        check(Arrays.equals(AppBridge.parse(client+"set_charge_thermal 1"),new String[]{"api","set_charge_thermal","1"}));
+        check(Arrays.equals(AppBridge.parse(client+"set_charge_thermal 0"),new String[]{"api","set_charge_thermal","0"}));
+        check(AppBridge.parse(client+"set_charge_thermal 1 420 8500").length==5);
+        rejected(client+"set_charge_thermal");
+        rejected(client+"set_charge_thermal 2");
+        rejected(client+"set_charge_thermal 1 8500");
+        check(Arrays.equals(AppBridge.parse(client+"pd20w"),new String[]{"api","pd20w"}));
+        check(Arrays.equals(AppBridge.parse(client+"set_pd20w 1"),new String[]{"api","set_pd20w","1"}));
+        for(String invalid:new String[]{"pd20w 1","set_pd20w","set_pd20w 2","set_pd20w 1 2200"})rejected(client+invalid);
+        for(String unsafe:new String[]{
+            "/system/bin/sh "+AppBridge.ROOT+"cutoff.sh status",
+            client+"default_settings; id",
+            client+"set_game_metrics 73 1;id",
+            client+"unknown_action",
+            "/system/bin/id"
+        })rejected(unsafe);
+    }
+
+    static void parallelRecording()throws Exception{
+        Class<?> type=Class.forName("sun.misc.Unsafe");Field field=type.getDeclaredField("theUnsafe");field.setAccessible(true);
+        Main main=(Main)type.getMethod("allocateInstance",Class.class).invoke(field.get(null),Main.class);
+        set(main,"normalTrack",new RecordTrack(false));set(main,"gameTrack",new RecordTrack(true));set(main,"recorder",new TrackRecorder(main));
+        main.gameMetrics=GameMetrics.DEFAULT;
+        main.settings=new JSONObject().put("fastSeconds",3);
+        RecordTrack normal=main.normalTrack,game=main.gameTrack;
+        normal.sampling.next=120000;normal.sampling.expected=120000;
+        normal.session=10;normal.state=0;normal.startElapsed=100;normal.startWall=1000;
+        normal.previous=new Core.Reading();normal.previous.elapsed=100;
+        Core.Reading normalPrevious=normal.previous;Core.Timeline normalTimeline=normal.timeline;
+        Core.Depletion normalDepletion=normal.depletion;Core.Sampling normalSampling=normal.sampling;
+
+        main.syncGameSampling();
+        check(game.session==-1&&game.game&&!normal.game&&game.timeline!=normalTimeline&&game.depletion!=normalDepletion);
+        game.session=20;game.startElapsed=200;game.previous=new Core.Reading();game.previous.elapsed=200;
+        game.sampling.sampled(0,200);game.fastStatsPrevious=game.previous;game.fastStatsNext=60200;
+        game.depletion.restore(2);game.timelineReady=true;game.powerGap=true;
+
+        check(normal.session==10&&normal.previous==normalPrevious&&normal.timeline==normalTimeline);
+        check(normal.sampling==normalSampling&&normal.sampling.next==120000&&normal.sampling.fastMs==0);
+        check(!normal.powerGap&&main.preferredSession()==20);
+        check(main.activeSession(10)&&main.activeSession(20)&&!main.activeSession(30));
+        check(main.settledReading(10)==normalPrevious&&main.settledReading(20)==game.fastStatsPrevious);
+
+        check(game.session==20&&game.sampling.next==3200);
+        game.session=21;
+        check(normal.session==10&&normal.previous==normalPrevious&&game.session==21);
+
+        main.settings.put("chargeSeconds",2);main.stableOnline=true;normal.state=1;
+        main.syncGameSampling();
+        check(game.sampling.fastMs==3000&&game.session==21);
+        check(normal.session==10&&normal.sampling==normalSampling&&normal.state==1);
+
+        main.fastEnabled=true;main.recordingEnabled=true;main.stopping=true;main.candidateAt=-1;
+        game.previous.online=true;game.fastStatsNext=0;
+        Core.Reading charging=new Core.Reading();charging.online=true;charging.elapsed=2200;
+        main.collectGame(null,false,2200);main.collectGame(charging,false,2200);
+        check(normal.session==10&&game.session==21&&game.sampling.next==3200);
+
+        Core.Reading off=new Core.Reading(),on=new Core.Reading();on.online=true;
+        check(Core.gameDischargeInterval(off,off)&&!Core.gameDischargeInterval(off,on)&&!Core.gameDischargeInterval(on,on));
+        Core.Reading saved=TrackRecorder.restoreReading(TrackRecorder.checkpointReading(on));check(saved.online&&saved.onlineKnown);
+        saved.onlineKnown=false;saved=TrackRecorder.restoreReading(TrackRecorder.checkpointReading(saved));check(!saved.onlineKnown);
+        game.clearSession();
+        check(normal.session==10&&normal.previous==normalPrevious&&main.preferredSession()==10);
+    }
+
+    static void pd20w()throws Exception{
+        Path path=Files.createTempDirectory("acol-pd20w-test-");
+        ForceState input=new ForceState(false,0),battery=new ForceState(true,1600);
+        class Driver implements Pd20W.Driver {
+            final EnumMap<Node,ForceState> values=new EnumMap<>(Node.class);
+            boolean missing,failApply,failRestore;
+            int writes;
+            Driver(){values.put(Node.WIRED_ICL,input);values.put(Node.WIRED_FCC,battery);}
+            public ForceState read(Node node,boolean preflight)throws IOException{
+                if(missing&&node==Node.WIRED_FCC)throw new IOException("missing");
+                return values.get(node);
+            }
+            public void write(Node node,ForceState value)throws IOException{
+                writes++;
+                if(failRestore&&node==Node.WIRED_FCC&&value.matches(battery))throw new IOException("restore failed");
+                values.put(node,value);
+                if(failApply&&node==Node.WIRED_FCC&&value.value==4400)throw new IOException("readback failed");
+            }
+        }
+        Driver driver=new Driver();
+        try{
+            Pd20W preset=new Pd20W(path.toFile(),"boot-a",driver);
+            driver.missing=true;
+            check(!preset.snapshot(1).getBoolean("available"));
+            try{preset.enable(1,false,50);throw new AssertionError("Missing node accepted");}catch(IOException expected){}
+            check(driver.writes==0);
+            driver.missing=false;
+            try{preset.enable(1,true,90);throw new AssertionError("Enabled at stop threshold");}catch(IOException expected){}
+            check(driver.writes==0);
+            driver.failApply=true;driver.failRestore=true;
+            try{preset.enable(1,false,50);throw new AssertionError("Failed write accepted");}catch(IOException expected){}
+            check(!preset.snapshot(1).getBoolean("enabled")&&driver.values.get(Node.WIRED_ICL).matches(input));
+            Pd20W restarted=new Pd20W(path.toFile(),"boot-a",driver);
+            check(restarted.ownsWiredVotes()&&!restarted.snapshot(1).getBoolean("available"));
+            driver.failApply=false;driver.failRestore=false;
+            restarted.observe(1000,false,50);
+            check(!restarted.ownsWiredVotes()&&driver.values.get(Node.WIRED_FCC).matches(battery));
+            restarted.enable(1,true,89);
+            check(restarted.snapshot(1).getBoolean("enabled")&&driver.values.get(Node.WIRED_FCC).matches(new ForceState(true,4400)));
+            restarted.observe(2000,false,90);
+            check(restarted.snapshot(1).getBoolean("enabled"));
+            restarted.observe(3000,true,90);
+            check(!restarted.snapshot(1).getBoolean("enabled")&&driver.values.get(Node.WIRED_ICL).matches(input)&&driver.values.get(Node.WIRED_FCC).matches(battery));
+            restarted.enable(2,true,89);
+            check(driver.values.get(Node.WIRED_ICL).matches(new ForceState(true,2200))&&driver.values.get(Node.WIRED_FCC).matches(new ForceState(true,2200)));
+            restarted.disable();
+            check(!restarted.ownsWiredVotes()&&driver.values.get(Node.WIRED_FCC).matches(battery));
+        }finally{
+            Files.deleteIfExists(path.resolve("pd20w.state"));
+            Files.deleteIfExists(path.resolve("pd20w.state.next"));
+            Files.delete(path);
+        }
+    }
+
+    public static void main(String[] args)throws Exception{
+        bridgeRouting();
+        parallelRecording();
+        pd20w();
+        System.out.println("DaemonBridge: command routing, record isolation and PD20W rollback passed");
+    }
+}

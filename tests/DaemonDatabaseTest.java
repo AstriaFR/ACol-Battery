@@ -1,0 +1,320 @@
+package cn.astriafr.acobattery.daemon;
+
+import android.content.Context;
+import android.database.Cursor;
+import android.os.SystemClock;
+import java.io.File;
+import java.lang.reflect.Field;
+import java.nio.file.Files;
+import org.json.*;
+
+/** Android SQLite integration tests: daemon recovery, reboot resume, rollback, game independent clocks and settings/schema upgrade. */
+public final class DaemonDatabaseTest {
+    static Context context;
+    static void check(boolean value){if(!value)throw new AssertionError();}
+    static void close(double actual,double expected){if(Math.abs(actual-expected)>1e-9)throw new AssertionError(actual+" != "+expected);}
+    static Core.Reading reading(long elapsed,double rm,boolean online){
+        Core.Reading r=new Core.Reading();r.elapsed=elapsed;r.wall=1000000+elapsed;r.rm=rm;r.pct=rm/100;
+        r.cellCount=2;r.cell1=r.vmin=3900;r.cell2=r.vmax=4000;r.current=online?-1000:300;r.online=online;return r;
+    }
+    static Main open(File directory)throws Exception{
+        Main m=new Main(context,new File(directory,"runtime"),directory);
+        Field gauge=Main.class.getDeclaredField("gaugeUpdate");gauge.setAccessible(true);
+        gauge.set(m,new GaugeUpdate(directory.toPath().resolve("mock-gauge"),new File(directory,"mock-gauge.state"),m.boot));
+        m.performance.close();return m;
+    }
+    static Main open(File directory,String boot)throws Exception{
+        Main m=open(directory);
+        Field gauge=Main.class.getDeclaredField("gaugeUpdate");gauge.setAccessible(true);
+        gauge.set(m,new GaugeUpdate(directory.toPath().resolve("mock-gauge"),new File(directory,"mock-gauge.state"),boot));
+        Field id=Main.class.getDeclaredField("boot");id.setAccessible(true);id.set(m,boot);
+        return m;
+    }
+    static void release(Main m)throws Exception{
+        m.usageSettlement.shutdown();
+        m.performance.close();
+        m.powerIndicator.close();
+        m.db.close();
+        m.lock.release();
+        m.lockFile.close();
+    }
+    static long scalar(Main m,String sql){try(Cursor c=m.db.rawQuery(sql,null)){check(c.moveToFirst());return c.getLong(0);}}
+    static double amount(Main m,String column,String pkg){try(Cursor c=m.db.rawQuery("SELECT "+column+" FROM apps WHERE pkg=?",new String[]{pkg})){return c.moveToFirst()?c.getDouble(0):0;}}
+    static JSONArray gameSettings(double power,double performance)throws JSONException{return new JSONArray(new Object[]{5,30,560,1,300,450,50,60,2,15,power,1,2,performance});}
+    static void save(Main m,JSONArray values)throws Exception{
+        try{m.settingsStore.save(new JSONArray(values.toString()).put(0));}
+        catch(UnsatisfiedLinkError hostOnly){check(hostOnly.getMessage().contains("interruptWait"));}
+    }
+
+    static void sameBootAndLegacy()throws Exception{
+        File dir=Files.createTempDirectory("acol-recovery-normal-").toFile();
+        long id;
+        Main first=open(dir,"boot-a");
+        try{
+            first.normalTrack.state=0;first.recorder.begin(first.normalTrack,reading(10000,5000,false));id=first.normalTrack.session;
+            first.db.execSQL("INSERT INTO apps(session,pkg,ms,mah,energy_mwh,energy_ms,mah_ms) VALUES(?, 'example.app',180000,30,120,180000,180000)",new Object[]{id});
+            first.db.execSQL("DELETE FROM runtime WHERE key='session_progress_v1'");
+        }finally{release(first);}
+        Main next=open(dir,"boot-a");
+        try{
+            next.recorder.recover(next.normalTrack,reading(13000,4997,false));
+            check(next.normalTrack.session==id&&scalar(next,"SELECT COUNT(*) FROM sessions")==1&&scalar(next,"SELECT active FROM sessions")==1);
+            check(scalar(next,"SELECT quality FROM samples ORDER BY x DESC LIMIT 1")==9&&scalar(next,"SELECT COUNT(*) FROM samples WHERE x=3000 AND power IS NULL")==1);
+            close(amount(next,"mah","example.app"),30);close(amount(next,"mah",Core.OTHER),0);check(next.deferred.pending(id));
+        }finally{release(next);}
+        Main twice=open(dir,"boot-a");
+        try{
+            twice.recorder.recover(twice.normalTrack,reading(16000,4994,false));
+            check(twice.normalTrack.session==id&&scalar(twice,"SELECT COUNT(*) FROM samples")==3&&scalar(twice,"SELECT COUNT(*) FROM sessions")==1);
+            close(amount(twice,"mah","example.app"),30);check(twice.deferred.pending(id));
+        }finally{release(twice);}
+    }
+
+    static void fastMinuteAnchor()throws Exception{
+        File dir=Files.createTempDirectory("acol-recovery-game-").toFile();
+        long id;
+        Main first=open(dir,"boot-a");
+        try{
+            first.fastEnabled=true;first.gameTrack.sampling.fastMs=1000;first.gameTrack.state=0;
+            first.recorder.begin(first.gameTrack,reading(10000,5000,false));id=first.gameTrack.session;
+            first.gameTrack.fastStatsPrevious=reading(30000,4998,false);first.gameTrack.fastStatsNext=70000;
+            first.gameTrack.depletion.restore(-4);first.recorder.checkpoint(first.gameTrack,first.gameTrack.previous);
+        }finally{release(first);}
+        Main next=open(dir,"boot-a");
+        try{
+            next.fastEnabled=true;next.gameTrack.sampling.fastMs=1000;
+            next.recorder.recover(next.gameTrack,reading(40000,4996,false));
+            check(next.gameTrack.session==id&&next.gameTrack.fastStatsPrevious.elapsed==40000&&next.gameTrack.fastStatsNext==70000&&scalar(next,"SELECT fast_seconds FROM sessions")>0);
+            close(amount(next,"mah",Core.OTHER),0);next.recorder.sampleFastStats(next.gameTrack,reading(40000,4996,false),true);close(amount(next,"mah",Core.OTHER),0);
+        }finally{release(next);}
+        Main twice=open(dir,"boot-a");
+        try{
+            twice.fastEnabled=true;twice.gameTrack.sampling.fastMs=1000;
+            twice.recorder.recover(twice.gameTrack,reading(50000,4991,false));check(twice.gameTrack.session==id&&twice.gameTrack.fastStatsNext==70000&&twice.deferred.pending(id));
+        }finally{release(twice);}
+    }
+
+    static void splitAndTail()throws Exception{
+        for(boolean reboot:new boolean[]{false,true}){
+            File dir=Files.createTempDirectory("acol-recovery-split-").toFile();
+            long old;
+            Main first=open(dir,"boot-a");
+            try{first.normalTrack.state=0;first.recorder.begin(first.normalTrack,reading(10000,5000,false));old=first.normalTrack.session;}finally{release(first);}
+            Main next=open(dir,reboot?"boot-b":"boot-a");
+            try{
+                next.recorder.recover(next.normalTrack,reading(reboot?1000:11000,4999,true));
+                check(next.normalTrack.session!=old&&next.normalTrack.state==1&&scalar(next,"SELECT COUNT(*) FROM sessions WHERE active=1")==1);
+            }finally{release(next);}
+        }
+        File dir=Files.createTempDirectory("acol-recovery-full-").toFile();
+        Main first=open(dir,"boot-a");
+        try{
+            first.normalTrack.state=1;first.recorder.begin(first.normalTrack,reading(10000,5000,true));first.recorder.append(first.normalTrack,reading(13000,5008,true));first.recorder.finish(first.normalTrack,"full_tail_confirmed");
+            JSONObject manual=first.store.recordBatteryHistory(new JSONObject().put("cycles",2),1014000);
+            check(!manual.getJSONObject("snapshot").has("tailRm"));
+            JSONArray trend=first.store.history("battery_history_trend",new JSONArray()).getJSONArray("items");
+            close(trend.getJSONObject(0).getDouble("tailRm"),5008);check(trend.getJSONObject(1).isNull("tailRm"));
+        }finally{release(first);}
+        Main next=open(dir,"boot-a");
+        try{
+            Core.Reading r=reading(14000,5008,true);r.full=true;next.recorder.recover(next.normalTrack,r);
+            check(next.normalTrack.session<0&&next.normalTrack.state==2&&scalar(next,"SELECT COUNT(*) FROM sessions WHERE active=1")==0);
+        }finally{release(next);}
+
+        File logDir=Files.createTempDirectory("acol-recovery-charge-log-").toFile();
+        long loggedId;
+        Main logged=open(logDir,"boot-a");
+        try{
+            logged.normalTrack.state=1;Core.Reading observed=reading(10000,5000,true);Core.applyTail(observed,4490,0,1);
+            logged.recorder.begin(logged.normalTrack,observed);loggedId=logged.normalTrack.session;check(logged.normalTrack.fullGate.vendorLogSeen);
+        }finally{release(logged);}
+        Main restored=open(logDir,"boot-a");
+        try{
+            restored.recorder.recover(restored.normalTrack,reading(12000,5001,true));
+            check(restored.normalTrack.session==loggedId&&restored.normalTrack.fullGate.vendorLogSeen&&restored.normalTrack.fullGate.electricalDuration()==600000);
+        }finally{release(restored);}
+    }
+
+    static void rebootResume()throws Exception{
+        for(boolean online:new boolean[]{false,true}){
+            File dir=Files.createTempDirectory("acol-recovery-reboot-").toFile();
+            Core.Reading initial=reading(10000,5000,online),before=reading(40000,4990,online);
+            long id;
+            Main first=open(dir,"boot-a");
+            try{first.normalTrack.state=online?1:0;first.recorder.begin(first.normalTrack,initial);first.recorder.append(first.normalTrack,before);id=first.normalTrack.session;}finally{release(first);}
+            Core.Reading after=reading(1000,4980,online);after.wall=before.wall+30000;
+            long resumedX=before.elapsed-initial.elapsed+after.wall-before.wall;
+            Main next=open(dir,"boot-b");
+            try{
+                next.recorder.recover(next.normalTrack,after);
+                check(next.normalTrack.session==id&&next.normalTrack.startWall==initial.wall&&scalar(next,"SELECT COUNT(*) FROM sessions")==1);
+                check(scalar(next,"SELECT x FROM samples ORDER BY x DESC LIMIT 1")==resumedX);
+                check(scalar(next,"SELECT COUNT(*) FROM samples WHERE (quality&"+Core.REBOOT_GAP+")!=0 AND interval_ms IS NULL")==1);
+                if(!online)check(scalar(next,"SELECT power IS NULL FROM samples ORDER BY x DESC LIMIT 1")==1);
+            }finally{release(next);}
+            Main twice=open(dir,"boot-b");
+            try{
+                Core.Reading later=reading(after.elapsed+1000,4970,online);later.wall=after.wall+1000;
+                twice.recorder.recover(twice.normalTrack,later);check(twice.normalTrack.session==id&&scalar(twice,"SELECT x FROM samples ORDER BY x DESC LIMIT 1")==resumedX+later.elapsed-after.elapsed);
+            }finally{release(twice);}
+        }
+    }
+
+    static void damagedCheckpointAndRollback()throws Exception{
+        File dir=Files.createTempDirectory("acol-recovery-rollback-").toFile();
+        long id;
+        Main first=open(dir,"boot-a");
+        try{
+            first.normalTrack.state=0;first.recorder.begin(first.normalTrack,reading(10000,5000,false));id=first.normalTrack.session;
+            first.db.execSQL("UPDATE runtime SET value='{' WHERE key='session_progress_v1'");
+            first.db.execSQL("CREATE TRIGGER fail_update BEFORE UPDATE OF end_elapsed ON sessions BEGIN SELECT RAISE(ABORT,'injected write failure'); END");
+        }finally{release(first);}
+        Main failed=open(dir,"boot-a");
+        try{
+            try{failed.recorder.recover(failed.normalTrack,reading(13000,4997,false));throw new AssertionError("expected SQL failure");}catch(RuntimeException expected){}
+            check(scalar(failed,"SELECT COUNT(*) FROM samples")==1&&scalar(failed,"SELECT active FROM sessions")==1);
+            failed.db.execSQL("DROP TRIGGER fail_update");
+        }finally{release(failed);}
+        Main retry=open(dir,"boot-a");
+        try{
+            retry.recorder.recover(retry.normalTrack,reading(13000,4997,false));
+            check(retry.normalTrack.session==id&&scalar(retry,"SELECT COUNT(*) FROM samples")==2&&retry.deferred.pending(id));
+        }finally{release(retry);}
+    }
+
+    static void standaloneGameWaitsForReadings()throws Exception{
+        File dir=Files.createTempDirectory("acol-recovery-game-only-").toFile();
+        Files.createFile(new File(dir,"recording.disabled").toPath());
+        long id;
+        // Must keep the real kernel boot ID so Main's constructor recognizes fast_discharge in the same boot.
+        Main first=open(dir);
+        try{
+            first.gameMode.rememberFast(true);
+            first.syncGameSampling();first.recorder.begin(first.gameTrack,reading(10000,5000,false));
+            id=first.gameTrack.session;
+        }finally{release(first);}
+        Main next=open(dir);
+        try{
+            next.recoverWhenReady(reading(11000,Double.NaN,false));
+            check(next.fastEnabled&&!next.recordingEnabled&&!next.powerReady&&next.powerRetryAt>11000&&scalar(next,"SELECT COUNT(*) FROM samples")==1);
+            next.recoverWhenReady(reading(16000,4998,false));
+            check(next.powerReady&&next.gameTrack.session==id&&next.normalTrack.session<0&&scalar(next,"SELECT COUNT(*) FROM sessions")==1);
+        }finally{release(next);}
+    }
+
+    static Core.Reading tailReading(long elapsed,double mv,double current){
+        Core.Reading r=reading(elapsed,5000,true);r.cellCount=1;r.vmin=r.vmax=r.cell1=mv;r.cell2=Double.NaN;r.current=current;return r;
+    }
+
+    static void completedTailAtStableCurrent()throws Exception{
+        File dir=Files.createTempDirectory("acol-recovery-tail-standby-").toFile();Main m=open(dir,"boot-a");
+        try{
+            m.normalTrack.state=1;m.stableOnline=true;m.recorder.begin(m.normalTrack,tailReading(0,4400,-75));m.normalTrack.sampling.sampled(1,0);
+            for(long t=3000;t<=630000;t+=3000)m.collectStable(tailReading(t,4400,-75),false,t);
+            check(m.normalTrack.state==2&&m.normalTrack.session<0&&scalar(m,"SELECT COUNT(*) FROM battery_history")==1&&scalar(m,"SELECT COUNT(*) FROM sessions WHERE active=1")==0);
+        }finally{release(m);}
+        Main recovered=open(dir,"boot-a");
+        try{
+            recovered.stableOnline=true;recovered.recoverTracks(tailReading(645000,4399,-75));check(recovered.normalTrack.state==2&&recovered.normalTrack.session<0);
+            recovered.collectStable(tailReading(660000,4399,-120),false,660000);check(recovered.normalTrack.state==2&&recovered.normalTrack.session<0);
+            recovered.collectStable(tailReading(675000,4399,-75),false,675000);
+            recovered.collectStable(tailReading(690000,4399,-120),false,690000);check(recovered.normalTrack.state==2&&recovered.normalTrack.session<0);
+            recovered.collectStable(tailReading(705000,4399,-120),false,705000);
+            check(recovered.normalTrack.state==1&&recovered.normalTrack.session>0&&scalar(recovered,"SELECT COUNT(*) FROM battery_history")==1&&scalar(recovered,"SELECT COUNT(*) FROM sessions WHERE active=1 AND kind='charge'")==1);
+        }finally{release(recovered);}
+    }
+
+    static void recordPagination()throws Exception{
+        File dir=Files.createTempDirectory("acol-history-page-").toFile();
+        RecordStore store=new RecordStore(dir);
+        try(android.database.sqlite.SQLiteDatabase db=store.db){
+            store.upgrade();
+            for(int id=1;id<=46;id++)db.execSQL("INSERT INTO sessions(id,kind,active,fast_seconds) VALUES(?,'discharge',?,?)",new Object[]{id,id<=2?1:0,id==1?1:0});
+            JSONArray args=new JSONArray().put(1).put(0).put(0).put(0).put(0);
+            JSONArray first=store.list(args,0,1).getJSONArray("records");
+            check(first.length()==30&&first.getJSONObject(0).getInt("id")==1&&first.getJSONObject(1).getInt("id")==2);
+            int last=first.getJSONObject(first.length()-1).getInt("id");check(last==19);
+            args.put(1,last).put(1).put(2);
+            JSONArray second=store.list(args,0,1).getJSONArray("records");
+            check(second.length()==16);for(int i=0;i<second.length();i++)check(second.getJSONObject(i).getInt("id")==18-i);
+            args.put(1,1).put(6,0);
+            check(store.list(args,0,1).getJSONArray("records").getJSONObject(0).getInt("id")==2);
+        }
+    }
+
+    static void gameSchedule(double power,double performance)throws Exception{
+        Main m=open(Files.createTempDirectory("acol-game-clock-").toFile(),"game-test");
+        try{
+            m.settings=SettingsStore.decode(gameSettings(power,performance));m.fastEnabled=true;m.normalTrack.state=0;m.configureSampling(false);
+            long base=SystemClock.elapsedRealtime();m.recorder.begin(m.normalTrack,reading(base,5000,false));m.normalTrack.sampling.sampled(0,base);long ordinary=m.normalTrack.session;
+            m.syncGameSampling();m.recorder.begin(m.gameTrack,reading(base,5000,false));m.gameTrack.sampling.sampled(0,base);long game=m.gameTrack.session,stats=m.gameTrack.fastStatsNext;
+            m.gameTrack.fastStatsPrevious.wall-=3000;
+            int perfCount=1;
+            for(int tenth=1;tenth<=600;tenth++){
+                long now=base+tenth*100,last=m.performanceCadence.last;
+                if(now>=m.normalTrack.sampling.next){m.recorder.append(m.normalTrack,reading(now,5000,false));m.normalTrack.sampling.sampled(0,now);}
+                m.collectGame(reading(now,5000,false),false,now);
+                if(m.performanceCadence.last!=last)perfCount++;
+            }
+            check(scalar(m,"SELECT COUNT(*) FROM samples WHERE session="+game)==1+60000/Math.round(power*1000));
+            check(scalar(m,"SELECT COUNT(*) FROM samples WHERE session="+ordinary)==1);
+            check(perfCount==1+60000/Math.round(performance*1000)&&m.gameTrack.fastStatsNext==stats+60000);
+            check(m.store.performancePoints(game,0,8000).getLong("intervalMs")==Math.round(performance*1000));
+            m.stopGame(reading(base+60000,5000,false),"fast_stopped");m.fastEnabled=false;m.configureSampling(false);
+            check(m.normalTrack.session==ordinary&&m.normalTrack.sampling.next==base+120000&&scalar(m,"SELECT active FROM sessions WHERE id="+ordinary)==1&&scalar(m,"SELECT active FROM sessions WHERE id="+game)==0);
+        }finally{release(m);}
+    }
+
+    static void gameChargingReuse()throws Exception{
+        Main m=open(Files.createTempDirectory("acol-game-charge-").toFile(),"game-test");
+        try{
+            m.settings=SettingsStore.decode(gameSettings(0.5,5));m.recordingEnabled=true;m.fastEnabled=true;m.stableOnline=true;m.normalTrack.state=1;m.configureSampling(false);
+            long base=SystemClock.elapsedRealtime()+10000;
+            Core.Reading first=reading(base,5000,true);m.recorder.begin(m.normalTrack,first);m.normalTrack.sampling.sampled(1,base);m.collectGame(first,false,base);
+            long charge=m.normalTrack.session,game=m.gameTrack.session;
+            Core.Reading cached=reading(base+1600,5000,true);cached.current=-350;
+            m.collectGame(cached,false,cached.elapsed);m.collectStable(null,false,base+2000);
+            check(m.normalTrack.previous==cached&&m.gameTrack.previous==cached&&m.normalTrack.sampling.next==base+4000&&m.gameTrack.sampling.next==base+2100);
+            check(scalar(m,"SELECT COUNT(*) FROM samples WHERE session="+charge)==2&&scalar(m,"SELECT COUNT(*) FROM samples WHERE session="+game)==2);
+        }finally{release(m);}
+    }
+
+    static void settingsAndSchemaUpgrade()throws Exception{
+        JSONObject decodedLegacy=SettingsStore.decode(new JSONArray("[5,30,560,1,300,450,50,60,2,15,7,1,2]"));
+        check(decodedLegacy.getDouble("performanceSeconds")==decodedLegacy.getDouble("fastSeconds"));
+        for(int index:new int[]{10,13})for(Object bad:new Object[]{0,0.4,20.1,1.05}){
+            JSONArray v=gameSettings(10,10);v.put(index,bad);
+            try{SettingsStore.decode(v);throw new AssertionError("Invalid sampling interval accepted");}catch(java.io.IOException expected){}
+        }
+        for(Object invalid:new Object[]{0,11,1.5}){
+            JSONArray v=new JSONArray("[5,30,560,1,300,450,50,60,2,15,10,1,10]");v.put(12,invalid);
+            try{SettingsStore.decode(v);throw new AssertionError("Invalid charging interval accepted");}catch(java.io.IOException expected){}
+        }
+
+        File directory=Files.createTempDirectory("acol-settings-upgrade-").toFile();Main m=open(directory,"game-test");long id;
+        try{
+            m.settings=SettingsStore.decode(gameSettings(10,2));m.fastEnabled=true;m.normalTrack.state=0;m.configureSampling(false);
+            long now=SystemClock.elapsedRealtime();m.recorder.begin(m.normalTrack,reading(now,5000,false));m.normalTrack.sampling.sampled(0,now);id=m.normalTrack.session;
+            m.syncGameSampling();m.recorder.begin(m.gameTrack,reading(now,5000,false));m.gameTrack.sampling.sampled(0,now);
+            long powerNext=m.gameTrack.sampling.next,stats=m.gameTrack.fastStatsNext;
+            save(m,gameSettings(10,5));check(m.normalTrack.session==id&&m.gameTrack.sampling.next==powerNext&&m.gameTrack.fastStatsNext==stats);
+            long perfNext=m.performanceCadence.next;
+            save(m,gameSettings(3,5));check(m.normalTrack.session==id&&m.performanceCadence.next==perfNext&&m.gameTrack.sampling.next==now+3000);
+            save(m,new JSONArray("[5,30,560,1,300,450,50,60,2,15,3,1,2]"));check(m.settings.getInt("performanceSeconds")==5);
+            m.db.execSQL("ALTER TABLE sessions DROP COLUMN performance_seconds");m.db.setVersion(10);
+        }finally{release(m);}
+        m=open(directory,"game-test");
+        try{
+            check(m.settings.getInt("performanceSeconds")==5&&!m.settings.getBoolean("gaugeIntervalOverride")&&scalar(m,"SELECT performance_seconds FROM sessions WHERE fast_seconds>0")==3);
+        }finally{release(m);}
+    }
+
+    public static void main(String[] args)throws Exception{
+        context=Admin.context();
+        recordPagination();completedTailAtStableCurrent();sameBootAndLegacy();fastMinuteAnchor();splitAndTail();
+        rebootResume();damagedCheckpointAndRollback();standaloneGameWaitsForReadings();
+        gameSchedule(20,0.5);gameSchedule(0.5,1.1);gameChargingReuse();settingsAndSchemaUpgrade();
+        System.out.println("DaemonDatabase: SQLite recovery, reboot resume, rollback, game clocks, charging reuse and schema upgrade passed");
+        System.exit(0);
+    }
+}

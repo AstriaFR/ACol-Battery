@@ -1,6 +1,16 @@
-import{isoWeek,firstUsageWeek,calendarMonth,firstUsageMonth}from'./usage-calendar.js?v=acol-2.2s';
+import{isoWeek,firstUsageWeek,calendarMonth,firstUsageMonth}from'./usage-calendar.js';
 export const usageRoots={'usage-day':'usageDetail','usage-week':'usageWeekDetail','usage-month':'usageMonthDetail','usage-app':'usageAppDetail','usage-app-week':'usageAppWeekDetail'};
 export const usagePages=new Set(Object.keys(usageRoots));
+export function readUsagePage(cache,{page,day,pkg}){
+  if(page==='usage-day')return cache.dayOverview(day);
+  if(page==='usage-app')return Promise.all([cache.getHours(day),cache.getAppHours(day,pkg),null]);
+  if(page==='usage-month'){
+    const month=calendarMonth(day);
+    return cache.summaries(month.start,month.end,31).then(summaries=>({summaries}));
+  }
+  const week=isoWeek(day);
+  return page==='usage-app-week'?cache.weeklyApp(week.start,week.end,pkg):cache.weeklyOverview(week.start,week.end);
+}
 // Page switching replaces the current date; opening another page pushes native
 // history. Both header Back and system Back consume that same browser history.
 export function usageState(input){

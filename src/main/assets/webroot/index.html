@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><script src="viewport.js"></script><meta name="color-scheme" content="light dark"><meta name="theme-color" content="#ffffff"><script>const systemDark=()=>{try{const d=window.AcoNative?.isSystemDark?.();if(typeof d==='boolean')return d}catch{}return matchMedia('(prefers-color-scheme: dark)').matches};try{const p=JSON.parse(localStorage.getItem('acol.theme.preference'));document.documentElement.dataset.theme=(p?.step==='auto'||!p?.step)?(systemDark()?'dark':'light'):(p.dark?'dark':'light')}catch{document.documentElement.dataset.theme=systemDark()?'dark':'light'}window.addEventListener('error',e=>{const n=document.getElementById('warning');if(n&&!window.__acoPageReady){n.dataset.startupError='1';n.textContent='页面启动失败，请重新打开 App。';}});window.addEventListener('unhandledrejection',e=>{const n=document.getElementById('warning');if(n&&!window.__acoPageReady){n.dataset.startupError='1';n.textContent=e.reason?.message||'页面连接初始化失败。';}});</script><title>ACol 电池</title><link rel="stylesheet" href="style.css?v=acol-2.2s-recordblack"><link rel="stylesheet" href="layout.css?v=acol-2.2s"><link rel="stylesheet" href="record-overview.css?v=acol-2.2s"></head>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><script src="viewport.js"></script><meta name="color-scheme" content="light dark"><meta name="theme-color" content="#ffffff"><script>const systemDark=()=>{try{const d=window.AcoNative?.isSystemDark?.();if(typeof d==='boolean')return d}catch{}return matchMedia('(prefers-color-scheme: dark)').matches};try{const p=JSON.parse(localStorage.getItem('acol.theme.preference'));document.documentElement.dataset.theme=(p?.step==='auto'||!p?.step)?(systemDark()?'dark':'light'):(p.dark?'dark':'light')}catch{document.documentElement.dataset.theme=systemDark()?'dark':'light'}window.addEventListener('error',e=>{const n=document.getElementById('warning');if(n&&!window.__acoPageReady){n.dataset.startupError='1';n.textContent='页面启动失败，请重新打开 App。';}});window.addEventListener('unhandledrejection',e=>{const n=document.getElementById('warning');if(n&&!window.__acoPageReady){n.dataset.startupError='1';n.textContent=e.reason?.message||'页面连接初始化失败。';}});</script><title>ACol 电池</title><link rel="stylesheet" href="style.css"><link rel="stylesheet" href="layout.css"><link rel="stylesheet" href="record-overview.css"></head>
 <body>
 <main id="appShell" class="app-shell">
   <section id="homePage" class="app-page home-page" aria-label="首页">
-    <section class="home-overview live card" aria-label="电池实时信息"><header class="overview-header"><h1 class="brand-title">ACol 电池</h1><div class="home-header-actions"><button id="openBatteryInfo" class="battery-info-button" type="button">电池信息</button></div></header><div class="livegrid"><div><div class="live-value"><strong id="livePct">—</strong><sub class="live-unit">%</sub></div><small>百分比</small></div><div><div class="live-value"><strong id="liveRm">—</strong></div><small>电量 · mAh</small></div><div><div class="live-value live-direction"><strong id="liveCurrent">—</strong><sub id="liveCurrentUnit" class="live-unit">mA</sub></div><small>电流</small></div><div><div class="live-value"><strong id="liveVoltage">—</strong><sub class="live-unit">V</sub></div><small>电压</small></div><div><div class="live-value"><strong id="liveTemp">—</strong><sub class="live-unit">℃</sub></div><small>温度</small></div><div><div class="live-value live-direction"><strong id="livePower">—</strong><sub class="live-unit">W</sub></div><small>功耗</small></div></div><p id="warning" role="status">正在连接…</p></section>
+    <section class="home-overview live card" aria-label="电池实时信息"><header class="overview-header"><h1 class="brand-title">ACol 电池</h1><div class="home-header-actions"><button id="openBatteryInfo" class="battery-info-button" type="button">电池信息</button></div></header><div class="livegrid"><div><div class="live-value"><strong id="livePct">—</strong><sub class="live-unit">%</sub></div><small>百分比</small></div><div><div class="live-value"><strong id="liveRm">—</strong></div><small>电量 · mAh</small></div><div><div class="live-value live-direction"><strong id="liveCurrent">—</strong><sub id="liveCurrentUnit" class="live-unit">mA</sub></div><small>电流</small></div><div><div class="live-value"><strong id="liveVoltage">—</strong><sub class="live-unit">V</sub></div><small>电压</small></div><div><div class="live-value"><strong id="liveTemp">—</strong><sub class="live-unit">℃</sub></div><small>温度</small></div><div><div class="live-value live-direction"><strong id="livePower">—</strong><sub class="live-unit">W</sub></div><small>功耗</small></div></div><p id="warning" role="status"></p></section>
     <section id="homeActive" class="home-active" aria-label="进行中记录"><div id="homeActiveCard" class="record-row record"><span id="homeActiveIcon" class="icon">—</span><span class="record-action"><span class="delta"><span id="homeActivePrimary" class="delta-value">—</span></span></span><button id="homeActiveOpen" class="record-open" type="button" disabled><span class="info"><strong id="homeActiveTitle">正在读取当前记录…</strong><small id="homeActiveMeta">进行中记录固定显示于此</small></span></button></div></section>
   <section id="homeUsagePanel" class="card screen-time-panel home-usage-panel" aria-label="每日亮屏使用时长">
     <div class="screen-time-head"><h3>亮屏使用时长</h3><button id="openUsageDetails" class="usage-details-button" type="button">详情</button></div>
@@ -46,13 +46,13 @@
         <div class="setting-group"><label class="setting-heading setting-switch" for="fastAutoOff"><span>息屏 10 分钟后退出</span><input id="fastAutoOff" name="fastAutoOff" type="checkbox" role="switch" disabled></label></div>
       </section>
       <section class="card setting-card">
-        <h3>放电记录间隔</h3><div class="setting-pair"><label for="screenOnMinutes"><div class="setting-input setting-bound-input setting-interval-input"><span class="setting-bound-label">亮屏</span><input id="screenOnMinutes" name="screenOnMinutes" type="number" inputmode="none" readonly min="1" max="10" step="1" required disabled><span>分钟</span></div></label><label for="screenOffMinutes"><div class="setting-input setting-bound-input setting-interval-input"><span class="setting-bound-label">息屏</span><input id="screenOffMinutes" name="screenOffMinutes" type="number" inputmode="none" readonly min="1" max="120" step="1" required disabled><span>分钟</span></div></label></div><div class="setting-group setting-heading"><label for="chargeSeconds">充电记录间隔</label><div class="setting-input"><input id="chargeSeconds" name="chargeSeconds" type="number" inputmode="none" readonly min="1" max="10" step="1" required disabled><span>秒</span></div></div><div class="setting-interval-spacer" aria-hidden="true"></div><div class="setting-group retention-settings"><div class="setting-pair"><label for="deletePct">自动删除百分比<div class="setting-input"><input id="deletePct" name="deletePct" type="number" inputmode="none" readonly min="0" max="40" step="1" required disabled><span>%</span></div></label><label for="hidePct">自动隐藏百分比<div class="setting-input"><input id="hidePct" name="hidePct" type="number" inputmode="none" readonly min="0" max="80" step="1" required disabled><span>%</span></div></label></div><p>普通记录结束后按阈值删除或隐藏。<br>清理已有记录另行确认。</p></div></section>
-      <section class="card setting-card range-settings"><div class="setting-range-block"><div class="setting-group"><div class="setting-heading"><label for="energyWh">默认能量量程</label><div class="setting-input"><input id="energyWh" name="energyWh" type="number" inputmode="none" readonly min="0" max="100" step="0.01" placeholder="未设置" disabled><span>Wh</span></div></div></div><div class="setting-group"><div class="setting-heading"><label for="capacityAh">默认容量量程</label><div class="setting-input"><input id="capacityAh" name="capacityAh" type="number" inputmode="none" readonly min="0.01" max="20" step="0.01" required disabled><span>Ah</span></div></div><p class="range-fill-hint">根据电池实际能量和容量填写。</p></div></div><div class="setting-range-block"><h3>默认电压量程</h3><div class="setting-pair"><label for="voltageMin"><div class="setting-input setting-bound-input"><span class="setting-bound-label">下限</span><input id="voltageMin" name="voltageMin" type="number" inputmode="none" readonly min="0" max="5" step="0.01" required disabled><span>V</span></div></label><label for="voltageMax"><div class="setting-input setting-bound-input"><span class="setting-bound-label">上限</span><input id="voltageMax" name="voltageMax" type="number" inputmode="none" readonly min="0" max="5" step="0.01" required disabled><span>V</span></div></label></div></div><div class="setting-range-block"><h3>默认温度量程</h3><div class="setting-pair"><label for="tempMin"><div class="setting-input setting-bound-input"><span class="setting-bound-label">下限</span><input id="tempMin" name="tempMin" type="number" inputmode="none" readonly min="-20" max="100" step="1" required disabled><span>℃</span></div></label><label for="tempMax"><div class="setting-input setting-bound-input"><span class="setting-bound-label">上限</span><input id="tempMax" name="tempMax" type="number" inputmode="none" readonly min="-20" max="100" step="1" required disabled><span>℃</span></div></label></div><p>超出默认量程后自动扩展。</p></div></section>
+        <h3>放电记录间隔</h3><div class="setting-pair"><label for="screenOnMinutes"><div class="setting-input setting-bound-input setting-interval-input"><span class="setting-bound-label">亮屏</span><input id="screenOnMinutes" name="screenOnMinutes" type="number" inputmode="none" readonly min="1" max="10" step="1" required disabled><span>分钟</span></div></label><label for="screenOffMinutes"><div class="setting-input setting-bound-input setting-interval-input"><span class="setting-bound-label">息屏</span><input id="screenOffMinutes" name="screenOffMinutes" type="number" inputmode="none" readonly min="1" max="120" step="1" required disabled><span>分钟</span></div></label></div><div class="setting-group setting-heading"><label for="chargeSeconds">充电记录间隔</label><div class="setting-input"><input id="chargeSeconds" name="chargeSeconds" type="number" inputmode="none" readonly min="1" max="10" step="1" required disabled><span>秒</span></div></div><div class="setting-interval-spacer" aria-hidden="true"></div><div class="setting-group retention-settings"><div class="setting-pair"><label for="deletePct">自动删除百分比<div class="setting-input"><input id="deletePct" name="deletePct" type="number" inputmode="none" readonly min="0" max="40" step="1" required disabled><span>%</span></div></label><label for="hidePct">自动隐藏百分比<div class="setting-input"><input id="hidePct" name="hidePct" type="number" inputmode="none" readonly min="0" max="80" step="1" required disabled><span>%</span></div></label></div><p>普通记录结束后按阈值删除或隐藏。<br>清理已有记录另行确认</p></div></section>
+      <section class="card setting-card range-settings"><div class="setting-range-block"><div class="setting-group"><div class="setting-heading"><label for="energyWh">默认能量量程</label><div class="setting-input"><input id="energyWh" name="energyWh" type="number" inputmode="none" readonly min="0" max="100" step="0.01" placeholder="未设置" disabled><span>Wh</span></div></div></div><div class="setting-group"><div class="setting-heading"><label for="capacityAh">默认容量量程</label><div class="setting-input"><input id="capacityAh" name="capacityAh" type="number" inputmode="none" readonly min="0.01" max="20" step="0.01" required disabled><span>Ah</span></div></div><p class="range-fill-hint">根据电池实际能量和容量填写</p></div></div><div class="setting-range-block"><h3>默认电压量程</h3><div class="setting-pair"><label for="voltageMin"><div class="setting-input setting-bound-input"><span class="setting-bound-label">下限</span><input id="voltageMin" name="voltageMin" type="number" inputmode="none" readonly min="0" max="5" step="0.01" required disabled><span>V</span></div></label><label for="voltageMax"><div class="setting-input setting-bound-input"><span class="setting-bound-label">上限</span><input id="voltageMax" name="voltageMax" type="number" inputmode="none" readonly min="0" max="5" step="0.01" required disabled><span>V</span></div></label></div></div><div class="setting-range-block"><h3>默认温度量程</h3><div class="setting-pair"><label for="tempMin"><div class="setting-input setting-bound-input"><span class="setting-bound-label">下限</span><input id="tempMin" name="tempMin" type="number" inputmode="none" readonly min="-20" max="100" step="1" required disabled><span>℃</span></div></label><label for="tempMax"><div class="setting-input setting-bound-input"><span class="setting-bound-label">上限</span><input id="tempMax" name="tempMax" type="number" inputmode="none" readonly min="-20" max="100" step="1" required disabled><span>℃</span></div></label></div><p>超出默认量程后自动扩展</p></div></section>
     </form>
 
     <div class="settings-maintenance"><button id="openErrorLogs" type="button">错误日志</button><button id="resetSettings" type="button">恢复默认设置</button><button id="backupAllData" type="button">备份</button><button id="restoreAllData" type="button">读取备份</button><button id="clearAllData" class="maintenance-danger" type="button">清除所有数据</button><a class="settings-link-button" href="https://github.com/AstriaFR/ACol-Battery">GitHub 主页<svg class="external-link-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M13 5h6v6M19 5l-9 9M19 14v4a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h4"/></svg></a></div>
     <p id="settingsStatus" class="settings-status" role="status" aria-live="polite" hidden></p>
-    <footer class="settings-about" aria-label="关于 ACol 电池">ACol 电池 · AstriaFR / 雨星衡</footer>
+    <footer class="settings-about" aria-label="关于 ACol 电池">ACol 电池<span id="settingsVersionName"></span> · AstriaFR / 雨星衡</footer>
     </div>
   </section>
   <nav id="tabBar" class="bottom-nav" aria-label="主导航">
@@ -119,7 +119,7 @@
       </section>
     </fieldset>
     <p id="monitorAppearanceStatus" class="small" role="status" hidden></p>
-    <p class="monitor-sampling-note">帧率、CPU 和 GPU 跟随性能采样间隔，功耗和电池温度跟随功耗采样间隔。</p>
+    <p class="monitor-sampling-note">帧率、CPU 和 GPU 跟随性能采样间隔，功耗和电池温度跟随功耗采样间隔</p>
   </div>
 </section>
 <section id="gameMetricsPage" class="detail battery-info-panel monitor-appearance-page" aria-labelledby="gameMetricsTitle" hidden>
@@ -164,62 +164,172 @@
     <section class="card advanced-card" aria-labelledby="advancedCapacityTitle">
       <h2 id="advancedCapacityTitle">解容</h2>
       <div id="advancedDischargeVoltageFields"></div>
-      <p class="advanced-setting-note">两个电压设置一般相同，可独立设置。<br>关机/进入超级省电可能取决于电量计截止电压。<span id="advancedDischargeVoltageAdvice" hidden><br>稳妥设置值为<span id="advancedDischargeVoltageAdviceValue"></span>以上，过低可能导致跳过超级省电。</span></p>
+      <p class="advanced-setting-note">关机/进入超级省电可能取决于电量计截止电压<span id="advancedDischargeVoltageAdvice" hidden><br>稳妥设置值为<span id="advancedDischargeVoltageAdviceValue"></span>以上，过低可能导致跳过超级省电</span></p>
+      <div class="advanced-float-correction">
+        <div id="advancedFloatCorrection"></div>
+        <p id="advancedFloatCorrectionAdvice" class="advanced-setting-note" hidden>设置为FV_DEC的正数值：<span id="advancedFloatCorrectionAdviceValue"></span></p>
+      </div>
       <div id="advancedFloatFields"></div>
-      <p class="advanced-setting-note">直接修改可覆盖浮充电压，两值一般相同。<br>稳妥设置值为4525以下，过高可能导致浮充无法进行。</p>
-      <div id="advancedFloatCorrection"></div>
-      <p class="advanced-setting-note">直接修改上下限后无用。一般设置为FV_DEC的正数值。</p>
+      <p class="advanced-setting-note">谨慎修改，强制覆盖浮充电压，可能导致无法充满。</p>
+    </section>
+    <section id="advancedThermalCard" class="card advanced-card advanced-thermal-card" aria-labelledby="advancedThermalTitle">
+      <div class="advanced-thermal-heading">
+        <div>
+          <h2 id="advancedThermalTitle">充电加速</h2>
+          <p id="advancedThermalStatus" class="advanced-thermal-status" role="status">正在读取充电状态…</p>
+        </div>
+        <label class="setting-switch advanced-thermal-switch" for="advancedThermalEnable"><input id="advancedThermalEnable" type="checkbox" role="switch" aria-label="启用充电加速" aria-describedby="advancedThermalStatus" disabled></label>
+      </div>
+      <div class="advanced-thermal-target">
+        <span id="advancedThermalTargetLabel">目标温度</span>
+        <div class="advanced-thermal-stepper" role="group" aria-labelledby="advancedThermalTargetLabel">
+          <button id="advancedThermalLower" type="button" aria-label="降低目标温度" disabled>−</button>
+          <output id="advancedThermalTarget" aria-labelledby="advancedThermalTargetLabel">—</output>
+          <button id="advancedThermalRaise" type="button" aria-label="提高目标温度" disabled>+</button>
+        </div>
+      </div>
+      <div class="advanced-thermal-target">
+        <span id="advancedThermalMaxCurrentLabel">最大电流</span>
+        <button id="advancedThermalMaxCurrent" class="advanced-thermal-current" type="button" aria-labelledby="advancedThermalMaxCurrentLabel advancedThermalMaxCurrent" aria-haspopup="dialog" disabled>—</button>
+      </div>
+      <p id="advancedThermalError" class="advanced-thermal-error" role="alert" hidden></p>
+      <dl id="advancedThermalMetrics" class="advanced-thermal-metrics" hidden></dl>
+      <p id="advancedThermalCoolDown" class="advanced-thermal-cool-down" hidden></p>
     </section>
     <section class="card advanced-card" aria-labelledby="advancedChargingTitle">
       <h2 id="advancedChargingTitle">充电</h2>
       <div id="advancedCoolDown"></div>
-      <p class="advanced-setting-note">设置为0可以基本排除温度和亮屏导致的降流，电流在合理范围内，可能会导致温度较高，但依然有温控。</p>
+      <p class="advanced-setting-note">设置为0可以基本排除温度和亮屏导致的降流，电流在合理范围内，可能会导致温度较高，但依然有温控</p>
       <div class="advanced-field"><span id="advancedChargingModeLabel">限制充电</span><div id="advancedChargingMode" class="monitor-options advanced-options" role="group" aria-labelledby="advancedChargingModeLabel"></div><span id="advancedChargingModeUnavailable" hidden>接口缺失</span></div>
-      <p class="advanced-setting-note">均依然会显示为充电状态。</p>
+      <p class="advanced-setting-note">均依然会显示为充电状态</p>
       <div id="advancedGaugeInterval"></div>
-      <p class="advanced-setting-note">建议设置为1.5s，节奏合适。</p>
       <div id="advancedWiredCurrentFields"></div>
-      <p class="advanced-setting-note">可以提高5V,PD,QC等慢充和浮充的速度。</p>
+      <p class="advanced-setting-note">谨慎修改，可以提高5V/PD/QC等慢充的速度</p>
       <div id="advancedFastCurrentFields"></div>
-      <p class="advanced-setting-note">不建议直接修改，会因触发电压或温度保护而中断充电。</p>
+      <p class="advanced-setting-note">不建议直接修改，会因触发电压或温度保护而中断充电</p>
     </section>
     <section class="card advanced-card">
       <label class="setting-heading setting-switch" for="advancedAutoRestore"><span>自动恢复参数</span><input id="advancedAutoRestore" type="checkbox" role="switch" aria-describedby="advancedAutoRestoreHint" disabled></label>
-      <p id="advancedAutoRestoreHint" class="advanced-setting-note">开启后会自动检查参数是否失效并恢复。</p>
+      <p id="advancedAutoRestoreHint" class="advanced-setting-note">开启后会自动检查参数是否失效并恢复</p>
       <label class="setting-heading setting-switch" for="advancedDisableUfcs"><span class="advanced-field-label">禁用 UFCS<small class="advanced-field-node">UFCS_DISABLE</small></span><span id="advancedUfcsUnavailable" hidden>接口缺失</span><input id="advancedDisableUfcs" type="checkbox" role="switch" disabled></label>
       <div class="advanced-field"><span id="cellCountLabel">电池电芯数量</span><div class="monitor-options advanced-options" role="group" aria-labelledby="cellCountLabel"><button id="singleCell" type="button" aria-pressed="false" disabled>单电芯</button><button id="dualCell" type="button" aria-pressed="false" disabled>双电芯</button></div></div>
     </section>
   </div>
 </section>
 <section id="advancedInfoPage" class="detail battery-info-panel advanced-page" aria-labelledby="advancedInfoTitle" hidden>
-  <header class="subpage-header"><div class="page-heading"><button id="advancedInfoBack" class="back" type="button">返回</button><h1 id="advancedInfoTitle">参数说明</h1></div></header>
-  <div class="page-scroll">
-    <p class="advanced-info-intro"><strong>使用须知：</strong><span>参数设置的接口依赖OPLUS厂商节点，存在情况视机型而定。虽然这些接口都会受到更底层的限制，但若设置不当，仍可能会导致手机寿命非正常下降。修改前应了解其意义，并合理地修改。参数修改只生效一次，可直接恢复，硬重启后会失效，不影响系统分区。</span></p>
-    <p class="advanced-info-intro">「当前生效值」显示驱动接口的读回结果。电压和电流的读回值可能是阈值或协议目标，实测值还会随充电器、电池状态和温度变化。显示「接口缺失」的接口无法在这台设备上使用。</p>
-    <section class="advanced-definitions" aria-labelledby="advancedInfoCapacity">
+  <header class="subpage-header">
+    <div class="page-heading">
+      <button id="advancedInfoBack" class="back" type="button">返回</button>
+      <h1 id="advancedInfoTitle">参数说明</h1>
+    </div>
+  </header>
+  <div class="page-scroll advanced-info-scroll">
+    <section class="advanced-info-banner" aria-label="使用须知">
+      <h2>使用须知</h2>
+      <p>本页参数直接读写 OPLUS 厂商内核节点（<code>/proc/oplus-votable</code> 与 <code>/sys/class/oplus_chg</code>），可用项取决于机型与系统版本。底层虽有硬件保护兜底，但设置不当仍可能加速电池老化、引发低电量突然断电或充电中断，修改前请先了解作用。</p>
+      <p>所有改动均不修改系统分区。正常重启会清空内核里的临时投票；开启「自动恢复参数」后，后台会在开机自启后重新应用已保存的设置。部分机型的驱动还会把截止电压写入电量计芯片，重启后是否回退取决于设备驱动。</p>
+    </section>
+
+    <section class="card advanced-info-card" aria-label="读数与投票说明">
+      <h2>读数与投票机制</h2>
+      <p class="advanced-info-lead">「当前生效值」显示驱动当前实际采用的结果；按钮显示「厂商策略」表示未手动覆盖，显示数值表示正在生效的手动覆盖值。显示「接口缺失」表示本机不支持该项。</p>
+      <p class="advanced-info-lead">OPLUS 驱动采用投票机制：温控、亮屏、电量段、接口保护等模块会同时向同一节点投票，再由驱动选出最终值（电流、电压限值类通常取最低值）。手动修改相当于开启强制投票，会压过该节点上的其他模块投票，但充电器能力上限与更底层的保护仍会生效。</p>
+    </section>
+
+    <section class="card advanced-info-card" aria-labelledby="advancedInfoCapacity">
       <h2 id="advancedInfoCapacity">解容</h2>
-      <p><strong>电量计截止电压（GAUGE_TERM_VOLTAGE）</strong>：电量计估算剩余容量时使用的放电终点。调整后，低电量读数可能要经过后续充放电才会重新校准。</p>
-      <p><strong>软件关机电压（GAUGE_SHUTDOWN_VOLTAGE）</strong>：供系统低电压关机策略使用的阈值。实际关机时机还受负载引起的压降和系统保护策略影响，可与电量计截止电压分开设置。</p>
-      <p><strong>浮充电压上限（FV_MAX）</strong>：驱动为电池设定的充电目标上限，通常受温度和厂商降压策略影响。</p>
-      <p><strong>浮充电压下限（FV_MIN）</strong>：驱动在浮充上限和其他电压限制中取较低值，作为有线充电的目标电压。这里的「下限」是取低值的结果，不是电池电压必须保持的最低值。</p>
-      <p><strong>浮充降压修正（DEC_DELTA）</strong>：参与厂商对充电目标电压的降压计算。0 表示不加手动修正；写入后由驱动在满足条件时重算，修改量不一定会立即等量反映到电压上。</p>
-      <p><strong>实际浮充降压量（FV_DEC）</strong>：驱动当前算出的降压量，只读。可用它查看修正是否已经反映到厂商的降压结果。</p>
-      <p><strong>电池类型（battery_type）</strong>：驱动识别到的电池类型。</p>
-      <p><strong>厂商截止与关机目标（TARGET_TERM_VOLTAGE、TARGET_SHUTDOWN_VOLTAGE）</strong>：厂商计算的截止电压和关机电压参考值，可能与手动覆盖后的生效值不同。</p>
+      <p class="advanced-info-lead">驱动会随循环次数、温度或深放情况，自动抬高放电终点电压或压低满充目标电压以延长寿命；以下接口用于查看或调整这套策略。</p>
+      <dl class="advanced-info-list">
+        <div class="advanced-info-item">
+          <dt><span class="advanced-info-name">电量计截止电压</span><code class="advanced-info-tag">GAUGE_TERM_VOLTAGE</code></dt>
+          <dd>决定电量计把多少毫伏当作“0% 空电点”。原厂随循环增加往往会抬高此值，使可用容量变小；调低后可释放低电量段容量，电池信息页的容量与健康度补偿也会按新的生效电压重新匹配档位。注意：电量计只在后续充满电（如完整 100%–1%–100% 循环）时才会重新校准满充容量，刚改完不会立刻跳变；设得过低可能损伤电芯。</dd>
+        </div>
+        <div class="advanced-info-item">
+          <dt><span class="advanced-info-name">软件关机电压</span><code class="advanced-info-tag">GAUGE_SHUTDOWN_VOLTAGE</code></dt>
+          <dd>决定系统在低电压时何时触发超级省电或自动关机，可与截止电压分开设置。只调低截止电压而不调低关机电压，手机可能没用到 0% 就提前关机；若关机电压设得过低，重负载瞬间压降时可能跳过超级省电直接触发硬件欠压断电。</dd>
+        </div>
+        <div class="advanced-info-item">
+          <dt><span class="advanced-info-name">浮充降压修正</span><code class="advanced-info-tag">DEC_DELTA</code></dt>
+          <dd>控制厂商“浮充降压”策略的手动偏移量（0 表示不干预）。当驱动因老化或温控主动压低充满电压时，可参考下方 <code>FV_DEC</code> 填入对应正数来抵消降压，填负数则会进一步降压。写入后需等驱动满足条件重算才会体现，不一定立刻等量反映在当前电压上。</dd>
+        </div>
+        <div class="advanced-info-item">
+          <dt><span class="advanced-info-name">浮充电压上限</span><code class="advanced-info-tag">FV_MAX</code></dt>
+          <dd>驱动允许充到的最高单芯目标电压，平时受温度区间与厂商浮充降压策略动态限制。强制改高会增加电芯高压应力、加速老化；强制改低会提前进入恒压降流，导致充不满。</dd>
+        </div>
+        <div class="advanced-info-item">
+          <dt><span class="advanced-info-name">浮充电压设定</span><code class="advanced-info-tag">FV_MIN</code></dt>
+          <dd>最终下发给有线充电的目标电压。驱动会把 <code>FV_MAX</code> 与其他保护模块的电压限制放在一起取最低值写入此处。直接覆盖会绕过该节点限制，容易与满充/尾充判断冲突，通常不建议手动固定。</dd>
+        </div>
+        <div class="advanced-info-item">
+          <dt><span class="advanced-info-name">实际浮充降压量</span><code class="advanced-info-tag">FV_DEC</code><span class="advanced-info-badge">只读</span></dt>
+          <dd>显示驱动当前实际扣掉了多少毫伏的浮充目标电压，可用于判断修改 <code>DEC_DELTA</code> 后是否已被驱动采纳。</dd>
+        </div>
+        <div class="advanced-info-item">
+          <dt><span class="advanced-info-name">电池类型</span><code class="advanced-info-tag">battery_type</code><span class="advanced-info-badge">只读</span></dt>
+          <dd>驱动识别到的本机电芯/电池型号标识，用于匹配设备树中的容量补偿表、单芯电压规格与降温限流档位表。</dd>
+        </div>
+        <div class="advanced-info-item">
+          <dt><span class="advanced-info-name">厂商截止与关机目标</span><code class="advanced-info-tag">TARGET_TERM / SHUTDOWN_VOLTAGE</code><span class="advanced-info-badge">只读</span></dt>
+          <dd>驱动按当前温度与老化策略算出的原厂建议值。手动覆盖期间可用于对照原厂策略；执行「恢复默认」时，应用也会先按这两个参考值写回校验，再把控制权交回系统。</dd>
+        </div>
+      </dl>
     </section>
-    <section class="advanced-definitions" aria-labelledby="advancedInfoCharging">
+
+    <section class="card advanced-info-card" aria-labelledby="advancedInfoCharging">
       <h2 id="advancedInfoCharging">充电</h2>
-      <p><strong>充电降温限流档位（COOL_DOWN）</strong>：选择厂商的充电降温电流档位。各档对应的电流由设备和充电协议决定，并非固定的电流或温度阈值。<a id="openCoolDownDetails" class="cool-down-link" href="#cool-down-details">详细档位</a></p>
-      <p><strong>限制充电</strong>：四个选项互斥。「无」解除手动限制，交回系统；「暂停」让驱动暂停给电池充电；「禁止」挂起有线充电输入；「旁路」请求厂商旁路模式，是否开启由驱动根据接入和电池状态决定。</p>
-      <p><strong>电流计采样间隔（GAUGE_UPDATE）</strong>：决定充电和放电时电流读数多久更新一次。App 的记录和曲线采样间隔在设置页单独调整。启用自动覆盖时，性能功能启动后可能改写这个值。</p>
-      <p><strong>普通有线电池电流（WIRED_FCC）</strong>：限制普通有线充电时流入电池端的电流。</p>
-      <p><strong>普通有线输入电流（WIRED_ICL）</strong>：限制普通有线充电时 USB 端从充电器取用的电流。输入端与电池端的电压可能不同，两边的电流不能直接比较。</p>
-      <p><strong>PPS 电流（PPS_CURR）</strong>：USB PD PPS 模式下的协议电流目标，仅在使用 PPS 时适用。</p>
-      <p><strong>UFCS 电流（UFCS_CURR）</strong>：UFCS 融合快充模式下的协议电流目标，仅在使用 UFCS 时适用。</p>
-      <p><strong>VOOC 电流（VOOC_CURR）</strong>：VOOC 或 SUPERVOOC 模式下的协议电流目标，仅在使用对应协议时适用。</p>
-      <p><strong>禁用 UFCS（UFCS_DISABLE）</strong>：开启后强制禁用 UFCS 融合快充。关闭开关或恢复默认会解除强制禁用，由厂商策略决定可用协议。</p>
+      <dl class="advanced-info-list">
+        <div class="advanced-info-item">
+          <dt><span class="advanced-info-name">充电降温限流档位</span><code class="advanced-info-tag">COOL_DOWN</code><a id="openCoolDownDetails" class="cool-down-link" href="#cool-down-details">详细档位</a></dt>
+          <dd>指定厂商的温控/亮屏降流档位（0–30 档），各档对应的限流值取决于机型与协议，并非固定电流或温度。设为 0 档仍属于手动覆盖，作用是取消常规温控和亮屏降流（普通有线不加本档限流，PPS、UFCS 放开至表内最高档），但过温、过压、USB 接口保护依然有效；点「恢复默认」才会交回系统选档。开启「充电加速」期间由加速功能接管为 0 档。</dd>
+        </div>
+        <div class="advanced-info-item">
+          <dt><span class="advanced-info-name">限制充电</span><span class="advanced-info-badge">四选一互斥</span></dt>
+          <dd>
+            <p>切换时会自动先解除原有已启用的限制；无论选哪一项，系统状态栏仍可能显示充电图标：</p>
+            <ul class="advanced-info-sublist">
+              <li><strong>无</strong>：取消手动限制，交回厂商正常充电策略。</li>
+              <li><strong>暂停</strong>（<code>mmi_charging_enable</code>）：关闭给电池充电的开关，让外部电源尽量只给主板供电、不再向电池充入电流（外部供电不足时仍可能消耗电池；部分机型仅影响有线充电）。</li>
+              <li><strong>禁止</strong>（<code>WIRED_CHARGE_SUSPEND</code>）：从驱动层强制挂起有线充电输入。</li>
+              <li><strong>旁路</strong>（<code>common/plc</code>）：请求厂商旁路供电模式，由充电器直供主板以减少电池充放发热；能否开启取决于机型支持、供电状态与当前电量。</li>
+            </ul>
+          </dd>
+        </div>
+        <div class="advanced-info-item">
+          <dt><span class="advanced-info-name">电流计采样间隔</span><code class="advanced-info-tag">GAUGE_UPDATE</code></dt>
+          <dd>决定底层电量计在读完一次数据后，间隔多久再发起下一次采样（实际刷新周期还要加上单次读取约 100–200 ms 的耗时），同时影响充放电电流的更新频率；设得过短会略微增加后台唤醒与 ADSP 负载。与设置页的记录采样间隔独立；若开启了「尝试覆盖电流计采样间隔」，启动游戏性能统计或性能监视器时会自动改写此节点。</dd>
+        </div>
+        <div class="advanced-info-item">
+          <dt><span class="advanced-info-name">普通有线电池电流</span><code class="advanced-info-tag">WIRED_FCC</code></dt>
+          <dd>限制普通有线充电（5 V、普通 PD、QC，或快充回落至 5.4 V 以下）时，经充电芯片转换后真正流入电池端的电流。输入 0 解除覆盖；手动修改会自动退出控制中心的「PD20W」。</dd>
+        </div>
+        <div class="advanced-info-item">
+          <dt><span class="advanced-info-name">普通有线输入电流</span><code class="advanced-info-tag">WIRED_ICL</code></dt>
+          <dd>限制普通有线充电时 USB 口从充电器取用的输入电流。由于输入电压（如 9 V）与电池电压（单芯约 4 V、双电芯约 8 V）不同，经转换后两端电流并不相等，不能直接对比。输入 0 解除覆盖；手动修改同样会退出「PD20W」。</dd>
+        </div>
+        <div class="advanced-info-item">
+          <dt><span class="advanced-info-name">PPS 电流</span><code class="advanced-info-tag">PPS_CURR</code></dt>
+          <dd>USB PD PPS 快充模式下的协议电流目标，仅在 PPS 生效时起作用，输入 0 解除覆盖。强制覆盖会压过该节点的厂商温控与安全投票，容易触发底层保护中断快充，日常提速建议优先使用「充电加速」。</dd>
+        </div>
+        <div class="advanced-info-item">
+          <dt><span class="advanced-info-name">UFCS 电流</span><code class="advanced-info-tag">UFCS_CURR</code></dt>
+          <dd>UFCS 融合快充模式下的协议电流目标，仅在 UFCS 生效时起作用，输入 0 解除覆盖。强制覆盖同样会绕过该节点的厂商保护投票，日常建议通过「充电加速」控制。</dd>
+        </div>
+        <div class="advanced-info-item">
+          <dt><span class="advanced-info-name">VOOC 电流</span><code class="advanced-info-tag">VOOC_CURR</code></dt>
+          <dd>VOOC 或 SUPERVOOC 快充模式下的协议电流目标，仅在对应协议生效时起作用，输入 0 解除覆盖。直接固定大电流容易触发电压或温度保护导致断充。</dd>
+        </div>
+        <div class="advanced-info-item">
+          <dt><span class="advanced-info-name">禁用 UFCS</span><code class="advanced-info-tag">UFCS_DISABLE</code></dt>
+          <dd>开启后强制禁用 UFCS 融合快充，适合需要让多协议充电器改走 PPS 或普通 PD 时使用；关闭或恢复默认会交回厂商策略。切换后通常需要重新插拔充电线才会重新协商协议。</dd>
+        </div>
+      </dl>
     </section>
-    <p class="advanced-info-intro">修改在确认时应用一次。输入页的「恢复默认」撤销这一项的手动设置，参数设置右上角的「恢复默认」撤销本页的手动设置。恢复后的值由厂商策略决定。</p>
+
+    <section class="card advanced-info-card" aria-label="生效与恢复说明">
+      <h2>生效与恢复</h2>
+      <p class="advanced-info-lead">手动调整在确认时立即写入驱动并核对是否生效。开启「自动恢复参数」后，后台会在开机自启后及日常运行中定期检查并补写失效项（运行「充电加速」或「PD20W」时会自动避让冲突节点）。</p>
+      <p class="advanced-info-lead">输入弹窗中的「恢复默认」仅撤销当前单项并移出自动恢复列表；参数设置页右上角的「恢复默认」会一并撤销本页所有手动参数与充电限制、关闭「充电加速」（恢复默认 42 °C / 8 A）并退出「PD20W」。由于内核强制投票为全局共享状态，批量恢复也可能解除其他工具在相同节点上的覆盖。</p>
+    </section>
   </div>
 </section>
 <section id="coolDownDetailsPage" class="detail battery-info-panel advanced-page" aria-labelledby="coolDownDetailsTitle" hidden>
@@ -240,7 +350,7 @@
     <div id="legend" class="legend"></div>
     <div id="chartInfo" class="chartinfo" role="status"></div>
     <div class="plotwrap"><canvas id="plot" aria-label="可缩放的充放电曲线" role="img"></canvas><div id="tooltip" class="tooltip" hidden></div></div>
-    <p id="chartHint" class="small">长按图例切换实际刻度；双指缩放、横向拖图、上下滑动页面。</p>
+    <p id="chartHint" class="small">长按图例切换实际刻度；双指缩放、横向拖图、上下滑动页面</p>
   </section>
   <section id="performancePanel" class="chartpanel performance-panel record-detail-section" aria-label="性能曲线" hidden>
     <div class="chartbar"><strong>性能曲线</strong><div><button id="performanceFollow" hidden>实时跟随</button><button id="performanceExport" type="button">导出</button><button id="performanceReset">复位</button><button id="performanceFullscreen">横屏全屏</button><button id="performanceExit" hidden>退出</button></div></div>
@@ -259,7 +369,7 @@
     <div class="record-chart-pages" role="group" aria-label="切换分时图表"><button type="button" data-record-chart="energy" aria-label="耗电图表，第 1 张" aria-pressed="true"><span></span></button><button type="button" data-record-chart="time" aria-label="亮屏时长图表，第 2 张" aria-pressed="false"><span></span></button></div>
   </section>
     <div id="appRows"></div>
-    <p id="appStatsNote" class="small">按使用时段分摊整机耗电，≤1 分钟归入其他。平均功耗仅统计有效数据。</p>
+    <p id="appStatsNote" class="small">按使用时段分摊整机耗电，≤1 分钟归入其他。平均功耗仅统计有效数据</p>
   </section>
   <p id="detailNote" class="footnote"></p>
   </div>
@@ -343,25 +453,24 @@
       <section class="card battery-info-card battery-estimates">
         <div><small>满充容量（battery_fcc）</small><strong data-info="fcc">—</strong></div>
         <div><small>原始满充容量（计算值）</small><strong data-info="rawFcc">—</strong></div>
-        <div><small>估计锁容容量（计算值）</small><strong data-info="lockedCapacity">—</strong></div>
         <div><small>电池健康（battery_soh）</small><strong data-info="soh">—</strong></div>
         <div><small>原始电池健康（计算值）</small><strong data-info="rawSoh">—</strong></div>
         <div><small>电量计截止电压（GAUGE_TERM_VOLTAGE）</small><strong data-info="cutoffMv">—</strong></div>
-        <div><small>浮充电压上限（FV_MAX）</small><strong data-info="floatVoltageMaxMv">—</strong></div>
+        <div><small>浮充电压（FV_MIN）</small><strong data-info="floatVoltageMv">—</strong></div>
         <div class="battery-info-note">
-          <span class="battery-info-note-reference">某些数值可能会与实际有偏差。</span>
-          <span>修改截止电压后可能会不准确，需完成完整循环校准。</span><button id="batteryEstimateInfo" class="battery-estimate-info" type="button" aria-label="查看原始值和估计锁容容量的计算说明" aria-haspopup="dialog">i</button>
+          <span class="battery-info-note-reference">某些数值可能会与实际有偏差，可参考充电记录电流积分</span>
+          <span>修改截止电压后可能会不准确，需完成完整循环校准</span><button id="batteryEstimateInfo" class="battery-estimate-info" type="button" aria-label="查看原始值计算说明" aria-haspopup="dialog">i</button>
         </div>
       </section>
       <section class="card battery-info-card">
         <div><small data-info-label="voltage">电池电压（bcc_parms）</small><strong data-info="voltage">—</strong></div>
         <div><small data-info-label="batteryCurrent">电池电流（bcc_parms）</small><strong data-info="batteryCurrent">—</strong></div>
-        <div><small>充电功率</small><strong data-info="chargingPower">—</strong></div>
+        <div><small>电池功率</small><strong data-info="batteryPower">—</strong></div>
         <div><small>充电协议（charge_type）</small><strong data-info="chargingProtocol">—</strong></div>
         <div><small>USB 输入电压（usb/voltage_now）</small><strong data-info="usbInputVoltage">—</strong></div>
         <div><small data-info-label="targetInputCurrent">目标输入电流</small><strong data-info="targetInputCurrent">—</strong></div>
         <div class="battery-temperature-row">
-          <div><small data-info-label="temperature">电池温度（bcc_parms）</small><strong data-info="temperature">—</strong></div>
+          <div><small>电池温度 / 壳温</small><strong data-info="temperature">— / —</strong></div>
           <button id="openBatteryParameters" class="settings-button" type="button">参数设置</button>
         </div>
       </section>
@@ -390,9 +499,9 @@
     <div class="battery-snapshot-meta"><strong id="batterySnapshotDate">—</strong><small id="batterySnapshotCycles">—</small></div>
     <div id="batterySnapshotTailRm" hidden><small>尾充剩余电量（RM）</small><strong data-history-field="tailRm">—</strong></div>
     <div><small>电池最大化学容量（batt_qmax）</small><strong data-history-field="qmax">—</strong></div>
-    <div><small>满充容量（battery_fcc）</small><strong data-history-field="fcc">—</strong></div><div><small>原始满充容量（计算值）</small><strong data-history-field="rawFcc">—</strong></div><div><small>估计锁容容量（计算值）</small><strong data-history-field="lockedCapacity">—</strong></div><div><small>电池健康（battery_soh）</small><strong data-history-field="soh">—</strong></div><div><small>原始电池健康（计算值）</small><strong data-history-field="rawSoh">—</strong></div>
+    <div><small>满充容量（battery_fcc）</small><strong data-history-field="fcc">—</strong></div><div><small>原始满充容量（计算值）</small><strong data-history-field="rawFcc">—</strong></div><div><small>电池健康（battery_soh）</small><strong data-history-field="soh">—</strong></div><div><small>原始电池健康（计算值）</small><strong data-history-field="rawSoh">—</strong></div>
     <div><small>电量计截止电压（GAUGE_TERM_VOLTAGE）</small><strong data-history-field="cutoffMv">—</strong></div>
-    <div><small>浮充电压上限（FV_MAX）</small><strong data-history-field="floatVoltageMaxMv">—</strong></div>
+    <div><small>浮充电压（FV_MIN）</small><strong data-history-field="floatVoltageMv">—</strong></div>
   </section><p id="batterySnapshotStatus" class="small" role="status"></p></div>
 </section>
 <dialog id="batteryEstimateExplanation" class="battery-explanation" tabindex="-1" aria-labelledby="batteryEstimateTitle">
@@ -402,9 +511,9 @@
   <p>系统显示的容量和健康度，可能加过厂家为当前截止电压设置的补偿。这里尝试把补偿前的数值倒推出来。</p>
   <p><strong>原始电池健康：</strong>找到厂家对应的补偿比例，把显示的健康度按这个比例还原。</p>
   <p><strong>原始满充容量：</strong>根据还原后的健康度，估算当前的容量补偿，再从显示的满充容量里扣掉。</p>
-  <p><strong>未触发补偿时：</strong>命中零偏移档位，或低于最低档且当前未启用最低档补偿时，用读取到的满充容量估算。</p>
+  <p><strong>未触发补偿时：</strong>命中零偏移档位，或低于最低档且当前未启用最低档补偿时，以读取到的满充容量为参考。</p>
   <p><strong>触发补偿时：</strong>按所用档位反推原始满充容量。读取到的满充容量达到上限时，显示原始值的估算下界。</p>
-  <p><strong>估计锁容容量：</strong>用最大化学容量减去满充容量（未补偿时用读取值，已补偿时用原始值），括号内的负百分比表示与最大化学容量的差值比例。</p>
+  <p>100%-1%-100%（完成两次浮充，充电记录显示尾充完成）为一个完整循环校准流程。</p>
   </section>
   <section data-explanation-page="1" hidden>
     <table id="batteryCoefficientTable" class="battery-coefficient-table" hidden><thead><tr><th scope="col">截止电压<br><span>mV</span></th><th scope="col">容量偏移<br><span>mAh</span></th><th scope="col">健康度偏移<br><span>%</span></th></tr></thead><tbody id="batteryCoefficientRows"></tbody></table>
@@ -414,10 +523,10 @@
   </div>
   <div class="battery-explanation-actions"><div class="battery-explanation-nav"><button id="previousBatteryExplanation" type="button" aria-label="上一页" disabled>‹</button><span id="batteryExplanationCounter" aria-live="polite">1 / 2</span><button id="nextBatteryExplanation" type="button" aria-label="下一页">›</button></div><button id="closeBatteryEstimate" type="button">知道了</button></div>
 </dialog>
-<dialog id="gameModeExplanation" class="game-explanation" aria-labelledby="gameModeTitle"><h3 id="gameModeTitle">游戏性能统计</h3><p>用于观察游戏等场景下的性能与耗电变化，结合曲线分析流畅度、温度和功耗表现。开启后生成独立记录，不影响普通充放电统计。</p><p>可在<strong>控制中心添加“游戏性能统计”快捷开关</strong>，无需打开 App，即可开始或结束记录。</p><div class="game-explanation-actions"><button id="closeGameModeInfo" type="button">知道了</button></div></dialog>
+<dialog id="gameModeExplanation" class="game-explanation" aria-labelledby="gameModeTitle"><h3 id="gameModeTitle">游戏性能统计</h3><p>用于观察游戏等场景下的性能与耗电变化，结合曲线分析流畅度、温度和功耗表现。开启后生成独立记录，不影响普通充放电统计</p><p>可在<strong>控制中心添加“游戏性能统计”快捷开关</strong>，无需打开 App，即可开始或结束记录</p><div class="game-explanation-actions"><button id="closeGameModeInfo" type="button">知道了</button></div></dialog>
 <dialog id="gaugeIntervalExplanation" class="game-explanation" aria-labelledby="gaugeIntervalTitle">
   <h3 id="gaugeIntervalTitle">电流计采样间隔覆盖</h3>
-  <p>打开此开关后，启动游戏性能统计或性能监视器时，会尝试将上方的「功耗采样间隔」应用到手机电流计。此功能需要设备提供 OPLUS 的 <code>GAUGE_UPDATE</code> 投票节点。设置成功后，充电和放电时的电流读数都按此间隔更新。</p>
+  <p>打开此开关后，启动游戏性能统计或性能监视器时，会尝试将上方的「功耗采样间隔」应用到手机电流计。此功能需要设备提供 OPLUS 的 <code>GAUGE_UPDATE</code> 投票节点。设置成功后，充电和放电时的电流读数都按此间隔更新</p>
   <div class="game-explanation-actions"><button type="button">知道了</button></div>
 </dialog>
 <dialog id="recordingConfirm" class="recording-confirm" aria-labelledby="recordingConfirmTitle" aria-describedby="recordingConfirmHint"><h3 id="recordingConfirmTitle"></h3><p id="recordingConfirmHint"></p><div class="recording-confirm-actions"><button id="cancelRecording" type="button">取消</button><button id="confirmRecording" type="button">确认</button></div></dialog>
@@ -439,15 +548,15 @@
 </dialog>
 <dialog id="remainingExplanation" class="remaining-explanation" aria-labelledby="remainingExplanationTitle">
   <h3 id="remainingExplanationTitle">剩余能量与时长</h3>
-  <p>剩余能量：用当前剩余容量，乘以按当前电压和预设关系表估算的后续平均电压。</p>
-  <p>亮屏时长：用剩余能量，除以本条记录的亮屏平均功耗。后续使用强度变化，实际时长也会变化。</p>
+  <p>剩余能量：用当前剩余容量，乘以按当前电压和预设关系表估算的后续平均电压</p>
+  <p>亮屏时长：用剩余能量，除以本条记录的亮屏平均功耗。后续使用强度变化，实际时长也会变化</p>
   <div class="remaining-explanation-actions"><button id="closeRemainingExplanation" type="button">知道了</button></div>
 </dialog>
-<dialog id="batteryHistoryRecordConfirm" class="recording-confirm" aria-labelledby="batteryHistoryRecordTitle" aria-describedby="batteryHistoryRecordHint"><h3 id="batteryHistoryRecordTitle">是否手动记录电池信息？</h3><p id="batteryHistoryRecordHint">尾充完成时会自动记录较精确的数值。</p><div class="recording-confirm-actions"><button id="batteryHistoryRecordCancel" type="button">取消</button><button id="batteryHistoryRecordApply" type="button">确认</button></div></dialog>
-<dialog id="batteryHistoryDelete"><h3>删除此历史记录？</h3><p>将删除这条电池快照，充放电记录不受影响。删除后无法恢复。</p><p id="batteryHistoryDeleteStatus" role="status"></p><div class="dialogbuttons"><button id="batteryHistoryDeleteCancel" type="button">取消</button><button id="batteryHistoryDeleteApply" type="button">删除</button></div></dialog>
+<dialog id="batteryHistoryRecordConfirm" class="recording-confirm" aria-labelledby="batteryHistoryRecordTitle" aria-describedby="batteryHistoryRecordHint"><h3 id="batteryHistoryRecordTitle">是否手动记录电池信息？</h3><p id="batteryHistoryRecordHint">尾充完成时会自动记录较精确的数值</p><div class="recording-confirm-actions"><button id="batteryHistoryRecordCancel" type="button">取消</button><button id="batteryHistoryRecordApply" type="button">确认</button></div></dialog>
+<dialog id="batteryHistoryDelete"><h3>删除此历史记录？</h3><p>将删除这条电池快照，充放电记录不受影响。删除后无法恢复</p><p id="batteryHistoryDeleteStatus" role="status"></p><div class="dialogbuttons"><button id="batteryHistoryDeleteCancel" type="button">取消</button><button id="batteryHistoryDeleteApply" type="button">删除</button></div></dialog>
 <dialog id="usageDeleteConfirm" aria-labelledby="usageDeleteTitle" aria-describedby="usageDeleteText"><h3 id="usageDeleteTitle"></h3><p id="usageDeleteText"></p><div class="dialogbuttons"><button id="usageDeleteCancel" type="button">取消</button><button id="usageDeleteApply" class="danger" type="button">删除</button></div></dialog>
-<dialog id="confirm"><h3>删除此记录？</h3><p id="confirmText">曲线和应用统计将删除，无法恢复。</p><div class="dialogbuttons"><button id="cancelDelete">取消</button><button id="confirmDelete" class="danger">删除</button></div></dialog>
+<dialog id="confirm"><h3>删除此记录？</h3><p id="confirmText">曲线和应用统计将删除，无法恢复</p><div class="dialogbuttons"><button id="cancelDelete">取消</button><button id="confirmDelete" class="danger">删除</button></div></dialog>
 <div id="appEnergyTip" class="app-energy-tip" role="status" hidden></div>
 <div id="toast" role="status" hidden></div>
-<script type="module" src="app.js?v=acol-2.2s-gamepad-detail"></script>
+<script type="module" src="app.js"></script>
 </body></html>

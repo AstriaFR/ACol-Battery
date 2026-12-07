@@ -1,4 +1,4 @@
-import{longPressFeedback}from'./record-display.js?v=acol-2.2s';
+import{longPressFeedback}from'./record-display.js';
 
 export function installMonitorOrder(list,canReorder,onReorder){
   const scroller=list.closest('.page-scroll');

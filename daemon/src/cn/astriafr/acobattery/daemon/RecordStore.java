@@ -9,6 +9,7 @@ import static cn.astriafr.acobattery.daemon.BatteryService.*;
 /** One shared connection: lifecycle transactions remain owned by the recorder. */
 final class RecordStore {
     static final int SCHEMA_VERSION=16;
+    private static final int RECORD_PAGE_SIZE=30;
     static final String SAMPLING_DEFAULTS_MIGRATION="sampling_defaults_14184";
     final SQLiteDatabase db;
     long rangeId=-1,rangeEnd=-1,rangeCount;
@@ -28,6 +29,9 @@ final class RecordStore {
         db.execSQL("CREATE TABLE IF NOT EXISTS performance_profiles(session INTEGER PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,meta TEXT NOT NULL)");
         db.execSQL("CREATE TABLE IF NOT EXISTS battery_history(id INTEGER PRIMARY KEY AUTOINCREMENT,source_session INTEGER UNIQUE NOT NULL,completed_wall INTEGER NOT NULL,cycles INTEGER,snapshot TEXT)");
         db.execSQL("CREATE TABLE IF NOT EXISTS battery_history_deleted(source_session INTEGER PRIMARY KEY) WITHOUT ROWID");
+    }
+    static String runtimeValue(SQLiteDatabase db,String key){
+        try(Cursor c=db.rawQuery("SELECT value FROM runtime WHERE key=?",new String[]{key})){return c.moveToFirst()?c.getString(0):"";}
     }
     void upgrade()throws IOException{
         SafeDatabase.requireSupportedVersion(db);
@@ -96,7 +100,7 @@ final class RecordStore {
     JSONObject recordBatteryHistory(JSONObject info,long wall)throws Exception {
         JSONObject snapshot=BatteryHistorySnapshot.capture(info);
         boolean available=false;
-        for(String key:new String[]{"cycles","qmax","fcc","soh","cutoffMv","floatVoltageMaxMv"})if(!snapshot.isNull(key)){available=true;break;}
+        for(String key:new String[]{"cycles","qmax","fcc","soh","cutoffMv","floatVoltageMv"})if(!snapshot.isNull(key)){available=true;break;}
         if(!available)throw new IOException("当前电池信息暂不可用，请稍后重试。");
         Integer cycles=integer(snapshot.opt("cycles").toString());long id;
         db.beginTransaction();try{
@@ -116,16 +120,20 @@ final class RecordStore {
         return new JSONObject().put("id",id).put("completed_wall",wall).put("cycles",jsonValue(cycles)).put("snapshot",snapshot);
     }
     JSONObject performancePoints(long id,long cursor,int requestedLimit)throws Exception{
-        JSONObject out=new JSONObject().put("ok",true);long end;
-        try(Cursor c=db.rawQuery("SELECT end_elapsed-start_elapsed,active,performance_seconds FROM sessions WHERE id=?",new String[]{""+id})){
-            if(!c.moveToFirst())throw new IOException("记录不存在或已删除");end=c.getLong(0);out.put("active",c.getInt(1)!=0).put("intervalMs",Math.round(c.getDouble(2)*1000));
-        }
-        try(Cursor c=db.rawQuery("SELECT meta FROM performance_profiles WHERE session=?",new String[]{""+id})){
-            out.put("meta",c.moveToFirst()?new JSONObject(c.getString(0)):JSONObject.NULL);
+        JSONObject out=new JSONObject().put("ok",true);long end,through;
+        // Keep the profile and the latest eligible sample in the same SQLite read snapshot.
+        try(Cursor c=db.rawQuery("SELECT s.end_elapsed-s.start_elapsed,s.active,s.performance_seconds,p.meta,"
+            +"(SELECT MAX(x) FROM performance_samples WHERE session=s.id) "
+            +"FROM sessions s LEFT JOIN performance_profiles p ON p.session=s.id WHERE s.id=?",new String[]{""+id})){
+            if(!c.moveToFirst())throw new IOException("记录不存在或已删除");
+            end=c.getLong(0);through=c.isNull(4)?-1:c.getLong(4);
+            out.put("active",c.getInt(1)!=0).put("intervalMs",Math.round(c.getDouble(2)*1000))
+                .put("meta",c.isNull(3)?JSONObject.NULL:new JSONObject(c.getString(3)));
         }
         JSONArray points=new JSONArray(),walls=new JSONArray();long after=Math.max(0,cursor)-1;boolean more=false;
         int limit=Math.max(1,Math.min(8000,requestedLimit));
-        try(Cursor c=db.rawQuery("SELECT x,data,wall FROM performance_samples WHERE session=? AND x>? ORDER BY x LIMIT ?",new String[]{""+id,""+after,""+(limit+1)})){
+        try(Cursor c=db.rawQuery("SELECT x,data,wall FROM performance_samples WHERE session=? AND x>? AND x<=? ORDER BY x LIMIT ?",
+            new String[]{""+id,""+after,""+through,""+(limit+1)})){
             while(c.moveToNext()){
                 if(points.length()==limit){more=true;break;}
                 end=Math.max(end,c.getLong(0));points.put(new JSONArray(c.getString(1)));after=c.getLong(0);
@@ -181,7 +189,10 @@ final class RecordStore {
     }
     /** Full-record bounds keep vertical scales stable when the time window changes. */
     void signalRanges(JSONObject out,long id,long from,long to,boolean charge)throws Exception {
-        if(rangeId==id&&rangeValues!=null){
+        signalRanges(out,id,from,to,charge,true);
+    }
+    void signalRanges(JSONObject out,long id,long from,long to,boolean charge,boolean cache)throws Exception {
+        if(cache&&rangeId==id&&rangeValues!=null){
             long count=rangeCount;
             if(from>0||to<rangeEnd)try(Cursor c=db.rawQuery("SELECT COUNT(*) FROM samples WHERE session=? AND x>=? AND x<=?",new String[]{""+id,""+from,""+to})){
                 c.moveToFirst();count=c.getLong(0);
@@ -208,7 +219,7 @@ final class RecordStore {
                 for(int j=0;j<2;j++){int column=3+i*2+j;bounds.put(c.isNull(column)?JSONObject.NULL:c.getDouble(column));}
                 ranges.put(keys[i].equals("memory_used")?"ram":keys[i].equals("memory_total")?"ramTotal":keys[i],bounds);
             }
-            rangeId=id;rangeEnd=c.isNull(2)?-1:c.getLong(2);rangeCount=c.getLong(0);rangeValues=ranges;
+            if(cache){rangeId=id;rangeEnd=c.isNull(2)?-1:c.getLong(2);rangeCount=c.getLong(0);rangeValues=ranges;}
         }
         out.put("ranges",ranges);
     }
@@ -234,72 +245,6 @@ final class RecordStore {
             "AND x<=sessions.end_elapsed-sessions.start_elapsed ORDER BY x DESC LIMIT 1) END AS end_wall "+
             "FROM sessions WHERE id=?",new String[]{""+id});
         return records.optJSONObject(0);
-    }
-    /** Union of per-bucket extrema across all five signals; endpoints and gaps are retained. */
-    JSONArray points(long id,long from,long to,int budget,boolean rawPreview)throws Exception {
-        long end;
-        try(Cursor c=db.rawQuery("SELECT MAX(x) FROM samples WHERE session=?",new String[]{""+id})){c.moveToFirst();end=c.isNull(0)?1:c.getLong(0);}
-        to=Math.min(to,end+1);long width=Math.max(1,(to-from)/Math.max(1,budget/16));
-        long queryFrom=from,queryTo=to;
-        // Keep the nearest eligible sample outside either edge so a zoom window
-        // between two discharge samples can still draw their connecting segment.
-        String eligible=rawPreview?"1":"(interval_ms IS NULL OR interval_ms>=20000)";
-        try(Cursor c=db.rawQuery("SELECT (SELECT x FROM samples WHERE session=? AND x<? AND "+eligible+" ORDER BY x DESC LIMIT 1),(SELECT x FROM samples WHERE session=? AND x>? AND "+eligible+" ORDER BY x LIMIT 1)",
-                new String[]{""+id,""+from,""+id,""+to})) {
-            c.moveToFirst();if(!c.isNull(0))queryFrom=c.getLong(0);if(!c.isNull(1))queryTo=c.getLong(1);
-        }
-        JSONArray result=new JSONArray();TreeMap<Long,double[]> bucket=new TreeMap<>();
-        double[][] lo=new double[7][],hi=new double[7][];long group=-1;double[] first=null,last=null;
-        String columns="SELECT x,rm,pct,current,voltage,power,quality,interval_ms,cell1,cell2,temp,online,wall,memory_used,memory_total FROM samples WHERE session=?1";
-        String query=columns+" AND x BETWEEN ?2 AND ?3";
-        if(!rawPreview&&(queryFrom>0||queryTo<end)){
-            // Missing samples near the viewport cannot hide a valid connector farther out.
-            StringJoiner neighbors=new StringJoiner(",");
-            for(String signal:new String[]{"voltage IS NOT NULL","power BETWEEN 0 AND 15"}){
-                String neighbor="(SELECT x FROM samples WHERE session=?1 AND "+eligible+" AND "+signal;
-                if(queryFrom>0)neighbors.add(neighbor+" AND x<?2 ORDER BY x DESC LIMIT 1)");
-                if(queryTo<end)neighbors.add(neighbor+" AND x>?3 ORDER BY x LIMIT 1)");
-            }
-            query+=" UNION ALL "+columns+" AND x IN ("+neighbors+")";
-        }
-        try(Cursor c=db.rawQuery(query+" ORDER BY x",new String[]{""+id,""+queryFrom,""+queryTo})) {
-            while(c.moveToNext()) {
-                double[] point=new double[16];for(int i=0;i<11;i++)point[i]=c.isNull(i)?Double.NaN:c.getDouble(i);
-                point[11]=Double.NaN;point[12]=c.isNull(11)?Double.NaN:c.getDouble(11);point[13]=c.isNull(12)?Double.NaN:c.getLong(12);
-                point[14]=c.isNull(13)?Double.NaN:c.getDouble(13);point[15]=c.isNull(14)?Double.NaN:c.getDouble(14);
-                if(!rawPreview&&Core.finite(point[7])&&point[7]<20000)continue;
-                if(!rawPreview&&(point[5]>15||point[5]<0))point[5]=Double.NaN;
-                long g=((long)point[0]-from)/width;
-                if(first!=null&&g!=group) {flushBucket(result,bucket,first,last,lo,hi);bucket.clear();Arrays.fill(lo,null);Arrays.fill(hi,null);first=last=null;}
-                group=g;if(first==null)first=point;
-                if(last!=null) {
-                    boolean split=((int)point[6]&Core.REBOOT_GAP)!=0;
-                    for(int i=1;i<=5;i++)if(Core.finite(last[i])!=Core.finite(point[i])){split=true;break;}
-                    if(Core.finite(last[10])!=Core.finite(point[10]))split=true;
-                    if(Core.finite(last[14])!=Core.finite(point[14]))split=true;
-                    if(rawPreview&&(Double.compare(last[12],point[12])!=0
-                        ||(((int)last[6]^(int)point[6])&(Core.UNCLASSIFIED_CELLS|Core.GAME_ENERGY_DISABLED))!=0
-                        ||Math.abs((point[13]-last[13])-(point[0]-last[0]))>2000))split=true;
-                    if(split){bucket.put((long)last[0],last);bucket.put((long)point[0],point);}
-                }
-                last=point;
-                for(int i=0;i<7;i++){
-                    int column=i<5?i+1:i==5?10:14;
-                    if(Core.finite(point[column])){
-                        if(lo[i]==null||point[column]<lo[i][column])lo[i]=point;
-                        if(hi[i]==null||point[column]>hi[i][column])hi[i]=point;
-                    }
-                }
-                if(((int)point[6]&3)!=0)bucket.put((long)point[0],point);
-            }
-        }
-        if(first!=null)flushBucket(result,bucket,first,last,lo,hi);return result;
-    }
-    static void flushBucket(JSONArray out,TreeMap<Long,double[]> rows,double[] first,double[] last,double[][] lo,double[][] hi)throws JSONException {
-        if(first==null)return;
-        rows.put((long)first[0],first);rows.put((long)last[0],last);
-        for(int i=0;i<lo.length;i++){if(lo[i]!=null)rows.put((long)lo[i][0],lo[i]);if(hi[i]!=null)rows.put((long)hi[i][0],hi[i]);}
-        for(double[] p:rows.values()){JSONArray row=new JSONArray();for(double v:p)row.put(Core.finite(v)?v:JSONObject.NULL);out.put(row);}
     }
     void updateRanges(long session,long startElapsed,int state,boolean gameContext,Core.Reading previous,Core.Reading r,double recordedPower,int metrics)throws Exception {
         long x=r.elapsed-startElapsed;if(rangeId!=session||x<=rangeEnd||rangeValues==null)return;
@@ -329,25 +274,38 @@ final class RecordStore {
         return o.put("ids",existing).put("records",identities);
     }
     JSONObject list(JSONArray p,int hidePct,long settingsVersion)throws Exception{JSONObject o=new JSONObject().put("ok",true);
-        boolean all=p.optString(0,"0").equals("1"),continuation=p.length()>5;
+        boolean all=p.optString(0,"0").equals("1"),favorites=p.length()==8;
+        boolean continuation=p.length()>5&&(!favorites||p.getLong(1)!=0);
+        long expected=p.length()>5?p.getLong(5):0;
         o.put("listVersion",settingsVersion);
-        if(continuation&&p.getLong(5)!=settingsVersion)return o.put("listChanged",true);
+        if((continuation||favorites&&expected!=0)&&expected!=settingsVersion)return o.put("listChanged",true);
         int year=p.optInt(2,0),month=p.optInt(3,0);long from=0,to=0;
         if(year>=1970&&year<=9999&&month>=1&&month<=12){
             Calendar c=Calendar.getInstance();c.clear();c.set(year,month-1,1,0,0,0);from=c.getTimeInMillis();c.add(Calendar.MONTH,1);to=c.getTimeInMillis();
         }
         String filter=RecordFilter.where(all,hidePct,p.optInt(4,0),from,to);
+        String[] filterArgs=new String[0];
+        if(favorites){
+            String ids=p.getString(7);
+            if(!RecordFilter.validFavoriteIds(ids))throw new IOException("收藏记录参数无效");
+            filterArgs=ids.split(",");
+            filter+=(filter.isEmpty()?" WHERE ":" AND ")+"id IN ("+String.join(",",Collections.nCopies(filterArgs.length,"?"))+")";
+        }
         String select="SELECT *,ABS(pct_end-pct_start) AS delta_pct FROM sessions";
+        int count=filterArgs.length;
+        String[] pageArgs=Arrays.copyOf(filterArgs,count+(continuation?3:1));
         if(continuation){
             long before=p.getLong(1);int rank=p.getInt(6);
             if(before<=0||rank<0||rank>2)throw new IOException("记录分页游标无效");
             String pageFilter=filter+(filter.isEmpty()?" WHERE ":" AND ")+RecordOrder.AFTER;
-            o.put("records",rows(select+pageFilter+RecordOrder.SQL+" LIMIT 40",new String[]{""+rank,""+rank,""+before}));
+            pageArgs[count]=""+rank;pageArgs[count+1]=""+rank;pageArgs[count+2]=""+before;
+            o.put("records",rows(select+pageFilter+RecordOrder.SQL+" LIMIT "+RECORD_PAGE_SIZE,pageArgs));
         }else{
             int offset=Math.max(0,Math.min(1_000_000,p.optInt(1,0)));
-            o.put("records",rows(select+filter+RecordOrder.SQL+" LIMIT 40 OFFSET ?",new String[]{""+offset}));
+            pageArgs[count]=""+offset;
+            o.put("records",rows(select+filter+RecordOrder.SQL+" LIMIT "+RECORD_PAGE_SIZE+" OFFSET ?",pageArgs));
         }
-        try(Cursor c=db.rawQuery("SELECT COUNT(*) FROM sessions"+filter,null)){c.moveToFirst();o.put("total",c.getInt(0));}
+        try(Cursor c=db.rawQuery("SELECT COUNT(*) FROM sessions"+filter,filterArgs)){c.moveToFirst();o.put("total",c.getInt(0));}
         try(Cursor c=db.rawQuery("SELECT COUNT(*) FROM sessions",null)){c.moveToFirst();o.put("totalRecords",c.getInt(0));}return o;
     }
     JSONObject history(String action,JSONArray p)throws Exception{JSONObject o=new JSONObject().put("ok",true);
@@ -362,9 +320,11 @@ final class RecordStore {
                     Double fccAbove=BatteryHistorySnapshot.fccLowerBound(saved);
                     Double fcc=fccAbove==null?BatteryHistorySnapshot.trustedFcc(saved):null;
                     double qmax=saved.optDouble("qmax",Double.NaN),tailRm=saved.optDouble("tailRm",Double.NaN);
+                    double designCapacity=saved.optDouble("designCapacity",Double.NaN);
                     values.put(new JSONObject().put("id",last).put("wall",c.isNull(1)?JSONObject.NULL:c.getLong(1)).put("cycles",c.isNull(2)?JSONObject.NULL:c.getLong(2))
                         .put("qmax",qmax>0&&Double.isFinite(qmax)?qmax:JSONObject.NULL).put("fcc",fcc==null?JSONObject.NULL:fcc)
-                        .put("fccAbove",fccAbove==null?JSONObject.NULL:fccAbove).put("tailRm",tailRm>0&&Double.isFinite(tailRm)?tailRm:JSONObject.NULL));
+                        .put("fccAbove",fccAbove==null?JSONObject.NULL:fccAbove).put("tailRm",tailRm>0&&Double.isFinite(tailRm)?tailRm:JSONObject.NULL)
+                        .put("designCapacity",designCapacity>0&&Double.isFinite(designCapacity)?designCapacity:JSONObject.NULL));
                 }
             }
             return o.put("items",values).put("through",through).put("nextAfter",more?last:JSONObject.NULL);

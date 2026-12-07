@@ -29,10 +29,10 @@ export function createGameMetricsPage(api){
       button.setAttribute('aria-pressed',String(Number(button.value)===(singleLayer?0:Number(saved.taskFpsCallback))));
     }
   }
-  async function request(action,...args){
+  async function request(read){
     if(pending)await pending;
     status.hidden=true;
-    pending=api(action,...args).then(result=>{saved=result;},error=>{
+    pending=read().then(result=>{saved=result;},error=>{
       status.textContent=error.message;
       status.hidden=false;
     });
@@ -44,19 +44,20 @@ export function createGameMetricsPage(api){
     if(!saved||pending)return;
     const group=input.dataset.gameMetric,bit=Number(input.value);
     const next={...saved,[group]:gameMetricSelection(group,saved[group],bit,input.checked)};
-    request('set_game_metrics',next.battery,next.performance);
+    request(()=>api('set_game_metrics',next.battery,next.performance));
   };
   for(const button of sources)button.onclick=()=>{
     if(!saved||pending||button.disabled||Number(button.value)===Number(saved.taskFpsCallback))return;
-    request('set_game_metrics',saved.battery,saved.performance,Number(button.value));
+    request(()=>api('set_game_metrics',saved.battery,saved.performance,Number(button.value)));
   };
   return {
     get active(){return !root.hidden;},
-    open(){
+    get busy(){return !!pending;},
+    open(initial=null){
       if(!root.hidden)return;
       root.hidden=false;
       saved=null;
-      request('game_metrics');
+      return request(()=>initial??api('game_metrics'));
     },
     close(){root.hidden=true;}
   };

@@ -1,0 +1,9 @@
+<resources>
+  <style name="AcolLaunch" parent="@android:style/Theme.Material.Light.NoActionBar">
+    <item name="android:windowSplashScreenBackground">@color/acol_launch_surface</item>
+    <item name="android:windowBackground">@color/acol_launch_surface</item>
+    <item name="android:windowLightStatusBar">@bool/acol_light_bars</item>
+    <item name="android:windowLightNavigationBar">@bool/acol_light_bars</item>
+    <item name="android:enforceNavigationBarContrast">false</item>
+  </style>
+</resources>

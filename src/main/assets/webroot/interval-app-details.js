@@ -1,4 +1,4 @@
-import{IntervalAppCache}from'./interval-app-cache.js?v=acol-2.2s';
+import{IntervalAppCache}from'./interval-app-cache.js';
 /** Preload saved interval application names; inspecting never starts an IPC request. */
 export class IntervalAppDetails{
   constructor(chart,api,getRecord,cache=new IntervalAppCache()){this.chart=chart;this.api=api;this.getRecord=getRecord;this.cache=cache;this.records=new Map();this.deleted=new Set();chart.onInspect=row=>this.inspect(row);}

@@ -47,12 +47,12 @@ export function createMonitorAppearancePage(api,keypad){
       button.setAttribute('aria-pressed',String(!button.disabled&&Number(button.value)===saved[index]));
     }
   }
-  async function request(action,args=[]){
+  async function request(action,args=[],initial=null){
     if(pending)await pending.catch(()=>{});
     metricOrder.cancel();
     controls.disabled=reset.disabled=true;
     message('');
-    const work=api(action,...args);
+    const work=initial??api(action,...args);
     pending=work;
     try{const result=await work;fill(result.values,result.order);}
     catch(error){
@@ -112,12 +112,11 @@ export function createMonitorAppearancePage(api,keypad){
   }
   return {
     get active(){return !root.hidden;},
-    open(){
+    get busy(){return !!pending;},
+    open(initial=null){
       if(!root.hidden)return;
       root.hidden=false;
-      request('monitor_appearance').then(()=>{
-        if(history.state?.page==='monitor-appearance')handleHistory(history.state);
-      }).catch(()=>{});
+      return request('monitor_appearance',[],initial).catch(()=>{});
     },
     handleHistory,
     close(){

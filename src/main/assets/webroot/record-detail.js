@@ -1,52 +1,68 @@
-import{Chart,seriesFor,valid,duration,chartRangeGrowth}from'./chart.js?v=acol-2.2s';
-import{IntervalAppDetails}from'./interval-app-details.js?v=acol-2.2s';
-import{ScreenOffOverlay}from'./screen-off-overlay.js?v=acol-2.2s';
-import{PerformancePanel}from'./performance-panel.js?v=acol-2.2s-gamepad-temp';
-import{DEFAULT_SETTINGS}from'./config.js?v=acol-2.2s';
-import{remainingEstimate,remainingTime,canEstimateRemaining}from'./estimate.js?v=acol-2.2s';
-import{loadSelection,saveSelection,isFavoriteRecord,toggleFavoriteRecord}from'./preferences.js?v=acol-2.2s';
-import{capacityChange,capacityFlow,recordCells,recordFast,recordIsLive,renderRecordHeading,fmt,pad2,reasons,el,longPressFeedback}from'./record-display.js?v=acol-2.2s';
-import{createRecordDrain}from'./record-usage.js?v=acol-2.2s';
-import{bindExport,recordCsv}from'./chart-export.js?v=acol-2.2s';
-import{DETAIL_WATCH_MODE,SUMMARY_WATCH_MODE}from'./live-channel.js?v=acol-2.2s';
+import{Chart,seriesFor,valid,duration,chartRangeGrowth}from'./chart.js';
+import{IntervalAppDetails}from'./interval-app-details.js';
+import{ScreenOffOverlay}from'./screen-off-overlay.js';
+import{PerformancePanel}from'./performance-panel.js';
+import{DEFAULT_SETTINGS}from'./config.js';
+import{remainingEstimate,remainingTime,canEstimateRemaining}from'./estimate.js';
+import{loadSelection,saveSelection,isFavoriteRecord,toggleFavoriteRecord}from'./preferences.js';
+import{capacityChange,capacityFlow,recordCells,recordFast,recordIsLive,renderRecordHeading,fmt,pad2,reasons,el,longPressFeedback}from'./record-display.js';
+import{createRecordDrain}from'./record-usage.js';
+import{bindExport,recordCsv}from'./chart-export.js';
+import{DETAIL_WATCH_MODE,SUMMARY_WATCH_MODE}from'./live-channel.js';
 import{ChargeIntegralCache}from'./charge-integral.js';
+import{fullRecordEnd,previewBudget,readRecordDetail,startPageRead}from'./record-detail-data.js';
+export{readRecordDetail}from'./record-detail-data.js';
 const $=id=>document.getElementById(id);
-const fullRecordEnd=Number.MAX_SAFE_INTEGER,previewBudget=1200;
 const dischargeRebase=128;
 
-export async function readRecordDetail(api,id,from,to,budget,cancelled=()=>false,preview=false){
-  const action=preview?'detail_preview':'detail';
-  let data=await api(action,id,from,to,budget);if(cancelled())return null;
-  const points=[...data.points],end=Math.min(to,data.record.end_elapsed-data.record.start_elapsed);
-  while(valid(data.nextAfter)){
-    const page=await api('detail',id,from,end,budget,data.nextAfter);if(cancelled())return null;
-    points.push(...page.points);data={...data,nextAfter:page.nextAfter};
-  }
-  return{...data,points};
-}
 /** Owns the opened record, chart lifecycle, live cursor and presentation. */
 export function createRecordDetail(options){
   const{api,liveChannel,toast,fullScreen,readAppIcons,beforeOpen,onShow,onRefresh,onSettings,onFavoriteChange}=options;
   let detail=null,activeId=null,request=0,detailBusy=0,zoomTimer,expanded=false,fullscreenAnchor=null;
-  let followLive=false,followSpan=null,streamId=null,streamAfter=0,streamPoints=[],streamPreview=false,reversePlot=false;
+  let followLive=false,followSpan=null,streamId=null,streamAfter=-1,streamPoints=[],streamPreview=false,reversePlot=false;
   let followRedrawPending=false;
   let lastStatus=null,uiSettings={...DEFAULT_SETTINGS},bound=false;
   const chargeCache=new ChargeIntegralCache();
-  let chargeEntry=null;
+  let chargeEntry=null,openingScreenOff=null;
   const chart=new Chart($('plot'),$('tooltip'),()=>scheduleZoom());
   const intervalAppDetails=new IntervalAppDetails(chart,api,()=>detail&&!detail.loading?detail.record:null);
   const screenOffOverlay=new ScreenOffOverlay(chart,api,()=>!document.hidden&&!$('detail').hidden,message=>toast(message));
   let performancePanel;
-  const drain=createRecordDrain(api,{getData:()=>detail,readAppIcons,onSettled:result=>{
-    if(!detail)return;
-    liveChannel.settle(detail.record,result);
-    detail={...detail,apps:result.apps,drainSummary:result.drainSummary,statsVersion:result.statsVersion,statsEpoch:result.statsEpoch,usagePending:result.usagePending,record:{...detail.record,app_revision:result.appRevision??detail.record.app_revision}};
-    renderApps(detail);intervalAppDetails.preload(detail.record,detail.statsVersion);screenOffOverlay.update(detail.record,detail.statsVersion);
-  }});
+  const drain=createRecordDrain(api,{getData:()=>detail,readAppIcons,onSettled:applyUsage});
   chart.onInteract=()=>pauseFollowing();
   const readDetail=(...args)=>readRecordDetail(api,...args);
   const schedulePoll=()=>onRefresh();
-  const renderApps=data=>drain.render(data,chart.energyScaleWh()),hideAppEnergyTip=()=>drain.hideTip();
+  const renderApps=data=>{
+    if(data.usageLoading){$('apps').hidden=true;return;}
+    drain.render(data,data.loading?null:chart.energyScaleWh());
+  };
+  const hideAppEnergyTip=()=>drain.hideTip();
+  function olderUsage(data,epoch,version,revision){
+    return data.statsEpoch===epoch&&(valid(revision)&&revision<data.record.app_revision||
+      Array.isArray(data.apps)&&version<data.statsVersion);
+  }
+  function mergeUsage(data,result){
+    return {...data,usageLoading:false,apps:result.apps,drainSummary:result.drainSummary,statsVersion:result.statsVersion,
+      statsEpoch:result.statsEpoch,usagePending:result.usagePending,
+      record:{...data.record,app_revision:result.appRevision??data.record.app_revision}};
+  }
+  function applyUsage(result,id=detail?.record.id){
+    if(!detail||detail.record.id!==id)return;
+    if(olderUsage(detail,result.statsEpoch,result.statsVersion,result.appRevision)){
+      if(detail.usageLoading){
+        detail={...detail,usageLoading:false,usagePending:true};
+        renderApps(detail);
+      }
+      return;
+    }
+    liveChannel.settle(detail.record,result);
+    detail=mergeUsage(detail,result);
+    renderApps(detail);
+    if(!detail.loading){
+      intervalAppDetails.preload(detail.record,detail.statsVersion);
+      screenOffOverlay.update(detail.record,detail.statsVersion);
+    }
+  }
   function hasRemainingMetrics(){return !!detail?.record.active&&detail.record.kind==='discharge';}
   function clearRemaining(){
     if($('remainingWh'))$('remainingWh').textContent='—';if($('remainingTime'))$('remainingTime').textContent='—';
@@ -98,7 +114,11 @@ export function createRecordDetail(options){
     const record=data.record;
     chart.readRawInspection=data.preview?async(from,to,x)=>(await api('detail_sample',record.id,from,to,x)).sample:null;
     chart.set(data.points,Math.max(1,record.end_elapsed-record.start_elapsed),view,{kind:record.kind,cellCount:recordCells(record),highDesignCapacity:data.highDesignCapacity,fast:recordFast(record),recordId:record.id,startWall:record.start_wall,ranges:data.ranges??{},live,appendOnly:data.points===streamPoints});
-    if(!data.loading){intervalAppDetails.preload(record,data.statsVersion);screenOffOverlay.update(record,data.statsVersion);renderApps(data);}
+    if(!data.loading){
+      intervalAppDetails.preload(record,data.statsVersion);
+      screenOffOverlay.update(record,data.statsVersion,openingScreenOff);openingScreenOff=null;
+      renderApps(data);
+    }
     renderChartInfo();renderFollow();
   }
   function renderChartInfo(){
@@ -124,11 +144,13 @@ export function createRecordDetail(options){
     finally{detailBusy--;schedulePoll(0);}
   }
   async function loadCurve(id,from,to,token,apply){
-    const data=await readDetail(id,from,to,previewBudget,()=>!current(token,id),false);
+    const data=await readDetail(id,from,to,previewBudget,()=>!current(token,id));
     if(data)apply(data);
   }
   async function close(){
-    chargeEntry=null;
+    const token=++request;
+    clearTimeout(zoomTimer);
+    chargeEntry=openingScreenOff=null;
     intervalAppDetails.pause();
     screenOffOverlay.close();
     drain.close();
@@ -136,12 +158,12 @@ export function createRecordDetail(options){
     clearRemaining();
     hideAppEnergyTip();
     if(expanded)await toggleFullscreen(false);
-    ++request;clearTimeout(zoomTimer);
-    activeId=null;detail=null;streamId=null;streamPoints=[];streamAfter=0;streamPreview=false;followLive=false;followRedrawPending=false;chart.clearInspect();
+    if(token!==request)return;
+    activeId=null;detail=null;streamId=null;streamPoints=[];streamAfter=-1;streamPreview=false;followLive=false;followRedrawPending=false;chart.clearInspect();
     $('detail').hidden=true;
   }
-  async function openDetail(id,record){
-    chargeEntry=null;
+  async function openDetail(id,record,reads=null){
+    chargeEntry=openingScreenOff=null;
     intervalAppDetails.pause();
     screenOffOverlay.close();
     beforeOpen();
@@ -149,18 +171,50 @@ export function createRecordDetail(options){
     performancePanel?.close();
     clearRemaining();hideAppEnergyTip();
     clearTimeout(zoomTimer);
-    const token=++request;activeId=id;detail=null;streamId=null;streamPoints=[];streamAfter=0;streamPreview=false;followLive=false;followRedrawPending=false;reversePlot=false;detailBusy++;
+    const token=++request;activeId=id;detail=null;streamId=null;streamPoints=[];streamAfter=-1;streamPreview=false;followLive=false;followRedrawPending=false;reversePlot=false;detailBusy++;
+    let usageStarted=false,usage=null,usageFailed=false;
+    const prepare=r=>{
+      if(!reads)return;
+      if(r.kind==='charge'){scheduleChargeIntegral(r,true);return;}
+      if(r.kind!=='discharge')return;
+      if(recordFast(r)){
+        performancePanel??=new PerformancePanel(api);
+        performancePanel.open(r,reads.performance);
+      }else if(!openingScreenOff)openingScreenOff=reads.screenOff??startPageRead(api('screen_off_spans',id));
+      if(usageStarted)return;
+      usageStarted=true;
+      (reads.usage??api('settle_usage',id)).then(result=>{
+        if(!current(token,id))return;
+        usage=result;
+        applyUsage(result,id);
+      },()=>{
+        if(!current(token,id))return;
+        usageFailed=true;
+        if(detail?.usageLoading){
+          detail={...detail,usageLoading:false,usagePending:true};
+          renderApps(detail);
+        }
+      });
+    };
     if(record?.id===id)showDetail({record,points:[],loading:true});
+    if(record?.id===id)prepare(record);
     try{
-      await loadCurve(id,0,fullRecordEnd,token,data=>{
+      const curve=await readDetail(id,0,fullRecordEnd,previewBudget,()=>!current(token,id),reads?.curve,r=>{
+        if(!detail)showDetail({record:r,points:[],loading:true});
+        prepare(r);
+      });
+      if(curve){
+        const needsUsage=reads&&curve.record.kind==='discharge';
+        const data=!needsUsage?curve:usage&&!olderUsage(curve,usage.statsEpoch,usage.statsVersion,usage.appRevision)?
+          mergeUsage(curve,usage):{...curve,usageLoading:!usage&&!usageFailed,usagePending:!!usage||usageFailed};
         const preserve=detail?.record.id===id;
-        streamId=id;streamPoints=[...data.points];streamAfter=streamPoints.at(-1)?.[0]??0;streamPreview=!!data.preview;
+        streamId=id;streamPoints=[...data.points];streamAfter=streamPoints.at(-1)?.[0]??-1;streamPreview=!!data.preview;
         if(preserve&&chart.window[0]===0&&chart.window[1]===chart.total)chart.window=[0,Math.max(1,data.record.end_elapsed-data.record.start_elapsed)];
         showDetail(data,preserve);
         const growth=chartRangeGrowth(chart,uiSettings);
         if(growth.some(Boolean))api('grow_chart_ranges',...growth).then(result=>onSettings?.(result.settings)).catch(()=>{});
         if(data.record.active)liveChannel.seedRecord(id,streamAfter);
-      });
+      }
     }
     catch(e){
       if(current(token,id)){
@@ -190,7 +244,7 @@ export function createRecordDetail(options){
     renderDetailNote(data);
     if(!preserve&&(history.state?.page!=='record'||history.state.id!==r.id))history.pushState({page:'record',id:r.id},'',`${location.pathname}${location.search}#record-${r.id}`);
   }
-  function scheduleChargeIntegral(r){
+  function scheduleChargeIntegral(r,eager=false){
     if(r.active||r.kind!=='charge'||!valid(r.start_wall)||!valid(r.start_elapsed)||!valid(r.end_elapsed)||r.end_elapsed<r.start_elapsed)return;
     const key=chargeCache.key(r);
     if(chargeEntry?.key===key)return;
@@ -201,10 +255,11 @@ export function createRecordDetail(options){
         const mah=await chargeCache.read(r,api,cancelled);
         if(cancelled()||mah===undefined)return;
         entry.mah=mah;
-        renderChargeIntegral(detail.record);
+        if(detail)renderChargeIntegral(detail.record);
       }catch{}
     };
-    if(typeof requestIdleCallback==='function')requestIdleCallback(load,{timeout:1500});
+    if(eager)load();
+    else if(typeof requestIdleCallback==='function')requestIdleCallback(load,{timeout:1500});
     else setTimeout(load,100);
   }
   function renderChargeIntegral(r){
@@ -261,7 +316,7 @@ export function createRecordDetail(options){
         item.append(value,el('small','','metric-label'));grid.append(item);
       }
       const meta=el('div',undefined,'summary-meta');
-      meta.append(el('span','','summary-state'),el('span','','summary-capacity'),el('span','','summary-current-integral'),el('span','','summary-float-max'),el('span','','summary-change'),el('time','','summary-time'));
+      meta.append(el('span','','summary-state'),el('span','','summary-capacity'),el('span','','summary-current-integral'),el('span','','summary-float-voltage'),el('span','','summary-change'),el('time','','summary-time'));
       summary.append(grid);
       summary.append(meta);
     }
@@ -274,9 +329,9 @@ export function createRecordDetail(options){
     const state=summary.querySelector('.summary-state'),delta=summary.querySelector('.summary-change'),time=summary.querySelector('.summary-time');
     state.textContent=active?`${failed?'连接失败':live?(reading.error?'读取异常':'实时'):'正在读取'} · ${duration(elapsed-r.start_elapsed)}`:
       (reasons[r.reason]??r.reason)+(r.reason==='full_tail_confirmed'?` · ${valid(r.tail_cycles)?fmt(r.tail_cycles):'—'} 次循环`:'');
-    const floatMax=summary.querySelector('.summary-float-max');
-    floatMax.hidden=active||r.reason!=='full_tail_confirmed';
-    floatMax.textContent=floatMax.hidden?'':`浮充电压上限 ${valid(r.tail_float_voltage_max_mv)?fmt(r.tail_float_voltage_max_mv)+' mV':'—'}`;
+    const floatVoltage=summary.querySelector('.summary-float-voltage');
+    floatVoltage.hidden=active||r.reason!=='full_tail_confirmed';
+    floatVoltage.textContent=floatVoltage.hidden?'':`浮充电压 ${valid(r.tail_float_voltage_max_mv)?fmt(r.tail_float_voltage_max_mv)+' mV':'—'}`;
     renderChargeIntegral(r);
     const endRm=live&&valid(reading.rm)?reading.rm:r.rm_end,capacity=summary.querySelector('.summary-capacity');
     capacity.textContent=`${valid(r.rm_start)?r.rm_start.toFixed(0):'—'} → ${valid(endRm)?endRm.toFixed(0):'—'}`;
@@ -376,10 +431,17 @@ export function createRecordDetail(options){
         });
         if(rebasePoint)streamPoints=rebase(streamPoints);
         for(const point of points)if(point[0]>streamAfter){streamPoints.push(point);streamAfter=point[0];}
-        const pendingChanged=typeof packet.usagePending==='boolean'&&packet.usagePending!==detail.usagePending;
+        const useUsage=!olderUsage(detail,packet.statsEpoch,packet.statsVersion,packet.record.app_revision);
+        const nextUsage=useUsage?{
+          statsVersion:packet.statsVersion??detail.statsVersion,statsEpoch:packet.statsEpoch??detail.statsEpoch,
+          usagePending:packet.usagePending??detail.usagePending,apps:packet.apps??detail.apps,drainSummary:packet.drainSummary??detail.drainSummary,
+          usageLoading:detail.usageLoading&&!Array.isArray(packet.apps)&&typeof packet.usagePending!=='boolean'
+        }:{};
+        const pendingChanged=useUsage&&(nextUsage.usagePending!==detail.usagePending||nextUsage.usageLoading!==detail.usageLoading);
         const activeChanged=packet.record.active!==detail.record.active;
-        const changed=points.length>0||activeChanged||pendingChanged||valid(packet.statsVersion)&&packet.statsVersion!==detail.statsVersion;
-        detail={...detail,record:packet.record,ranges:packet.ranges??detail.ranges,rawCount:packet.rawCount??detail.rawCount,statsVersion:packet.statsVersion??detail.statsVersion,statsEpoch:packet.statsEpoch??detail.statsEpoch,usagePending:packet.usagePending??detail.usagePending,apps:packet.apps??detail.apps,drainSummary:packet.drainSummary??detail.drainSummary};
+        const changed=points.length>0||activeChanged||pendingChanged||useUsage&&valid(packet.statsVersion)&&packet.statsVersion!==detail.statsVersion;
+        const record=useUsage?packet.record:{...packet.record,app_revision:detail.record.app_revision};
+        detail={...detail,...nextUsage,record,ranges:packet.ranges??detail.ranges,rawCount:packet.rawCount??detail.rawCount};
         if(changed){
           if(followLive&&!chart.pointers.size)showDetail({...detail,points:streamPoints,preview:streamPreview},true,true);
           else{
@@ -389,7 +451,7 @@ export function createRecordDetail(options){
               detail={...detail,points:rebase(detail.points)};
               applyChart(detail,chart.window,true);
             }else chart.total=Math.max(1,detail.record.end_elapsed-detail.record.start_elapsed);
-            if(packet.apps||pendingChanged){renderApps(detail);intervalAppDetails.preload(detail.record,detail.statsVersion);}
+            if((useUsage&&packet.apps)||pendingChanged){renderApps(detail);intervalAppDetails.preload(detail.record,detail.statsVersion);}
             renderDetailNote(detail);renderFollow();renderChartInfo();
           }
         }

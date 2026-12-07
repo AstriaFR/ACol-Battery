@@ -14,7 +14,7 @@ while [ -f "$RUNTIME/bin/daemon.dex.jar" ]; do
     exit 0
   fi
   set +e
-  /system/bin/app_process /system/bin cn.astriafr.acobattery.daemon.Main "$RUNTIME" "$BASE" > /dev/null 2>&1
+  "$RUNTIME/bin/aco-launcher" --supervise-recorder > /dev/null 2>&1
   code=$?
   set -e
   [ "$code" = 73 ] && exit 0

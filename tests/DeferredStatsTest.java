@@ -19,22 +19,22 @@ public final class DeferredStatsTest {
     static long count(Main m,String sql){try(Cursor c=m.db.rawQuery(sql,null)){c.moveToFirst();return c.getLong(0);}}
     static double amount(Main m,long id,String field){try(Cursor c=m.db.rawQuery("SELECT SUM("+field+") FROM apps WHERE session=?",new String[]{""+id})){c.moveToFirst();return c.getDouble(0);}}
     static void near(double a,double b,String why){check(Math.abs(a-b)<1e-7,why+": "+a+" != "+b);}
-    static void close(Main m)throws Exception{m.usageWorker.shutdownNow();m.performance.close();m.powerIndicator.close();m.db.close();m.lock.release();m.lockFile.close();}
-    static Main open(Context ctx,File dir)throws Exception{Main m=new Main(ctx,new File(dir,"runtime"),dir);m.performance.close();m.sampling.interactive=true;return m;}
+    static void close(Main m)throws Exception{m.usageSettlement.shutdown();m.performance.close();m.powerIndicator.close();m.db.close();m.lock.release();m.lockFile.close();}
+    static Main open(Context ctx,File dir)throws Exception{Main m=new Main(ctx,new File(dir,"runtime"),dir);m.performance.close();m.normalTrack.sampling.interactive=true;return m;}
     static void ordinary(Context ctx,File dir)throws Exception{
         Main m=open(ctx,dir);List<Core.Event> events=new ArrayList<>(Arrays.asList(new Core.Event(wall,15,null),new Core.Event(wall,18,null),new Core.Event(wall,1,"a","A",1),new Core.Event(wall+60000,1,"b","B",2)));
-        AtomicInteger reads=new AtomicInteger();m.deferred.reader=(a,b)->{reads.incrementAndGet();return events;};m.state=0;m.begin(reading(0,5000,false));long id=m.session;
-        m.append(reading(120000,4990,false));check(count(m,"SELECT COUNT(*) FROM apps")==0,"no background attribution");check(count(m,"SELECT COUNT(*) FROM usage_raw")==2,"normal raw cadence");
-        JSONObject initial=m.dispatch(new JSONObject().put("action","detail").put("args",new JSONArray().put(id)));
+        AtomicInteger reads=new AtomicInteger();m.deferred.reader=(a,b)->{reads.incrementAndGet();return events;};m.normalTrack.state=0;m.recorder.begin(m.normalTrack,reading(0,5000,false));long id=m.normalTrack.session;
+        m.recorder.append(m.normalTrack,reading(120000,4990,false));check(count(m,"SELECT COUNT(*) FROM apps")==0,"no background attribution");check(count(m,"SELECT COUNT(*) FROM usage_raw")==2,"normal raw cadence");
+        JSONObject initial=m.server.dispatch(new JSONObject().put("action","detail").put("args",new JSONArray().put(id)));
         check(initial.getBoolean("usagePending")&&initial.getJSONArray("apps").length()==0&&reads.get()==0,"first detail exposes pending accounting without blocking on event queries");
         m.deferred.capture(false,0);check(reads.get()==0,"screen off defers the initial batch");
         m.deferred.captureSchedule.screen(true,SystemClock.elapsedRealtime());
         m.deferred.capture(false,0);check(reads.get()==1,"initial batch read");m.deferred.capture(false,0);check(reads.get()==1,"no repeated event query before the two-hour deadline");
         check(count(m,"SELECT COUNT(*) FROM apps")==0,"capture never calculates");m.deferred.capture(true,id);m.deferred.calculate(id);near(amount(m,id,"mah"),10,"first RM interval");near(amount(m,id,"ms"),120000,"usage duration");
-        JSONObject settled=m.dispatch(new JSONObject().put("action","settle_usage").put("args",new JSONArray().put(id)));
+        JSONObject settled=m.server.dispatch(new JSONObject().put("action","settle_usage").put("args",new JSONArray().put(id)));
         check(!settled.getBoolean("usagePending")&&settled.getJSONArray("apps").length()>0,"settlement completion returns ready totals");
         m.deferred.calculate(id);near(amount(m,id,"mah"),10,"cached result is idempotent");
-        m.append(reading(240000,4980,false));m.deferred.capture(true,id);
+        m.recorder.append(m.normalTrack,reading(240000,4980,false));m.deferred.capture(true,id);
         DeferredStats.Settlement stale=m.deferred.plan(id);
         m.db.execSQL("UPDATE usage_deferred SET event_revision=event_revision+1 WHERE session=?",new Object[]{id});
         m.deferred.commit(stale);near(amount(m,id,"mah"),10,"outdated event snapshot cannot write totals");
@@ -47,7 +47,7 @@ public final class DeferredStatsTest {
         check(count(m,"SELECT COUNT(*) FROM usage_events")>0&&count(m,"SELECT finalized FROM usage_deferred")==0,"active result retains inputs for later repair");
         close(m);m=open(ctx,dir);m.deferred.calculate(id);near(amount(m,id,"mah"),20,"persistent calculation cache");
         m.db.execSQL("UPDATE sessions SET pct_end=60 WHERE id=?",new Object[]{id});
-        m.session=id;m.state=0;m.finish("plugged");
+        m.normalTrack.session=id;m.normalTrack.state=0;m.recorder.finish(m.normalTrack,"plugged");
         m.deferred.reader=(a,b)->Collections.singletonList(new Core.Event(wall+230000,1,"tail","Tail",4));
         long end=wall+240000;
         check(!m.deferred.readyTail(id,end+DeferredStats.TAIL_GRACE_MS-1),"tail check scheduled too early");
@@ -66,8 +66,8 @@ public final class DeferredStatsTest {
     }
     static void game(Context ctx,File dir)throws Exception{
         wall=System.currentTimeMillis()-600000;
-        Main m=open(ctx,dir);m.state=0;m.fastEnabled=true;m.withGame(()->{});final Main owner=m;
-        m.withGame(()->{owner.begin(reading(0,5000,false));for(int i=1;i<=6;i++)owner.append(reading(i*10000,5000-i,false));});long id=m.gameTrack.session;
+        Main m=open(ctx,dir);m.normalTrack.state=0;m.fastEnabled=true;m.syncGameSampling();
+        m.recorder.begin(m.gameTrack,reading(0,5000,false));for(int i=1;i<=6;i++)m.recorder.append(m.gameTrack,reading(i*10000,5000-i,false));long id=m.gameTrack.session;
         check(count(m,"SELECT COUNT(*) FROM usage_raw WHERE session="+id)==2,"game stats only minute snapshots");check(count(m,"SELECT COUNT(*) FROM apps WHERE session="+id)==0,"game attribution deferred");
         m.db.execSQL("INSERT INTO usage_events VALUES(?,?,?,?,?,?)",new Object[]{id,wall,15,"","",0});m.db.execSQL("INSERT INTO usage_events VALUES(?,?,?,?,?,?)",new Object[]{id,wall,1,"game","Main",1});
         m.db.execSQL("UPDATE usage_deferred SET event_wall=? WHERE session=?",new Object[]{wall+60000,id});m.deferred.calculate(id);near(amount(m,id,"mah"),6,"game minute RM");
@@ -84,7 +84,7 @@ public final class DeferredStatsTest {
         Main m=open(ctx,dir);
         try{
             m.fastEnabled=true;
-            m.withGame(()->m.begin(reading(0,5000,false)));
+            m.syncGameSampling();m.recorder.begin(m.gameTrack,reading(0,5000,false));
             long id=m.gameTrack.session;
             m.deferred.raw(id,base,reading(120000,4990,false),0,180000,true);
             m.deferred.saveEvents(Collections.singletonList(new DeferredStats.Pending(id,wall,wall+120000)),Arrays.asList(
@@ -116,7 +116,7 @@ public final class DeferredStatsTest {
         m.db.execSQL("INSERT INTO performance_samples(session,x,data) VALUES(?,?,?)",new Object[]{id,x,row});
     }
     static void baseline(Context ctx,File dir)throws Exception{
-        Main m=open(ctx,dir);m.state=0;m.begin(reading(0,5000,false));long id=m.session;
+        Main m=open(ctx,dir);m.normalTrack.state=0;m.recorder.begin(m.normalTrack,reading(0,5000,false));long id=m.normalTrack.session;
         m.db.execSQL("DELETE FROM usage_deferred WHERE session=?",new Object[]{id});m.db.execSQL("DELETE FROM usage_raw WHERE session=?",new Object[]{id});m.deferred.modes.remove(id);
         m.db.execSQL("INSERT INTO apps VALUES(?,?,?,?,?,?,?)",new Object[]{id,"legacy",120000,10,40,120000,120000});
         m.deferred.register(id,reading(120000,4990,false),base,true);m.deferred.raw(id,base,reading(240000,4980,false),0,180000);
@@ -137,9 +137,9 @@ public final class DeferredStatsTest {
         JSONObject partial=m.deferred.intervalApps(old,0);check(!partial.getBoolean("complete")&&partial.getLong("retryCursor")==120000,"partially covered legacy intervals remain retryable");
         m.deferred.saveScreenApps(old,Collections.singletonList(new ScreenUsage.AppSpan(wall+60000,wall+120000,"recovered")));
         check(m.deferred.intervalApps(old,partial.getLong("retryCursor")).getBoolean("complete"),"recovered legacy interval can become complete");near(amount(m,old,"mah"),123,"tooltip recovery never rewrites legacy totals");
-        JSONObject identities=m.dispatch(new JSONObject().put("action","cache_records").put("args",new JSONArray().put(old).put(999999)));
+        JSONObject identities=m.server.dispatch(new JSONObject().put("action","cache_records").put("args",new JSONArray().put(old).put(999999)));
         check(identities.getJSONArray("records").length()==1&&identities.getJSONArray("records").getJSONArray(0).getLong(0)==old&&identities.getJSONArray("records").getJSONArray(0).getLong(1)==wall,"cache GC returns the full existing record identity");
-        m.state=0;m.begin(reading(0,5000,false));long id=m.session;m.append(reading(120000,4990,false));m.deferred.reader=(a,b)->{throw new java.io.IOException("simulated unavailable usage service");};
+        m.normalTrack.state=0;m.recorder.begin(m.normalTrack,reading(0,5000,false));long id=m.normalTrack.session;m.recorder.append(m.normalTrack,reading(120000,4990,false));m.deferred.reader=(a,b)->{throw new java.io.IOException("simulated unavailable usage service");};
         try{m.deferred.settleForBackup();throw new AssertionError("backup accepted pending usage");}catch(java.io.IOException expected){}
         check(count(m,"SELECT COUNT(*) FROM apps WHERE session="+id)==0&&count(m,"SELECT COUNT(*) FROM usage_raw WHERE session="+id)==2,"failed capture stays pending with its inputs");
         check(!m.deferred.intervalApps(id,0).getBoolean("complete"),"pending intervals are never cached as final empty results");
@@ -151,23 +151,23 @@ public final class DeferredStatsTest {
             return Arrays.asList(new Core.Event(wall,15,null),new Core.Event(wall,18,null),new Core.Event(wall,1,"recovered","Main",1));
         };
         JSONObject settle=new JSONObject().put("action","settle_usage").put("args",new JSONArray().put(id));
-        synchronized(m.mutex){check(m.dispatch(settle).getBoolean("settling"),"settlement responds before event read");}
+        synchronized(m.mutex){check(m.server.dispatch(settle).getBoolean("settling"),"settlement responds before event read");}
         try{
             check(entered.await(2,TimeUnit.SECONDS),"background event reader entered");
             synchronized(m.mutex){
-                check(m.dispatch(settle).getBoolean("usagePending"),"duplicate request returns last committed data");
-                check(m.usageQueued.size()==1&&calls.get()==1,"requests coalesce while the sampler mutex stays available");
+                check(m.server.dispatch(settle).getBoolean("usagePending"),"duplicate request returns last committed data");
+                check(m.usageSettlement.queued.size()==1&&calls.get()==1,"requests coalesce while the sampler mutex stays available");
             }
         }finally{release.countDown();}
         long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(4);
         for(;;){
-            synchronized(m.mutex){if(!m.usageQueued.contains(id))break;}
+            synchronized(m.mutex){if(!m.usageSettlement.queued.contains(id))break;}
             check(System.nanoTime()<deadline,"asynchronous settlement finishes");Thread.sleep(20);
         }
         JSONObject recovered;
-        synchronized(m.mutex){recovered=m.dispatch(settle);}
+        synchronized(m.mutex){recovered=m.server.dispatch(settle);}
         check(!recovered.getBoolean("usagePending")&&recovered.getJSONArray("apps").length()>0,"retry completes without another battery sample");
-        m.append(reading(240000,4980,false));
+        m.recorder.append(m.normalTrack,reading(240000,4980,false));
         long beforeLate=m.deferred.appRevision(id);
         m.deferred.eventBatch=Collections.singletonList(new DeferredStats.Pending(id,wall+115000,wall+240000));
         m.deferred.eventRead=new java.util.concurrent.FutureTask<>(()->Arrays.asList(new Core.Event(wall+119000,1,"late","Main",1),new Core.Event(wall+150000,1,"late","Main",1)));
@@ -184,20 +184,20 @@ public final class DeferredStatsTest {
     static void clockAdjustments(Context ctx,File dir)throws Exception{
         Main m=open(ctx,dir);
         try{
-            m.state=0;m.begin(reading(0,5000,false));long id=m.session;
-            m.append(reading(120000,4990,false));
-            m.sampling.interactive=false;
-            Core.Reading forward=reading(240000,4990,false);forward.wall+=600000;m.append(forward);
-            Core.Reading stable=reading(360000,4980,false);stable.wall+=600000;m.append(stable);
+            m.normalTrack.state=0;m.recorder.begin(m.normalTrack,reading(0,5000,false));long id=m.normalTrack.session;
+            m.recorder.append(m.normalTrack,reading(120000,4990,false));
+            m.normalTrack.sampling.interactive=false;
+            Core.Reading forward=reading(240000,4990,false);forward.wall+=600000;m.recorder.append(m.normalTrack,forward);
+            Core.Reading stable=reading(360000,4980,false);stable.wall+=600000;m.recorder.append(m.normalTrack,stable);
             m.db.execSQL("UPDATE usage_deferred SET event_wall=? WHERE session=?",new Object[]{stable.wall,id});
             m.deferred.calculate(id);
             JSONArray drain=m.deferred.drainSummary(id);
             near(drain.getJSONObject(0).getDouble("mah"),10,"clock jump preserves earlier screen-on drain");
             near(drain.getJSONObject(1).getDouble("mah"),10,"stable screen-off interval after a clock jump");
 
-            Core.Reading backward=reading(480000,4980,false);backward.wall=wall+180000;m.append(backward);
+            Core.Reading backward=reading(480000,4980,false);backward.wall=wall+180000;m.recorder.append(m.normalTrack,backward);
             m.deferred.calculate(id); // Settle the jump separately to check the saved cursor.
-            Core.Reading overlap=reading(600000,4970,false);overlap.wall=wall+300000;m.append(overlap);
+            Core.Reading overlap=reading(600000,4970,false);overlap.wall=wall+300000;m.recorder.append(m.normalTrack,overlap);
             m.deferred.saveEvents(Collections.singletonList(new DeferredStats.Pending(id,wall,stable.wall)),
                 Collections.singletonList(new Core.Event(wall+210000,15,null)));
             m.deferred.calculate(id);

@@ -1,0 +1,174 @@
+#pragma once
+#include <sys/types.h>
+#include <sys/stat.h>
+#include <sys/file.h>
+#include <sys/prctl.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#define LEASE DATA "/charging-force.lease"
+#define VOTES "/proc/oplus-votable"
+
+struct lease {
+    long long deadline;
+    char node[16];
+    int cooldown,previous,pending;
+};
+
+static int boot_id(char id[37]) {
+    FILE *file=fopen("/proc/sys/kernel/random/boot_id","r");
+    if(!file)return 0;
+    int valid=fscanf(file,"%36s",id)==1&&strlen(id)==36;
+    fclose(file);
+    return valid;
+}
+
+// 0 absent, 1 same boot, 2 previous boot, -1 unreadable/invalid.
+static int load_lease(const char *boot,struct lease *state) {
+    FILE *file=fopen(LEASE,"r");
+    if(!file)return errno==ENOENT?0:-1;
+    char saved[37],extra;
+    int fields=fscanf(file,"%36s %lld %d %15s %d %d %c",
+        saved,&state->deadline,&state->cooldown,state->node,&state->previous,&state->pending,&extra);
+    fclose(file);
+    if(fields!=6||strlen(saved)!=36)return -1;
+    if(strcmp(saved,boot))return 2;
+    if(state->deadline<=0||state->cooldown<0||state->cooldown>1||
+        state->previous<0||state->previous>15000||state->pending<0||state->pending>15000)return -1;
+    if(!strcmp(state->node,"-"))return state->previous==0&&state->pending==0?1:-1;
+    if(strcmp(state->node,"UFCS_CURR")&&strcmp(state->node,"PPS_CURR")&&strcmp(state->node,"VOOC_CURR"))return -1;
+    return state->previous+state->pending>0?1:-1;
+}
+
+static int read_number(const char *path) {
+    FILE *file=fopen(path,"r");
+    if(!file)return -1;
+    int value;
+    int valid=fscanf(file,"%d",&value)==1&&value>=0;
+    fclose(file);
+    return valid?value:-1;
+}
+
+static int release_vote(const char *node,int previous,int pending) {
+    char active[80],value[80];
+    snprintf(active,sizeof(active),VOTES "/%s/force_active",node);
+    snprintf(value,sizeof(value),VOTES "/%s/force_val",node);
+    int enabled=read_number(active);
+    if(enabled==0)return 1;
+    if(enabled!=1)return 0;
+    int current=read_number(value);
+    if(current<0)return 0;
+    if(current!=previous&&current!=pending)return 1;
+    int fd=open(active,O_WRONLY|O_CLOEXEC);
+    if(fd<0)return 0;
+    int written=write(fd,"0",1)==1;
+    close(fd);
+    return written&&read_number(active)==0;
+}
+
+static int recover_lease(const char *boot) {
+    struct lease state;
+    int loaded=load_lease(boot,&state);
+    if(loaded==0)return 1;
+    if(loaded<0)return 0;
+    if(loaded==1){
+        int current=!strcmp(state.node,"-")||release_vote(state.node,
+            state.previous?state.previous:state.pending,state.pending?state.pending:state.previous);
+        int cooldown=!state.cooldown||release_vote("COOL_DOWN",0,0);
+        if(!current||!cooldown)return 0;
+    }
+    return unlink(LEASE)==0||errno==ENOENT;
+}
+
+static long long elapsed_ms(void) {
+    struct timespec now;
+    if(clock_gettime(CLOCK_BOOTTIME,&now))return -1;
+    return (long long)now.tv_sec*1000+now.tv_nsec/1000000;
+}
+
+static void on_sigchld(int sig) {
+    (void)sig;
+}
+
+static int acquire_supervisor_lock(int max_wait_ms) {
+    int lock=open(WATCHDOG_LOCK,O_CREAT|O_RDWR|O_CLOEXEC,0600);
+    if(lock<0)return -1;
+    int waited=0;
+    for(;;){
+        if(flock(lock,LOCK_EX|LOCK_NB)==0)return lock;
+        if(errno==EINTR)continue;
+        if(errno!=EWOULDBLOCK){close(lock);return -1;}
+        if(waited>=max_wait_ms){close(lock);return -2;}
+        struct timespec step={0,50000000L};
+        nanosleep(&step,NULL);
+        waited+=50;
+    }
+}
+
+static int supervise_recorder(void) {
+    int lock=acquire_supervisor_lock(2000);
+    if(lock==-2)return 73;
+    if(lock<0)return 1;
+    char boot[37];
+    int has_boot=boot_id(boot);
+    int watch=has_boot&&elapsed_ms()>=0&&recover_lease(boot);
+    struct sigaction sa;
+    memset(&sa,0,sizeof(sa));
+    sa.sa_handler=on_sigchld;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGCHLD,&sa,NULL);
+    sigset_t chld,oldmask;
+    sigemptyset(&chld);
+    sigaddset(&chld,SIGCHLD);
+    sigprocmask(SIG_BLOCK,&chld,&oldmask);
+    pid_t supervisor=getpid(),child=fork();
+    if(child<0)return 1;
+    if(child==0){
+        struct sigaction dfl;
+        memset(&dfl,0,sizeof(dfl));
+        dfl.sa_handler=SIG_DFL;
+        sigemptyset(&dfl.sa_mask);
+        sigaction(SIGCHLD,&dfl,NULL);
+        sigprocmask(SIG_SETMASK,&oldmask,NULL);
+        if(prctl(PR_SET_PDEATHSIG,SIGKILL)<0||getppid()!=supervisor)_exit(1);
+        if(watch){
+            if(setenv("ACO_CHARGING_WATCHDOG","1",1)<0)_exit(1);
+        }else unsetenv("ACO_CHARGING_WATCHDOG");
+        execl("/system/bin/app_process","app_process","/system/bin","cn.astriafr.acobattery.daemon.Main",RUNTIME,DATA,(char *)NULL);
+        _exit(1);
+    }
+    int status,timed_out=0;
+    pid_t ended;
+    struct timespec wait_step={1,0};
+    for(;;){
+        ended=waitpid(child,&status,watch?WNOHANG:0);
+        if(ended<0){
+            if(errno==EINTR)continue;
+            return 1;
+        }
+        if(ended==child){
+            if(WIFEXITED(status)||WIFSIGNALED(status))break;
+            continue;
+        }
+        struct lease state;
+        int live=load_lease(boot,&state);
+        long long now=elapsed_ms();
+        // A cooldown-only entry records ownership for recovery and never expires.
+        if(live!=0&&(live!=1||(strcmp(state.node,"-")&&(now<0||now>=state.deadline)))){
+            // Switch to a blocking wait so the recorder cannot write after recovery.
+            kill(child,SIGKILL);
+            timed_out=1;
+            watch=0;
+        }else sigtimedwait(&chld,NULL,&wait_step);
+    }
+    if(has_boot)recover_lease(boot);
+    if(timed_out)return 75;
+    return WIFEXITED(status)?WEXITSTATUS(status):1;
+}

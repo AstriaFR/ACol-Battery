@@ -1,11 +1,11 @@
-import{valid}from'./chart.js?v=acol-2.2s';
-import{roundedDuration}from'./daily-usage-chart.js?v=acol-2.2s';
-import{fmt,el,recordFast,pad2,longPressFeedback}from'./record-display.js?v=acol-2.2s';
-import{RecordUsageRefresh}from'./record-usage-refresh.js?v=acol-2.2s';
-import{ScreenTimePanel}from'./screen-time.js?v=acol-2.2s';
-import{RecordEnergyCache,energyRows,formatWh}from'./record-energy-cache.js?v=acol-2.2s';
-import{recordedFpsText}from'./performance-scales.js?v=acol-2.2s';
-import{dischargeRatePercentPerHour}from'./estimate.js?v=acol-2.2s';
+import{valid}from'./chart.js';
+import{roundedDuration}from'./daily-usage-chart.js';
+import{fmt,el,recordFast,pad2,longPressFeedback}from'./record-display.js';
+import{RecordUsageRefresh}from'./record-usage-refresh.js';
+import{ScreenTimePanel}from'./screen-time.js';
+import{RecordEnergyCache,energyRows,formatWh}from'./record-energy-cache.js';
+import{recordedFpsText}from'./performance-scales.js';
+import{dischargeRatePercentPerHour}from'./estimate.js';
 
 const nextDay=wall=>{const d=new Date(wall);d.setDate(d.getDate()+1);return d.getTime();};
 const clock=hour=>`${String(hour).padStart(2,'0')}:00`;
@@ -135,7 +135,7 @@ export class RecordUsagePanel extends ScreenTimePanel{
 /** Owns all record drain presentation, derived charts and foreground settlement. */
 export function createRecordDrain(api,{getData,onSettled,readAppIcons}){
   const $=id=>document.getElementById(id),appIcons=new Map(),rows=new Map(),iconQueue=new Map(),missingIcons=new Set();
-  let recordKey=null,summaryKey,appsKey,timeKey,lastPayload,iconTimer=null;
+  let recordKey=null,summaryKey,appsKey,timeKey,lastPayload,iconTimer=null,iconToken=0,iconFlushing=false,appsRender=0;
   const iconsVisible=()=>!document.hidden&&!$('detail').hidden&&!$('apps').hidden;
   const iconObserver=typeof IntersectionObserver==='function'?new IntersectionObserver(entries=>{
     for(const {target,isIntersecting}of entries){
@@ -163,7 +163,8 @@ export function createRecordDrain(api,{getData,onSettled,readAppIcons}){
     lastPayload={apps:data.apps,basis,pending:data.usagePending,energyWh};
     const signature=JSON.stringify([basis,data.usagePending,energyWh,data.apps??[]]);
     if(signature===appsKey)return;appsKey=signature;
-    $('appStatsNote').textContent=basis==='current_integral'?'能量按电压、电流积分，按前台时长分摊；占比按 Wh 计算。≤1 分钟归入其他。':basis==='rm_minute'?'仅统计放电区间，按 RM 变化和平均电压计算 Wh，每分钟结算并按使用时段分摊。≤1 分钟归入其他。':'按放电能量与使用时段分摊；占比按 Wh 计算。≤1 分钟归入其他。平均功耗仅统计有效数据。';
+    const generation=++appsRender;
+    $('appStatsNote').textContent=basis==='current_integral'?'能量按电压、电流积分，按前台时长分摊；占比按 Wh 计算。≤1 分钟归入其他':basis==='rm_minute'?'仅统计放电区间，按 RM 变化和平均电压计算 Wh，每分钟结算并按使用时段分摊。≤1 分钟归入其他':'按放电能量与使用时段分摊；占比按 Wh 计算。≤1 分钟归入其他。平均功耗仅统计有效数据';
     const apps=[...(data.apps??[])],sum=apps.reduce((total,a)=>total+appEnergy(a),0);
     apps.sort((a,b)=>sum>0?appEnergy(b)-appEnergy(a):(b.mah??0)-(a.mah??0));
     const host=$('appRows'),packages=new Set(apps.map(a=>a.pkg));
@@ -177,14 +178,20 @@ export function createRecordDrain(api,{getData,onSettled,readAppIcons}){
       return;
     }
     host.querySelector(':scope > p')?.remove();
-    let anchor=host.firstChild;
+    let anchor=host.firstChild,index=0;
     const game=recordFast(r);
-    for(const a of apps){
-      let entry=rows.get(a.pkg);
-      if(!entry){entry=appRow(a);rows.set(a.pkg,entry);watchIcon(entry);}
-      updateAppRow(entry,a,sum,game,energyWh);
-      if(entry.row===anchor)anchor=anchor.nextSibling;else host.insertBefore(entry.row,anchor);
-    }
+    const append=()=>{
+      if(generation!==appsRender)return;
+      const end=Math.min(apps.length,index+10);
+      for(;index<end;index++){
+        const a=apps[index];let entry=rows.get(a.pkg);
+        if(!entry){entry=appRow(a);rows.set(a.pkg,entry);watchIcon(entry);}
+        updateAppRow(entry,a,sum,game,energyWh);
+        if(entry.row===anchor)anchor=anchor.nextSibling;else host.insertBefore(entry.row,anchor);
+      }
+      if(index<apps.length)requestAnimationFrame(append);
+    };
+    append();
   }
   function setText(node,text){if(node.textContent!==text)node.textContent=text;}
   function appEnergy(a){return valid(a.energyMwh)&&a.energyMs>0?a.energyMwh:0;}
@@ -281,23 +288,32 @@ export function createRecordDrain(api,{getData,onSettled,readAppIcons}){
     iconQueue.set(pkg,node);
     if(iconTimer===null)iconTimer=setTimeout(flushIcons,40);
   }
-  function flushIcons(){
-    iconTimer=null;if(!iconsVisible()){iconQueue.clear();return;}
+  async function flushIcons(){
+    iconTimer=null;if(iconFlushing)return;
+    if(!iconsVisible()){iconQueue.clear();return;}
     const batch=[...iconQueue].slice(0,6);if(!batch.length)return;
-    const icons=readAppIcons(batch.map(([pkg])=>pkg));
-    for(const [pkg,node]of batch){
-      iconQueue.delete(pkg);iconObserver?.unobserve(node);
-      const icon=icons[pkg];
-      if(typeof icon!=='string'||!icon.startsWith('data:image/')){missingIcons.add(pkg);continue;}
-      appIcons.set(pkg,icon);if(appIcons.size>128)appIcons.delete(appIcons.keys().next().value);
-      if(node.isConnected&&rows.get(pkg)?.icon===node)paintIcon(node,icon);
+    for(const [pkg]of batch)iconQueue.delete(pkg);
+    const token=iconToken;iconFlushing=true;
+    try{
+      const icons=await readAppIcons(batch.map(([pkg])=>pkg))||{};
+      if(token!==iconToken||!iconsVisible())return;
+      for(const [pkg,node]of batch){
+        iconObserver?.unobserve(node);
+        const icon=icons[pkg];
+        if(typeof icon!=='string'||!icon.startsWith('data:image/')){missingIcons.add(pkg);continue;}
+        appIcons.set(pkg,icon);if(appIcons.size>128)appIcons.delete(appIcons.keys().next().value);
+        if(node.isConnected&&rows.get(pkg)?.icon===node)paintIcon(node,icon);
+      }
+    }finally{
+      iconFlushing=false;
+      if(iconsVisible()&&iconQueue.size&&iconTimer===null)iconTimer=setTimeout(flushIcons,40);
     }
-    if(iconQueue.size)iconTimer=setTimeout(flushIcons,40);
   }
   function stopIcons(){
-    clearTimeout(iconTimer);iconTimer=null;iconQueue.clear();iconObserver?.disconnect();
+    iconToken++;clearTimeout(iconTimer);iconTimer=null;iconQueue.clear();iconObserver?.disconnect();
   }
   function resetApps(){
+    appsRender++;
     stopIcons();rows.clear();missingIcons.clear();recordKey=summaryKey=appsKey=timeKey=lastPayload=null;$('appRows').replaceChildren();
   }
   function renderDrainSummary(data){

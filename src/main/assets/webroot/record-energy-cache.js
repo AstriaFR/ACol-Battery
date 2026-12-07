@@ -1,5 +1,5 @@
-import{ScreenTimeCache}from'./screen-time-cache.js?v=acol-2.2s';
-import{openDatabase}from'./indexed-db.js?v=acol-2.2s';
+import{ScreenTimeCache}from'./screen-time-cache.js';
+import{openDatabase}from'./indexed-db.js';
 
 export const roundedWh=value=>Math.round((Math.max(0,Number(value)||0)+Number.EPSILON)*100)/100;
 export const formatWh=value=>`${roundedWh(value).toFixed(2)} Wh`;

@@ -48,8 +48,9 @@ final class TaskFpsSampler {
 
     private void unregister()throws ReflectiveOperationException{
         if(subscription==null)return;
-        if(subscription.manager.asBinder().isBinderAlive())api.unregister.invoke(subscription.manager,subscription.callback);
+        Subscription active=subscription;
         subscription=null;
+        if(active.manager.asBinder().isBinderAlive())api.unregister.invoke(active.manager,active.callback);
     }
 
     private void failed(Throwable failure){

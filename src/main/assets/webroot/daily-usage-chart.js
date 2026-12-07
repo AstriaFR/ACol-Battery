@@ -1,7 +1,8 @@
-import{ScreenTimePanel}from'./screen-time.js?v=acol-2.2s';
-import{midnight,dailyView,neighboringDates,canDeleteUsageDay}from'./daily-usage-cache.js?v=acol-2.2s';
-import{appRowsFromTotals}from'./screen-time-cache.js?v=acol-2.2s';
-import{rankUsageApps,usageSegments}from'./usage-stack.js?v=acol-2.2s';
+import{ScreenTimePanel}from'./screen-time.js';
+import{midnight,dailyView,neighboringDates,canDeleteUsageDay}from'./daily-usage-cache.js';
+import{appRowsFromTotals}from'./screen-time-cache.js';
+import{rankUsageApps,usageSegments}from'./usage-stack.js';
+import{readUsagePage}from'./usage-navigation.js';
 export const clock=hour=>`${String(hour).padStart(2,'0')}:00`;
 export const dateText=wall=>{const d=new Date(wall);return`${d.getFullYear()}/${String(d.getMonth()+1).padStart(2,'0')}/${String(d.getDate()).padStart(2,'0')}`};
 export function roundedDuration(ms){
@@ -32,15 +33,16 @@ export class DailyUsageChart extends ScreenTimePanel{
     }catch{if(token===this.navToken)this.previousDay=this.nextDay=null;}
   }
   changeDay(amount){const day=amount<0?this.previousDay:this.nextDay;if(Number.isFinite(day))this.onDate(day);}
-  async display(day,pkg=null,label=''){
+  async display(day,pkg=null,label='',initial=null){
     const changed=day!==this.day||pkg!==this.pkg,token=++this.dayToken;this.day=day;this.pkg=pkg;this.label=label;this.cache=this.getCache();
     if(changed){this.hourDetails=null;this.selected=null;this.entry=null;this.data=null;this.cancelPress();this.hideTip();}
     this.host.hidden=false;if(this.deleteButton)this.deleteButton.hidden=!canDeleteUsageDay(day);this.navigation();
     if(!this.entry){this.drawEmpty();this.node('screenTimeTotal').textContent='—';this.node('screenTimeHint').textContent='正在读取当天缓存…';}
     try{
-      const overview=this.colorApps?await this.cache.dayOverview(day):null;
+      const overview=this.colorApps?await (initial??readUsagePage(this.cache,{page:'usage-day',day})):null;
       const [entry,app,hourApps]=overview?[overview.entry,null,overview.hourApps]:
-        await Promise.all([this.cache.getHours(day),pkg?this.cache.getAppHours(day,pkg):null,pkg?null:this.cache.getAllHourApps(day)]);
+        await (initial??(pkg?readUsagePage(this.cache,{page:'usage-app',day,pkg}):
+          Promise.all([this.cache.getHours(day),null,this.cache.getAllHourApps(day)])));
       if(token!==this.dayToken)return;
       const ranks=overview?rankUsageApps(overview.apps):null;
       this.entry=entry;this.app=app;

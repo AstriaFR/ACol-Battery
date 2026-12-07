@@ -14,10 +14,10 @@ public final class DataArchive {
     public static final long MAX_BYTES=4L*1024*1024*1024;
     public static final Set<String> APP_DIRS=new LinkedHashSet<>(Arrays.asList("files","shared_prefs","databases","app_webview"));
     public static final Set<String> ROOT_KEEP=new HashSet<>(Arrays.asList("runtime","runtime.version","owner.cert","owner.user","daemon.lock","daemon.pid","supervisor.pid","initialized","startup.attempt","update.lock","update.pending","update.installed","update.transaction","runtime.rollback","all-data-clear.pending","database.rebuild.pending","screen.event","screen.event.next","cleanup.request","transfer","transfer.pending"));
-    private static final Set<String> ROOT_LOCAL_ONLY=new HashSet<>(Arrays.asList("gauge-update.state","gauge-update.state.next"));
+    private static final Set<String> ROOT_LOCAL_ONLY=new HashSet<>(Arrays.asList("gauge-update.state","gauge-update.state.next","charging-force.lock","charging-force.lease","charging-force.lease.next","pd20w.state","pd20w.state.next",AllDataReset.LOCK,AllDataReset.COMPLETED,AllDataReset.COMPLETED_NEXT));
     public interface Guard{void check()throws Exception;}
     private DataArchive(){}
-    // The current boot's gauge journal belongs to the running driver, across data restores.
+    // Driver ownership journals stay with the current device across data restores.
     public static boolean keepRootEntry(String name){return ROOT_KEEP.contains(name)||ROOT_LOCAL_ONLY.contains(name);}
     static boolean excludedEntry(String name){
         return name.equals("root/daemon.log")||name.equals("root/daemon.previous.log")||name.equals("app/files/initialization-error.txt")||name.equals("app/files/initialization-fallback.txt")

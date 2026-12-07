@@ -1,5 +1,5 @@
-import{remainingEstimate,unclassifiedCells,gameEnergyDisabled,gameSampleIsCharging}from'./estimate.js?v=acol-2.2s';
-import{recordedFpsText}from'./performance-scales.js?v=acol-2.2s';
+import{remainingEstimate,unclassifiedCells,gameEnergyDisabled,gameSampleIsCharging}from'./estimate.js';
+import{recordedFpsText}from'./performance-scales.js';
 const finite=v=>typeof v==='number'&&Number.isFinite(v);
 export function csvCell(value){
   if(value===null||value===undefined||typeof value==='number'&&!finite(value))return'';

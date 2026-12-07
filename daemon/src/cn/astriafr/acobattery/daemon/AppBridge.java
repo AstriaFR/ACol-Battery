@@ -14,6 +14,12 @@ import cn.astriafr.acobattery.common.StartupFeedback;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.SynchronousQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /** One su session multiplexes commands and visible-page streams. */
@@ -21,7 +27,16 @@ public final class AppBridge {
     static final String ROOT="/data/adb/aco_battery_app/runtime/";
     static final ConcurrentHashMap<Integer,LocalSocket> streams=new ConcurrentHashMap<>();
     static final AtomicInteger tokens=new AtomicInteger(1000000000);
+    private static final Semaphore streamSlots=new Semaphore(8);
+    private static final ExecutorService commandPool=new ThreadPoolExecutor(
+        0,12,30L,TimeUnit.SECONDS,new SynchronousQueue<>(),
+        task->{Thread t=new Thread(task,"aco-command");t.setDaemon(true);return t;}
+    );
     static synchronized void send(JSONObject value){System.out.println(value.toString());System.out.flush();}
+    private static void sendBusy(String id,boolean streaming){
+        try{send(new JSONObject().put("id",id).put("event",streaming?"error":"result").put("errno",1).put("stdout","").put("stderr","后台请求过多，请稍后重试。").put("message","后台请求过多，请稍后重试。"));}
+        catch(Exception ignored){}
+    }
     static LocalSocket connect(String action,JSONArray args)throws Exception{
         return connect(action,args,OperationTimeout.MAX_MS);
     }
@@ -32,7 +47,7 @@ public final class AppBridge {
         OperationTimeout.requireStartBefore(deadline,SystemClock.elapsedRealtime());
         LocalSocket socket=new LocalSocket();
         try{
-            socket.connect(new LocalSocketAddress(Main.SOCKET,LocalSocketAddress.Namespace.ABSTRACT));
+            socket.connect(new LocalSocketAddress(DaemonServer.SOCKET,LocalSocketAddress.Namespace.ABSTRACT));
             socket.setSoTimeout(Math.max(1,Math.min(OperationTimeout.MAX_MS,timeout)));
             JSONObject request=new JSONObject().put("action",action).put("args",args);
             if(deadline>0)request.put(OperationTimeout.START_BEFORE,deadline);
@@ -52,7 +67,7 @@ public final class AppBridge {
     }
     private static JSONObject api(String action,JSONArray args,int timeout,long deadline)throws Exception{
         try(LocalSocket socket=connect(action,args,timeout,deadline)){
-            return new JSONObject(Main.boundedLine(new BufferedReader(new InputStreamReader(socket.getInputStream(),StandardCharsets.UTF_8)),8388608));
+            return new JSONObject(DaemonServer.boundedLine(new BufferedReader(new InputStreamReader(socket.getInputStream(),StandardCharsets.UTF_8)),8388608));
         }
     }
     static String[] parse(String command){
@@ -69,15 +84,21 @@ public final class AppBridge {
         int limit=action.equals("set_monitor_appearance")?19:action.equals("set_settings")?18:17;
         if(words.length>limit)throw new IllegalArgumentException("参数无效");
         if("api".equals(route)){
-            if(!java.util.Arrays.asList("status","list","detail","detail_preview","detail_sample","export_points","charge_integral","performance","screen_usage","screen_off_spans","hour_apps","interval_apps","settle_usage","hour_energy","daily_usage","battery_history","battery_history_detail","battery_history_delete","battery_history_record","battery_history_trend","cache_records","delete","live","watch","stop_watch","settings","default_settings","reset_settings","set_setting","reset_setting","grow_chart_ranges","set_settings","set_recording","set_discharge_notification","set_cell_count","set_fast","game_metrics","set_game_metrics","set_power_display","monitor_appearance","set_monitor_appearance","set_monitor_order","reset_monitor_appearance","reset_monitor_threshold","oplus_votes","cool_down_details","set_oplus_vote","reset_oplus_votes","set_charging_mode","set_advanced_auto_restore","error_logs","error_log","clear_error_logs").contains(action))throw new IllegalArgumentException("未知操作");
+            if(!java.util.Arrays.asList("status","list","detail","detail_curve","detail_sample","export_points","charge_integral","performance","screen_usage","screen_off_spans","hour_apps","interval_apps","settle_usage","hour_energy","daily_usage","battery_history","battery_history_detail","battery_history_delete","battery_history_record","battery_history_trend","cache_records","delete","live","watch","stop_watch","settings","default_settings","reset_settings","set_setting","reset_setting","grow_chart_ranges","set_settings","set_recording","set_discharge_notification","set_cell_count","set_fast","game_metrics","set_game_metrics","set_power_display","monitor_appearance","set_monitor_appearance","set_monitor_order","reset_monitor_appearance","reset_monitor_threshold","oplus_votes","cool_down_details","set_oplus_vote","reset_oplus_votes","set_charging_mode",ChargingThermal.ACTION,Pd20W.STATUS,Pd20W.SET,"set_advanced_auto_restore","error_logs","error_log","clear_error_logs").contains(action))throw new IllegalArgumentException("未知操作");
             if(action.equals("daily_usage")){
                 if(words.length!=4||!words[1].matches("[0-9]{1,20}")||!words[2].matches("[0-9]{1,20}")||!words[3].matches("[A-Za-z0-9_-]{1,4096}"))throw new IllegalArgumentException("使用情况参数无效");
             }else if(action.equals("set_oplus_vote")){
                 if(words.length!=3||!words[2].matches("(?:-?[0-9]{1,5}|stock)"))throw new IllegalArgumentException("参数无效。");
                 OplusVotes.editable(words[1]);
+            }else if(action.equals(ChargingThermal.ACTION)){
+                if(words.length<2||words.length>4||!words[1].matches("[01]")||
+                    words.length>=3&&!words[2].matches("[0-9]{3}")||words.length==4&&!words[3].matches("[0-9]{4,5}"))
+                    throw new IllegalArgumentException("充电加速设置无效。");
             }else if(action.equals("set_charging_mode")){
                 if(words.length!=2||!words[1].matches("[0-3]"))throw new IllegalArgumentException("充电模式无效。");
-            }else if(action.equals("set_advanced_auto_restore")){
+            }else if(action.equals(Pd20W.STATUS)){
+                if(words.length!=1)throw new IllegalArgumentException("PD20W 参数无效。");
+            }else if(action.equals("set_advanced_auto_restore")||action.equals(Pd20W.SET)){
                 if(words.length!=2||!words[1].matches("[01]"))throw new IllegalArgumentException("参数无效。");
             }else if(action.equals("set_monitor_order")){
                 if(words.length!=2||!words[1].matches("[1-8]{8}"))throw new IllegalArgumentException("性能监视器显示顺序无效。");
@@ -92,6 +113,11 @@ public final class AppBridge {
             }else if(action.equals("reset_settings")){
                 if(words.length!=1)throw new IllegalArgumentException("恢复默认设置参数无效");
             }else for(int i=1;i<words.length;i++){
+                if(i==2&&words[i].equals("-1")&&(action.equals("watch")||action.equals("live")))continue;
+                if(action.equals("list")&&words.length==9&&i==8){
+                    if(!RecordFilter.validFavoriteIds(words[i]))throw new IllegalArgumentException("收藏记录参数无效");
+                    continue;
+                }
                 boolean decimalInterval=action.equals("set_settings")&&(i==11||i==14);
                 if(!words[i].matches(decimalInterval?"[0-9]{1,2}(?:\\.[0-9])?":"[0-9]{1,20}"))throw new IllegalArgumentException("参数无效");
             }
@@ -101,7 +127,7 @@ public final class AppBridge {
     static void handle(JSONObject request){
         String id=request.optString("id");boolean streaming=request.optBoolean("stream");
         try{
-            if("initialize".equals(request.optString("action"))){
+            if("initialize".equals(request.optString("action"))&&id.startsWith("native-")){
                 String owner=Admin.ownerToken(android.os.Process.myPid());
                 long deadline=OperationTimeout.deadline(request.optInt("timeoutMs",OperationTimeout.MAX_MS));
                 JSONObject current=Admin.status(deadline);
@@ -130,6 +156,12 @@ public final class AppBridge {
                 send(new JSONObject().put("id",id).put("event","startup_ready").put("status",healthy));
                 return;
             }
+            if(AdvancedRestore.UPGRADE_ACTION.equals(request.optString("action"))&&id.startsWith("native-")){
+                JSONArray args=new JSONArray().put(request.getLong("versionCode")).put(request.getBoolean("updatedInstall"));
+                JSONObject result=api(AdvancedRestore.UPGRADE_ACTION,args,OperationTimeout.MAX_MS);
+                send(new JSONObject().put("id",id).put("event","result").put("errno",0).put("stdout",result.toString()).put("stderr",""));
+                return;
+            }
             if("install_boot_entry".equals(request.optString("action"))&&id.startsWith("native-")){
                 JSONObject result=new JSONObject().put("ok",true);
                 try{Owner.installBootEntry();}
@@ -141,17 +173,17 @@ public final class AppBridge {
             }
             String[] words=parse(request.getString("command"));String action=words[1];JSONArray args=new JSONArray();for(int i=2;i<words.length;i++)args.put(words[i]);
             if(action.equals("stop_watch")){
-                int token=args.getInt(0);LocalSocket socket=streams.remove(token);if(socket!=null)socket.close();
+                int token=args.getInt(0);closeStream(streams.remove(token));
                 send(new JSONObject().put("id",id).put("event","result").put("errno",0).put("stdout","{\"ok\":true}\n").put("stderr",""));return;
             }
             if(streaming){
                 if(!action.equals("watch"))throw new IllegalArgumentException("仅支持实时订阅");
                 int token=tokens.incrementAndGet();
                 try(LocalSocket socket=connect(action,args)){
-                    if(args.optInt(2,0)==Main.BATTERY_INFO_WATCH_MODE)socket.setSoTimeout(Main.BATTERY_INFO_STREAM_TIMEOUT_MS);
+                    if(args.optInt(2,0)==DaemonServer.BATTERY_INFO_WATCH_MODE)socket.setSoTimeout(DaemonServer.BATTERY_INFO_STREAM_TIMEOUT_MS);
                     streams.put(token,socket);send(new JSONObject().put("id",id).put("event","stdout").put("data",new JSONObject().put("streamPid",token).toString()+"\n"));
                     BufferedReader in=new BufferedReader(new InputStreamReader(socket.getInputStream(),StandardCharsets.UTF_8));String line;
-                    while((line=Main.boundedLine(in,8388608))!=null)send(new JSONObject().put("id",id).put("event","stdout").put("data",line+"\n"));
+                    while((line=DaemonServer.boundedLine(in,8388608))!=null)send(new JSONObject().put("id",id).put("event","stdout").put("data",line+"\n"));
                 }finally{streams.remove(token);}
                 send(new JSONObject().put("id",id).put("event","exit").put("code",0));
             }else{
@@ -163,7 +195,7 @@ public final class AppBridge {
             String message=FriendlyError.message(e);
             try{
                 JSONObject error=new JSONObject().put("id",id).put("event",streaming?"error":"result").put("errno",1).put("stdout","").put("stderr",message).put("message",message);
-                if("initialize".equals(request.optString("action")))error.put("diagnostics",StartupFailure.details(e));
+                if("initialize".equals(request.optString("action"))&&id.startsWith("native-"))error.put("diagnostics",StartupFailure.details(e));
                 send(error);
             }catch(Exception ignored){}
         }
@@ -172,10 +204,37 @@ public final class AppBridge {
         if(android.os.Process.myUid()!=0)throw new SecurityException("root required");
         send(new JSONObject().put("event","ready"));
         BufferedReader in=new BufferedReader(new InputStreamReader(System.in,StandardCharsets.UTF_8));String line;
-        while((line=Main.boundedLine(in,8192))!=null){
-            JSONObject request=new JSONObject(line);Thread t=new Thread(()->handle(request),"aco-command");t.setDaemon(true);t.start();
+        while((line=DaemonServer.boundedLine(in,8192))!=null){
+            if(line.trim().isEmpty())continue;
+            final JSONObject request;
+            try{request=new JSONObject(line);}
+            catch(JSONException invalid){
+                System.err.println("AppBridge: invalid request: "+invalid.getMessage());
+                continue;
+            }
+            if(request.optBoolean("stream")){
+                if(!streamSlots.tryAcquire()){
+                    sendBusy(request.optString("id"),true);
+                    continue;
+                }
+                Thread t=new Thread(()->{
+                    try{handle(request);}
+                    finally{streamSlots.release();}
+                },"aco-stream");
+                t.setDaemon(true);
+                t.start();
+            }else{
+                try{commandPool.execute(()->handle(request));}
+                catch(RejectedExecutionException busy){sendBusy(request.optString("id"),false);}
+            }
         }
-        for(LocalSocket socket:streams.values())try{socket.close();}catch(IOException ignored){}
+        commandPool.shutdownNow();
+        for(LocalSocket socket:streams.values())closeStream(socket);
         System.exit(0); // Foreground bridge exits; detached recorder continues.
+    }
+    private static void closeStream(LocalSocket socket){
+        if(socket==null)return;
+        try{socket.shutdownInput();}catch(IOException ignored){}
+        try{socket.close();}catch(IOException ignored){}
     }
 }

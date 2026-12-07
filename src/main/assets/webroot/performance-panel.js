@@ -1,9 +1,9 @@
-import{Chart,valid,sampleText}from'./chart.js?v=acol-2.2s';
-import{fullScreen}from'./root-bridge.js?v=acol-2.2s';
-import{curveColor}from'./curve-colors.js?v=acol-2.2s';
-import{fpsLimit,cpuLimit,frequencyLimit}from'./performance-scales.js?v=acol-2.2s';
-import{bindExport,performanceCsv}from'./chart-export.js?v=acol-2.2s';
-import{LIVE_READING_REFRESH_MS}from'./live-channel.js?v=acol-2.2s';
+import{Chart,valid,sampleText}from'./chart.js';
+import{fullScreen}from'./root-bridge.js';
+import{curveColor}from'./curve-colors.js';
+import{fpsLimit,cpuLimit,frequencyLimit}from'./performance-scales.js';
+import{bindExport,performanceCsv}from'./chart-export.js';
+import{LIVE_READING_REFRESH_MS}from'./live-channel.js';
 const $=id=>document.getElementById(id),selectionKey='acol.performance.selection';
 export class PerformanceChart extends Chart{
   constructor(...args){super(...args);this.metrics=[];this.maximum=new Map();this.frequencyRanges=new Map();this.cpuMax=0;this.cpuObservedMax=0;this.kind='performance';this.fast=true;this.cellCount=0;}
@@ -47,11 +47,11 @@ export class PerformancePanel{
       target.addEventListener('resize',()=>this.layout());if(target===window.visualViewport)target.addEventListener('scroll',()=>this.layout());
     }
   }
-  open(record){
+  open(record,firstPage=null){
     if(record.kind!=='discharge'||!(record.fast_seconds>0)){this.close();return;}
     this.active=!!record.active;this.interval=Math.max(500,Math.round((record.performance_seconds||record.fast_seconds)*1000));
     if(this.id===record.id)return;
-    this.close();this.id=record.id;this.startWall=record.start_wall;this.points=[];this.cursor=0;this.follow=true;this.end=1;this.metaText='';this.chart.wallByX.clear();
+    this.close();this.id=record.id;this.firstPage=firstPage;this.startWall=record.start_wall;this.points=[];this.cursor=0;this.follow=true;this.end=1;this.metaText='';this.chart.wallByX.clear();
     this.chart.metrics=[];this.chart.maximum.clear();this.chart.frequencyRanges.clear();this.chart.cpuMax=0;this.chart.cpuObservedMax=0;this.chart.axisKey=null;this.chart.enabled.clear();
     this.chart.set([],1,null,{kind:'performance',fast:true,cellCount:0,startWall:this.startWall});
     $('performanceLegend').replaceChildren();$('performanceMethod').hidden=true;
@@ -59,7 +59,7 @@ export class PerformancePanel{
     this.poll(this.token);
   }
   close(){
-    this.pausePolling();++this.token;this.id=null;
+    this.pausePolling();++this.token;this.id=null;this.firstPage=null;
     if(this.expanded)this.fullscreen(false);
     $('performancePanel').hidden=true;
   }
@@ -75,7 +75,8 @@ export class PerformancePanel{
       let data;
       do{
         const first=this.cursor===0;
-        data=await this.api('performance',this.id,this.cursor,first?600:2000);
+        const prepared=this.firstPage;this.firstPage=null;
+        data=await (prepared??this.api('performance',this.id,this.cursor,first?600:2000));
         if(token!==this.token||document.hidden||this.pageHidden)return;
         const active=!!data.active,end=Math.max(this.end,data.end??1);
         if(active!==this.active||!active&&end!==this.end)changed=true;
@@ -92,8 +93,8 @@ export class PerformancePanel{
       }while(data.more);
       if(changed||!this.points.length)this.render();
       $('performanceHint').textContent=this.points.length?
-        `每 ${(this.interval/1000).toFixed(1)} 秒采样 · CPU 使用率取相邻区间，GPU 取驱动当前值，温度取 CPU/GPU 最高值 · 长按图例显示实际刻度。`:
-        this.active?'等待下一次游戏模式采样；不可用指标留空。':'此记录没有性能采样数据。';
+        `每 ${(this.interval/1000).toFixed(1)} 秒采样 · CPU 使用率取相邻区间，GPU 取驱动当前值，温度取 CPU/GPU 最高值 · 长按图例显示实际刻度`:
+        this.active?'等待下一次游戏模式采样；不可用指标留空':'此记录没有性能采样数据';
     }catch(e){if(token===this.token&&!document.hidden&&!this.pageHidden)$('performanceHint').textContent=e.message;}
     finally{
       this.busy=false;
@@ -128,8 +129,8 @@ export class PerformancePanel{
     const sources=[meta.method,'CPU 频率：'+(meta.clusters??[]).map(c=>c.frequencySource||'不可用').join('；'),
       'GPU 频率：'+(meta.gpuFrequencySource||'不可用'),'GPU 负载：'+(meta.gpuUsageSource||'不可用'),
       'CPU/GPU 温度：'+((meta.temperatureSources??[]).map(s=>`${s.label}（${s.path}）`).join('；')||'未发现可读取的温度节点'),
-      ...(Number.isInteger(meta.memoryIndex)?['RAM：/proc/meminfo，已用 = MemTotal − MemAvailable；量程 = MemTotal；1 GB = 1,000,000,000 字节。']:[]),
-      '帧率：SurfaceFlinger 前台图层实际呈现时间；静止画面可为 0，不代表屏幕刷新率。'];
+      ...(Number.isInteger(meta.memoryIndex)?['RAM：/proc/meminfo，已用 = MemTotal − MemAvailable；量程 = MemTotal；1 GB = 1,000,000,000 字节']:[]),
+      '帧率：SurfaceFlinger 前台图层实际呈现时间；静止画面可为 0，不代表屏幕刷新率'];
     $('performanceMethod').textContent=sources.join('\n');
   }
   refreshTheme(){
