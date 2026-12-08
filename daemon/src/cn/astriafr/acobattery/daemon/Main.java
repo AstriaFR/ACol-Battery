@@ -166,7 +166,7 @@ public final class Main {
         if(!app.usageError.isEmpty()){app.usageErrorAt=System.currentTimeMillis();FallbackDiagnostics.record("应用使用统计服务",app.usageError);}
         app.moduleWatch=watchModule(args[1]);app.monitorScreen();
 
-        System.err.println("AColBattery App 3.0-beta3 Android="+Build.VERSION.RELEASE+" SDK="+Build.VERSION.SDK_INT+" capabilities="+app.capabilities);
+        System.err.println("AColBattery App 3.0-beta4 Android="+Build.VERSION.RELEASE+" SDK="+Build.VERSION.SDK_INT+" capabilities="+app.capabilities);
         Thread server=new Thread(app.server::serve,"curve-ipc");server.setDaemon(true);server.start();
         Thread collector=new Thread(()->{
             try {app.collect(attempt);System.exit("framework_restarted".equals(app.stopReason)?75:0);}
@@ -206,8 +206,8 @@ public final class Main {
         // OPLUS Android 17's default sync-mode resolver expects an app-bound array.
         // Supply both modes explicitly so a root app_process needs no app binding.
         store=new RecordStore(data);db=store.db;battery=new BatteryService(ctx);
-        chargingAcceleration=new ChargingThermal(this);
         pd20w=new Pd20W(data,boot);
+        chargingAcceleration=new ChargingThermal(this);
         batteryCompensationFloor="1".equals(runtimeValue(BATTERY_COMPENSATION_FLOOR));
         advancedRestore=new AdvancedRestore(db,boot,gaugeUpdate,chargingAcceleration,pd20w,runtimeValue(AdvancedRestore.KEY),()->{if(!stopping)wakeCollector();});
         recordNotification=new RecordNotification(ctx,db,data);
@@ -590,6 +590,7 @@ public final class Main {
                         input=pollPower(now);
                     advancedRestore.checkIfDue(now);
                     chargingAcceleration.checkIfDue(powerEvent||suppliesChanged||(event&WAIT_ALARM_LOST)!=0);
+                    if(chargingAcceleration.consumeWiredCurrentClear())advancedRestore.clearWiredCurrents();
                     if(pd20w.deadline()!=Long.MAX_VALUE&&(powerEvent||suppliesChanged||now>=pd20w.deadline())){
                         PowerInputs.Result power=input==null?online(ctx):input;
                         pd20w.observe(now,power.known?power.online:null,power.known&&power.online?readPd20WLevel():Double.NaN);

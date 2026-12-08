@@ -162,7 +162,11 @@
       <p id="advancedStatus" class="small" role="status" hidden></p>
     </section>
     <section class="card advanced-card" aria-labelledby="advancedCapacityTitle">
-      <h2 id="advancedCapacityTitle">解容</h2>
+      <h2 id="advancedCapacityTitle">常规解容</h2>
+      <div id="advancedCapacityPreset" class="advanced-field advanced-capacity-preset" hidden>
+        <span>推荐 <span id="advancedCapacityPresetValues"></span></span>
+        <button id="applyCapacityPreset" type="button" disabled>一键应用</button>
+      </div>
       <div id="advancedDischargeVoltageFields"></div>
       <p class="advanced-setting-note">关机/进入超级省电可能取决于电量计截止电压<span id="advancedDischargeVoltageAdvice" hidden><br>稳妥设置值为<span id="advancedDischargeVoltageAdviceValue"></span>以上，过低可能导致跳过超级省电</span></p>
       <div class="advanced-float-correction">
@@ -170,7 +174,6 @@
         <p id="advancedFloatCorrectionAdvice" class="advanced-setting-note" hidden>设置为FV_DEC的正数值：<span id="advancedFloatCorrectionAdviceValue"></span></p>
       </div>
       <div id="advancedFloatFields"></div>
-      <p class="advanced-setting-note">谨慎修改，强制覆盖浮充电压，可能导致无法充满。</p>
     </section>
     <section id="advancedThermalCard" class="card advanced-card advanced-thermal-card" aria-labelledby="advancedThermalTitle">
       <div class="advanced-thermal-heading">
@@ -189,31 +192,39 @@
         </div>
       </div>
       <div class="advanced-thermal-target">
-        <span id="advancedThermalMaxCurrentLabel">最大电流</span>
+        <span id="advancedThermalPpsMaxCurrentLabel">PPS 最大电流</span>
+        <button id="advancedThermalPpsMaxCurrent" class="advanced-thermal-current" type="button" aria-labelledby="advancedThermalPpsMaxCurrentLabel advancedThermalPpsMaxCurrent" aria-haspopup="dialog" disabled>—</button>
+      </div>
+      <div class="advanced-thermal-target">
+        <span id="advancedThermalMaxCurrentLabel">UFCS/SVOOC 最大电流</span>
         <button id="advancedThermalMaxCurrent" class="advanced-thermal-current" type="button" aria-labelledby="advancedThermalMaxCurrentLabel advancedThermalMaxCurrent" aria-haspopup="dialog" disabled>—</button>
       </div>
       <p id="advancedThermalError" class="advanced-thermal-error" role="alert" hidden></p>
       <dl id="advancedThermalMetrics" class="advanced-thermal-metrics" hidden></dl>
       <p id="advancedThermalCoolDown" class="advanced-thermal-cool-down" hidden></p>
+      <div id="advancedCoolDown"></div>
+      <p class="advanced-setting-note">设置为0可缓解温度和亮屏导致的降流。</p>
+      <label class="setting-heading setting-switch" for="advancedPd20w"><span>PD20W</span><input id="advancedPd20w" type="checkbox" role="switch" disabled></label>
+      <p class="advanced-setting-note">启用临时9V2.2A快充，90%电量自动关闭。</p>
     </section>
     <section class="card advanced-card" aria-labelledby="advancedChargingTitle">
-      <h2 id="advancedChargingTitle">充电</h2>
-      <div id="advancedCoolDown"></div>
-      <p class="advanced-setting-note">设置为0可以基本排除温度和亮屏导致的降流，电流在合理范围内，可能会导致温度较高，但依然有温控</p>
+      <h2 id="advancedChargingTitle">其他</h2>
       <div class="advanced-field"><span id="advancedChargingModeLabel">限制充电</span><div id="advancedChargingMode" class="monitor-options advanced-options" role="group" aria-labelledby="advancedChargingModeLabel"></div><span id="advancedChargingModeUnavailable" hidden>接口缺失</span></div>
       <p class="advanced-setting-note">均依然会显示为充电状态</p>
       <div id="advancedGaugeInterval"></div>
-      <div id="advancedWiredCurrentFields"></div>
-      <p class="advanced-setting-note">谨慎修改，可以提高5V/PD/QC等慢充的速度</p>
-      <div id="advancedFastCurrentFields"></div>
-      <p class="advanced-setting-note">不建议直接修改，会因触发电压或温度保护而中断充电</p>
-    </section>
-    <section class="card advanced-card">
       <label class="setting-heading setting-switch" for="advancedAutoRestore"><span>自动恢复参数</span><input id="advancedAutoRestore" type="checkbox" role="switch" aria-describedby="advancedAutoRestoreHint" disabled></label>
       <p id="advancedAutoRestoreHint" class="advanced-setting-note">开启后会自动检查参数是否失效并恢复</p>
       <label class="setting-heading setting-switch" for="advancedDisableUfcs"><span class="advanced-field-label">禁用 UFCS<small class="advanced-field-node">UFCS_DISABLE</small></span><span id="advancedUfcsUnavailable" hidden>接口缺失</span><input id="advancedDisableUfcs" type="checkbox" role="switch" disabled></label>
       <div class="advanced-field"><span id="cellCountLabel">电池电芯数量</span><div class="monitor-options advanced-options" role="group" aria-labelledby="cellCountLabel"><button id="singleCell" type="button" aria-pressed="false" disabled>单电芯</button><button id="dualCell" type="button" aria-pressed="false" disabled>双电芯</button></div></div>
       <label id="doubleCellCurrentRow" class="setting-heading setting-switch" for="doubleCellCurrent" hidden><span>双电芯电流倍增</span><input id="doubleCellCurrent" type="checkbox" role="switch" checked disabled></label>
+    </section>
+    <section class="card advanced-card" aria-label="不建议修改">
+      <div id="advancedWiredCurrentFields"></div>
+      <p class="advanced-setting-note"><span class="advanced-note-caution">不建议直接修改</span>，可能干扰浮充导致无法充满。</p>
+      <div id="advancedFastCurrentFields"></div>
+      <p class="advanced-setting-note"><span class="advanced-note-caution">不建议直接修改</span>，会因触发电压或温度保护而中断充电</p>
+      <div id="advancedFloatMin"></div>
+      <p class="advanced-setting-note"><span class="advanced-note-caution">不建议强行设定</span>，可能导致无法充满。</p>
     </section>
   </div>
 </section>
@@ -280,7 +291,7 @@
       <header><h2 id="advancedInfoCharging">充电</h2><button id="openCoolDownDetails" class="settings-button" type="button">详细档位</button></header>
       <dl class="advanced-info-list">
         <div class="advanced-info-item">
-          <dt><span class="advanced-info-name">充电降温限流档位</span><code class="advanced-info-tag">COOL_DOWN</code></dt>
+          <dt><span class="advanced-info-name">温控限流档位</span><code class="advanced-info-tag">COOL_DOWN</code></dt>
           <dd>指定厂商的温控/亮屏降流档位（0–30 档），各档对应的限流值取决于机型与协议，并非固定电流或温度。设为 0 档仍属于手动覆盖，作用是取消常规温控和亮屏降流（普通有线不加本档限流，PPS、UFCS 放开至表内最高档），但过温、过压、USB 接口保护依然有效；点「恢复默认」才会交回系统选档。开启「充电加速」期间由加速功能接管为 0 档。</dd>
         </div>
         <div class="advanced-info-item">
@@ -329,7 +340,7 @@
     <section class="card advanced-info-card" aria-label="生效与恢复说明">
       <h2>生效与恢复</h2>
       <p class="advanced-info-lead">手动调整在确认时立即写入驱动并核对是否生效。开启「自动恢复参数」后，后台会在开机自启后及日常运行中定期检查并补写失效项（运行「充电加速」或「PD20W」时会自动避让冲突节点）。</p>
-      <p class="advanced-info-lead">输入弹窗中的「恢复默认」仅撤销当前单项并移出自动恢复列表；参数设置页右上角的「恢复默认」会一并撤销本页所有手动参数与充电限制、关闭「充电加速」（恢复默认 42 °C / 8 A）并退出「PD20W」。由于内核强制投票为全局共享状态，批量恢复也可能解除其他工具在相同节点上的覆盖。</p>
+      <p class="advanced-info-lead">输入弹窗中的「恢复默认」仅撤销当前单项并移出自动恢复列表；参数设置页右上角的「恢复默认」会一并撤销本页所有手动参数与充电限制、关闭「充电加速」（恢复默认 42 ℃ / PPS 5 A / UFCS·SVOOC 8 A）并退出「PD20W」。由于内核强制投票为全局共享状态，批量恢复也可能解除其他工具在相同节点上的覆盖。</p>
     </section>
   </div>
 </section>

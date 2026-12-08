@@ -42,7 +42,7 @@ final class ChargingCoolDown {
                 if(!owned())remember(forced);
                 OplusVotes.restoreIfChanged(OplusVotes.Node.COOL_DOWN,0,null);
             }
-            status="普通降温档已强制为 0";
+            status="";
         }catch(IOException|RuntimeException failure){
             status="普通降温档覆盖未生效";
         }

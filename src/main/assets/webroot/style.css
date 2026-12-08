@@ -834,7 +834,9 @@ button.page-home{display:inline-flex;align-items:center;justify-content:center;f
 .advanced-readings dd{margin:0;white-space:nowrap;font-size:12px;font-weight:600;font-variant-numeric:tabular-nums}
 .advanced-battery-type dd{min-width:0;white-space:normal;overflow-wrap:anywhere;text-align:end}
 .advanced-field{min-height:43.35px;gap:6.8px}
-.advanced-card .setting-switch{min-height:31.45px}
+.advanced-card .setting-switch{min-height:43.35px}
+.advanced-card .setting-heading{min-height:43.35px;column-gap:6.8px}
+.advanced-card .setting-heading>span{font-size:14px;font-weight:400;line-height:1.2}
 .advanced-field>span{min-width:0;font-size:14px;overflow-wrap:anywhere}
 .advanced-field-label{line-height:1.2}
 .advanced-field-node{display:block;color:var(--muted);font-size:10px;line-height:1.2}
@@ -842,39 +844,42 @@ button.page-home{display:inline-flex;align-items:center;justify-content:center;f
 .advanced-setting-note{margin:0;color:var(--muted);font-size:11px;line-height:1.65}
 .advanced-setting-note:not(:last-child),.advanced-float-correction,
 #advancedFloatFields>.advanced-field:not(:last-child),#advancedGaugeInterval,
-label[for=advancedDisableUfcs]{padding-bottom:3.4px;border-bottom:1px solid var(--line);margin-bottom:3.4px}
+label[for=advancedDisableUfcs],.advanced-field:has(#cellCountLabel){padding-bottom:3.4px;border-bottom:1px solid var(--line);margin-bottom:3.4px}
+label[for=advancedPd20w]+.advanced-setting-note,label[for=advancedAutoRestore]+.advanced-setting-note{margin-top:-5px}
+.advanced-capacity-preset:not([hidden]){padding-bottom:3.4px;border-bottom:1px solid var(--line);margin-bottom:3.4px}
+#advancedCapacityPresetValues{font-variant-numeric:tabular-nums}
+.advanced-note-caution{color:color-mix(in srgb,var(--discharge) 68%,var(--muted))}
 #advancedFloatCorrectionAdviceValue,#advancedDischargeVoltageAdviceValue{color:var(--charge)}
 #advancedConfirmText{white-space:pre-line}
 #advancedConfirmCancel,#advancedConfirmApply{color:#fff;border-color:transparent}
 #advancedConfirmCancel{background:#078267}
 #advancedConfirmApply{background:#c4443f}
 
-.advanced-thermal-card{display:grid;gap:9px}
-.advanced-thermal-heading{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:8px}
+.advanced-thermal-heading{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:6.8px;margin-bottom:6.8px}
 .advanced-thermal-heading h2{margin:0}
-.advanced-thermal-status{display:flex;align-items:flex-start;gap:6px;margin:3px 0 0;color:var(--muted);font-size:12px;line-height:1.45;overflow-wrap:anywhere}
+.advanced-thermal-status{display:flex;align-items:flex-start;gap:6px;margin:2px 0 0;color:var(--muted);font-size:12px;line-height:1.45;overflow-wrap:anywhere}
 .advanced-thermal-status::before{content:'';flex:0 0 6px;height:6px;margin-top:.48em;border-radius:50%;background:currentColor}
 .advanced-thermal-status[data-state=active]{color:var(--charge)}
 .advanced-thermal-status[data-state=working]{color:var(--accent)}
 .advanced-thermal-status[data-state=paused],.advanced-thermal-error{color:var(--discharge)}
-.advanced-thermal-card .advanced-thermal-switch{display:grid;place-items:center;width:54px;min-height:44px}
-.advanced-thermal-switch input{justify-self:center}
+.advanced-thermal-card .advanced-thermal-switch{min-height:31.45px}
 .advanced-thermal-switch:has(input:disabled){cursor:default}
-.advanced-thermal-target{display:flex;align-items:center;justify-content:space-between;gap:8px;padding-top:8px;border-top:1px solid var(--line);font-size:13px}
-.advanced-thermal-stepper{display:grid;grid-template-columns:38px minmax(7ch,auto) 38px;align-items:center;text-align:center;border:1px solid var(--line);border-radius:9px;background:var(--bg)}
-.advanced-thermal-stepper button{min-height:38px;padding:0;border:0;border-radius:8px;background:transparent;color:var(--accent);font-size:19px}
+.advanced-thermal-target{display:flex;align-items:center;justify-content:space-between;min-height:43.35px;gap:6.8px;font-size:14px}
+.advanced-thermal-stepper{display:grid;flex:0 0 108px;grid-template-columns:32px minmax(0,1fr) 32px;align-items:center;text-align:center;min-height:34px;border:1px solid var(--line);border-radius:10px;background:#fff}
+:root[data-theme=dark] .advanced-thermal-stepper{background:#0b110d;border-color:#23362a}
+.advanced-thermal-stepper button{min-height:32px;padding:0;border:0;border-radius:7px;background:transparent;color:var(--accent);font-size:17px}
 .advanced-thermal-stepper button:active:not(:disabled){background:var(--theme-soft)}
 .advanced-thermal-stepper button:disabled{cursor:default}
-.advanced-thermal-stepper output{font-size:14px;font-weight:600;white-space:nowrap}
-.advanced-thermal-current{min-width:8ch;min-height:38px;padding:0 10px;border:1px solid var(--line);border-radius:9px;background:var(--bg);color:var(--accent);font:inherit;font-size:14px;font-weight:600}
+.advanced-thermal-stepper output{font-size:14px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.advanced-thermal-current{flex:0 0 108px;min-height:34px;padding:4px 8px;color:var(--accent);font:inherit;font-size:14px;font-variant-numeric:tabular-nums;text-align:center}
 .advanced-thermal-current:active:not(:disabled){background:var(--theme-soft)}
 .advanced-thermal-current:focus-visible{outline:2px solid var(--accent);outline-offset:-1px}
 .advanced-thermal-switch input:focus-visible,.advanced-thermal-stepper button:focus-visible{outline:2px solid var(--accent);outline-offset:-1px}
-.advanced-thermal-metrics:not([hidden]){display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin:0}
+.advanced-thermal-metrics:not([hidden]){display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin:3.4px 0}
 .advanced-thermal-metrics>div{padding:6px 8px;border:1px solid var(--line);border-radius:8px;background:var(--bg)}
 .advanced-thermal-metrics dt,.advanced-thermal-cool-down{color:var(--muted);font-size:11px;line-height:1.45}
 .advanced-thermal-metrics dd{margin:2px 0 0;font-size:13px;font-weight:600}
-.advanced-thermal-cool-down,.advanced-thermal-error{margin:0;overflow-wrap:anywhere}
+.advanced-thermal-cool-down,.advanced-thermal-error{margin:3.4px 0;overflow-wrap:anywhere}
 .advanced-thermal-error{font-size:12px;line-height:1.45}
 
 /* Record drain, screen-time and app breakdown form one continuous section. */

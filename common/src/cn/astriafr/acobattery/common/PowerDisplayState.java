@@ -27,6 +27,14 @@ public final class PowerDisplayState {
     public static String frequency(double mhz){return number(mhz,0);}
     public static String power(double watts){return number(Math.abs(watts),2);}
     public static String temperature(double celsius){return number(Math.abs(celsius),1);}
+    public static String signedTemperature(double celsius){
+        if(!Double.isFinite(celsius)||celsius<=-1000||celsius>=10000)return "—";
+        if(celsius<0){
+            String abs=number(Math.abs(celsius),1,3);
+            return abs.equals("—")?"—":"−"+abs;
+        }
+        return number(celsius,1,4);
+    }
     public static String voltage(double volts){
         if(!Double.isFinite(volts)||volts<=0||volts>=10)return "—";
         String formatted=String.format(Locale.US,"%.2f",volts);
@@ -37,11 +45,12 @@ public final class PowerDisplayState {
         if(value<0)return "−";
         return showPlus&&value>0?"+":"";
     }
-    private static String number(double value,int decimals){
+    private static String number(double value,int decimals){return number(value,decimals,4);}
+    private static String number(double value,int decimals,int maxLength){
         if(!Double.isFinite(value)||value<0||value>=10000)return "—";
         for(int digits=decimals;digits>=0;digits--){
             String formatted=String.format(Locale.US,"%."+digits+"f",value);
-            if(formatted.length()<=4)return formatted;
+            if(formatted.length()<=maxLength)return formatted;
         }
         return "—";
     }

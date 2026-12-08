@@ -248,6 +248,12 @@ final class AdvancedRestore {
         }
     }
 
+    synchronized void clearWiredCurrents(){
+        boolean removed=targets.remove(OplusVotes.Node.WIRED_FCC)!=null;
+        removed|=targets.remove(OplusVotes.Node.WIRED_ICL)!=null;
+        if(removed)try{targetsChanged();}catch(JSONException|RuntimeException ignored){}
+    }
+
     synchronized void accelerationDisabled(){
         Schedule current=schedule;
         if(closed||!current.enabled||Collections.disjoint(ACCELERATION_CONFLICTS,targets.keySet()))return;
@@ -285,7 +291,7 @@ final class AdvancedRestore {
                 if(value==null)continue;
                 try{
                     synchronized(OplusVotes.class){
-                        if(Pd20W.uses(node)&&pd20w.ownsWiredVotes())continue;
+                        if(Pd20W.uses(node)&&(pd20w.ownsWiredVotes()||chargingAcceleration.wiredCurrentsCleared()))continue;
                         if(chargingAcceleration.enabled()&&ACCELERATION_CONFLICTS.contains(node))continue;
                         chargingAcceleration.beforeManualOverride(node);
                         OplusVotes.restoreIfUnforced(node,value,gaugeUpdate);

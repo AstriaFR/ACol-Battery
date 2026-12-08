@@ -287,7 +287,7 @@ export function createRecordDetail(options){
         ['cell1',number(valid(reading.cell1)?reading.cell1/1000:null,3),'电芯 1','V',null],
         ['cell2',number(valid(reading.cell2)?reading.cell2/1000:null,3),'电芯 2','V',null]
       ]:[['voltage',number(valid(reading.voltage)?reading.voltage/1000:null,3),'电压','V',null]]),
-      ['temp',number(reading.temp,1),'温度','°C',null],
+      ['temp',number(reading.temp,1),'温度','℃',null],
       ['power',signed(reading.power),r.kind==='discharge'?'实时功率':'功率','W',flow]
     ];
     if(active&&r.kind==='discharge'){

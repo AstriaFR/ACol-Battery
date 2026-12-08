@@ -6,12 +6,11 @@ const dischargeVoltageFields=[
   {key:'GAUGE_SHUTDOWN_VOLTAGE',label:'软件关机电压',unit:'mV',confirmVoltage:true}
 ];
 const floatCorrection={key:'DEC_DELTA',label:'浮充降压修正',unit:'mV',deviceRange:true,signed:true};
-const floatFields=[
-  {key:'FV_MAX',label:'浮充电压上限',unit:'mV',deviceRange:true},
-  {key:'FV_MIN',label:'浮充电压设定',unit:'mV',deviceRange:true}
-];
+const floatMax={key:'FV_MAX',label:'浮充电压上限',unit:'mV',deviceRange:true};
+const floatMin={key:'FV_MIN',label:'浮充电压设定',unit:'mV',deviceRange:true};
+const floatFields=[floatMax,floatMin];
 const gaugeInterval={key:'GAUGE_UPDATE',label:'电流计采样间隔',unit:'s',min:0.5,max:20,scale:1000};
-const coolDown={key:'COOL_DOWN',label:'充电降温限流档位',unit:'',deviceRange:true};
+const coolDown={key:'COOL_DOWN',label:'温控限流档位',unit:'',deviceRange:true};
 const ufcsDisableKey='UFCS_DISABLE';
 const wiredCurrentFields=[
   {key:'WIRED_FCC',label:'普通有线电池电流',unit:'mA',max:5000},
@@ -30,7 +29,8 @@ const batteryTypeReading={label:'电池类型'};
 const groups=[
   ['advancedDischargeVoltageFields',dischargeVoltageFields],
   ['advancedFloatCorrection',[floatCorrection]],
-  ['advancedFloatFields',floatFields],
+  ['advancedFloatFields',[floatMax]],
+  ['advancedFloatMin',[floatMin]],
   ['advancedCoolDown',[coolDown]],
   ['advancedGaugeInterval',[gaugeInterval]],
   ['advancedWiredCurrentFields',wiredCurrentFields],
@@ -58,11 +58,12 @@ export function createAdvancedPage(api,keypad){
   const root=$('advancedPage'),status=$('advancedStatus');
   const confirmation=$('advancedConfirm');
   const reset=$('resetAdvancedSettings');
+  const capacityPreset=$('advancedCapacityPreset'),applyCapacityPreset=$('applyCapacityPreset'),capacityPresetValues=$('advancedCapacityPresetValues');
   const voltageAdvice=$('advancedDischargeVoltageAdvice'),voltageAdviceValue=$('advancedDischargeVoltageAdviceValue');
   const floatAdvice=$('advancedFloatCorrectionAdvice'),floatAdviceValue=$('advancedFloatCorrectionAdviceValue');
   const autoRestore=$('advancedAutoRestore'),cellButtons=[$('singleCell'),$('dualCell')];
   const doubleCellCurrent=$('doubleCellCurrent'),doubleCellCurrentRow=$('doubleCellCurrentRow');
-  const ufcsToggle=$('advancedDisableUfcs'),ufcsUnavailable=$('advancedUfcsUnavailable');
+  const ufcsToggle=$('advancedDisableUfcs'),ufcsUnavailable=$('advancedUfcsUnavailable'),pd20wToggle=$('advancedPd20w');
   const modeGroup=$('advancedChargingMode'),modeUnavailable=$('advancedChargingModeUnavailable');
   const capacityList=$('advancedCapacityReadings'),chargingList=$('advancedChargingReadings');
   const rows=new Map(),controls=new Map();
@@ -77,7 +78,7 @@ export function createAdvancedPage(api,keypad){
     row.append(name,value);
     row.hidden=field!==modeReading;
     if(field===batteryTypeReading)row.className='advanced-battery-type';
-    if(field.key==='FV_DEC')row.classList.add('advanced-reading-accent');
+    if(field.key==='FV_MIN')row.classList.add('advanced-reading-accent');
     list.append(row);
     rows.set(field,{row,value});
   }
@@ -120,6 +121,44 @@ export function createAdvancedPage(api,keypad){
     controls.set(field.key,{button,unavailable});
   }
 
+  function recommendedCapacityItems(data,nodes,isMissing){
+    if(!data?.nodes||typeof data.highDesignCapacity!=='boolean')return null;
+    const validNode=(key,allowZero=false)=>{
+      const node=nodes[key];
+      if(isMissing(key)||node?.controlMissing===true||typeof node?.forced!=='boolean')return false;
+      if(!Number.isFinite(node.effective)||(allowZero?node.effective<0:node.effective<=0))return false;
+      if(node.forced&&(!Number.isFinite(node.forceValue)||(allowZero?node.forceValue<0:node.forceValue<=0)))return false;
+      return true;
+    };
+    const low=data.highDesignCapacity;
+    const candidates=[],parts=[];
+    if(validNode('GAUGE_TERM_VOLTAGE')){
+      const term=low?2600:2850;
+      candidates.push(['GAUGE_TERM_VOLTAGE',term]);
+      parts.push(String(term));
+    }else parts.push('-');
+    if(validNode('GAUGE_SHUTDOWN_VOLTAGE')){
+      const shutdown=low?2550:2800;
+      candidates.push(['GAUGE_SHUTDOWN_VOLTAGE',shutdown]);
+      parts.push(String(shutdown));
+    }else parts.push('-');
+    const fvDec=nodes.FV_DEC?.effective,decNode=nodes[floatCorrection.key];
+    if(validNode('DEC_DELTA',true)&&decNode.forced===false&&Number.isFinite(fvDec)&&fvDec>0){
+      const decValue=Math.min(decNode.max??100,fvDec);
+      candidates.push(['DEC_DELTA',decValue]);
+      parts.push(String(decValue));
+    }else parts.push('-');
+    if(validNode('FV_MAX')){
+      candidates.push(['FV_MAX',4540]);
+      parts.push('4540');
+    }else parts.push('-');
+    if(parts.every(part=>part==='-'))return null;
+    const pending=candidates.filter(([key,val])=>{
+      const node=nodes[key];
+      return !(node.forced===true&&node.forceValue===val);
+    });
+    return {pending,summary:parts.join('/')};
+  }
   const visible=()=>!root.hidden&&!document.hidden;
   const displayValue=(field,value)=>String(value/(field.scale??1));
   function inputRange(field){
@@ -140,12 +179,18 @@ export function createAdvancedPage(api,keypad){
     const snapshot=data?.nodes,nodes=snapshot??{};
     const isMissing=key=>!!snapshot&&(!nodes[key]||nodes[key].missing===true);
     const floatReduction=nodes.FV_DEC?.effective;
-    const floatVoltageOverridden=floatFields.some(field=>nodes[field.key]?.forced===true);
     const showFloatAdvice=Number.isFinite(floatReduction)&&floatReduction>0&&
-      nodes[floatCorrection.key]?.forced===false&&!floatVoltageOverridden;
+      nodes[floatCorrection.key]?.forced===false;
     const floatAdviceText=showFloatAdvice?`${floatReduction} mV`:'';
     if(floatAdviceValue.textContent!==floatAdviceText)floatAdviceValue.textContent=floatAdviceText;
     floatAdvice.hidden=!showFloatAdvice;
+    const presetItems=recommendedCapacityItems(data,nodes,isMissing);
+    capacityPreset.hidden=!presetItems;
+    if(presetItems){
+      const summary=presetItems.summary;
+      if(capacityPresetValues.textContent!==summary)capacityPresetValues.textContent=summary;
+      applyCapacityPreset.disabled=applying||!presetItems.pending.length;
+    }
     for(const [field,{row,value}] of rows){
       if(field===modeReading)continue;
       if(field===batteryTypeReading){
@@ -207,9 +252,12 @@ export function createAdvancedPage(api,keypad){
     doubleCellCurrentRow.hidden=data?.cellCount!==2;
     doubleCellCurrent.checked=data?.doubleCellCurrent!==false;
     doubleCellCurrent.disabled=applying||doubleCellCurrentRow.hidden;
+    const pd20w=data?.pd20w;
+    pd20wToggle.checked=pd20w?.enabled===true;
+    pd20wToggle.disabled=applying||!pd20w||!pd20w.available&&!pd20w.enabled;
     chargingCard.render(data?.chargeThermal,applying,error);
     reset.disabled=!data||applying||!data.hasAdvancedTargets&&!ufcs?.forced&&!fields.some(field=>nodes[field.key]?.forced)&&
-      !active.length&&!data.chargeThermal?.configured&&!data.chargeThermal?.recovering;
+      !active.length&&!data.chargeThermal?.configured&&!data.chargeThermal?.recovering&&!pd20w?.enabled;
     const message=error||resetError||(!data?'正在读取…':Object.keys(nodes).length?'':'未读取到投票节点。');
     if(status.textContent!==message)status.textContent=message;
     status.hidden=!message;
@@ -284,6 +332,24 @@ export function createAdvancedPage(api,keypad){
       if(visible()){render(state);refresh();}
     }
   }
+  applyCapacityPreset.onclick=async()=>{
+    if(applying||!state)return;
+    const nodes=state.nodes??{};
+    const isMissing=key=>!nodes[key]||nodes[key].missing===true;
+    const items=recommendedCapacityItems(state,nodes,isMissing)?.pending;
+    if(!items?.length)return;
+    resetError='';
+    applying=true;
+    revision++;
+    render(state);
+    try{
+      for(const [key,val] of items)await api('set_oplus_vote',key,val);
+    }catch(error){resetError=error.message;}
+    finally{
+      applying=false;
+      refresh();
+    }
+  };
   autoRestore.onchange=()=>updateOption('set_advanced_auto_restore',autoRestore.checked?1:0);
   doubleCellCurrent.onchange=()=>updateOption('set_double_cell_current',doubleCellCurrent.checked?1:0);
   cellButtons.forEach((button,index)=>{
@@ -298,6 +364,9 @@ export function createAdvancedPage(api,keypad){
   });
   ufcsToggle.onchange=()=>{
     if(!ufcsToggle.disabled)return applyChargingChange('set_oplus_vote',ufcsDisableKey,ufcsToggle.checked?1:'stock');
+  };
+  pd20wToggle.onchange=()=>{
+    if(!pd20wToggle.disabled)return applyChargingChange('set_pd20w',pd20wToggle.checked?1:0);
   };
   function setChargingMode(option){
     const {button}=modeButtons[option];

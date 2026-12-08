@@ -1,16 +1,16 @@
-const maxCurrentKey='charge_thermal_max_current';
+const maxCurrentKey='charge_thermal_max_current',ppsMaxCurrentKey='charge_thermal_pps_max_current';
 const minTarget=380,maxTarget=450,targetStep=10;
 
 export function createChargingCard(card,keypad,write){
   const $=id=>card.querySelector('#'+id);
   const thermalToggle=$('advancedThermalEnable'),thermalTarget=$('advancedThermalTarget'),thermalStatus=$('advancedThermalStatus');
   const thermalLower=$('advancedThermalLower'),thermalRaise=$('advancedThermalRaise');
-  const thermalMaxCurrent=$('advancedThermalMaxCurrent');
+  const thermalMaxCurrent=$('advancedThermalMaxCurrent'),thermalPpsMaxCurrent=$('advancedThermalPpsMaxCurrent');
   const thermalMetrics=$('advancedThermalMetrics'),thermalCoolDown=$('advancedThermalCoolDown'),thermalErrorText=$('advancedThermalError');
 
   let thermal,enabled=false,applying=false,thermalPending='',thermalError='';
 
-  const temperature=value=>`${value/10} °C`;
+  const temperature=value=>`${value/10} ℃`;
   const current=value=>Number.isFinite(value)?`${(value/1000).toFixed(2)} A`:'—';
   const thermalReadings=[
     ['batteryTemperature','电池温度',temperature],
@@ -37,6 +37,10 @@ export function createChargingCard(card,keypad,write){
     thermalRaise.disabled=applying||!available||!hasTarget||thermal.target>=maxTarget;
     const targetText=hasTarget?temperature(thermal.target):'—';
     if(thermalTarget.textContent!==targetText)thermalTarget.textContent=targetText;
+    const hasPpsMaxCurrent=Number.isFinite(thermal?.ppsMaxCurrent);
+    thermalPpsMaxCurrent.disabled=applying||!available||!hasPpsMaxCurrent;
+    const ppsMaxCurrentText=hasPpsMaxCurrent?`${(thermal.ppsMaxCurrent/1000).toFixed(1)} A`:'—';
+    if(thermalPpsMaxCurrent.textContent!==ppsMaxCurrentText)thermalPpsMaxCurrent.textContent=ppsMaxCurrentText;
     const hasMaxCurrent=Number.isFinite(thermal?.maxCurrent);
     thermalMaxCurrent.disabled=applying||!available||!hasMaxCurrent;
     const maxCurrentText=hasMaxCurrent?`${(thermal.maxCurrent/1000).toFixed(1)} A`:'—';
@@ -70,13 +74,14 @@ export function createChargingCard(card,keypad,write){
     thermalCoolDown.hidden=!coolDownText;
   }
 
-  function change(enabled,target,maxCurrent){
+  function change(enabled,target,maxCurrent,ppsMaxCurrent){
     if(!thermal||applying)return Promise.resolve(false);
     thermalError='';
     thermalPending=enabled!==thermal.enabled?(enabled?'正在启用…':'正在关闭…'):
-      maxCurrent===undefined?'正在调整目标温度…':'正在调整最大电流…';
+      maxCurrent===undefined&&ppsMaxCurrent===undefined?'正在调整目标温度…':'正在调整最大电流…';
     const args=[enabled?1:0,target];
-    if(maxCurrent!==undefined)args.push(maxCurrent);
+    if(maxCurrent!==undefined||ppsMaxCurrent!==undefined)args.push(maxCurrent??thermal.maxCurrent);
+    if(ppsMaxCurrent!==undefined)args.push(ppsMaxCurrent);
     return write(args,error=>{thermalError=error.message||'充电加速设置失败。';},()=>{thermalPending='';});
   }
 
@@ -85,7 +90,8 @@ export function createChargingCard(card,keypad,write){
   };
   thermalLower.onclick=()=>shiftTarget(-targetStep);
   thermalRaise.onclick=()=>shiftTarget(targetStep);
-  thermalMaxCurrent.onclick=()=>openCurrentEditor(true);
+  thermalPpsMaxCurrent.onclick=()=>openCurrentEditor(true,true);
+  thermalMaxCurrent.onclick=()=>openCurrentEditor(true,false);
 
   function shiftTarget(step){
     if(!thermal?.available)return;
@@ -93,25 +99,33 @@ export function createChargingCard(card,keypad,write){
     if(target>=minTarget&&target<=maxTarget)void change(thermal.enabled,target);
   }
 
-  function openCurrentEditor(push){
-    if(thermalMaxCurrent.disabled)return;
+  function openCurrentEditor(push,pps){
+    const button=pps?thermalPpsMaxCurrent:thermalMaxCurrent;
+    if(button.disabled)return;
+    const key=pps?ppsMaxCurrentKey:maxCurrentKey,maxTenths=pps?70:120;
+    const currentValue=pps?thermal.ppsMaxCurrent:thermal.maxCurrent;
+    const rangeText=pps?'3.0–7.0 A，步进 0.1 A':'3.0–12.0 A，步进 0.1 A';
+    const title=pps?'PPS 最大电流':'UFCS/SVOOC 最大电流';
     keypad.openEditor({
-      key:maxCurrentKey,draft:(thermal.maxCurrent/1000).toFixed(1),decimal:true,digits:1,
+      key,draft:(currentValue/1000).toFixed(1),decimal:true,digits:1,
       commit:async value=>{
         const tenths=Math.round(value*10);
-        if(tenths<30||tenths>120||value!==tenths/10)throw Error('请输入 3.0–12.0 A，步进 0.1 A。');
+        if(tenths<30||tenths>maxTenths||value!==tenths/10)throw Error(`请输入 ${rangeText}。`);
         if(!thermal?.available)throw Error('充电接口不可用。');
-        if(thermal.maxCurrent===tenths*100)return true;
-        if(!await change(thermal.enabled,thermal.target,tenths*100))
+        if(currentValue===tenths*100)return true;
+        if(!await (pps?change(thermal.enabled,thermal.target,undefined,tenths*100):change(thermal.enabled,thermal.target,tenths*100)))
           throw Error(thermalError||'充电加速设置失败。');
         return true;
       }
-    },'最大电流','A','3.0–12.0 A，步进 0.1 A',push?{page:'advanced',keypad:true,key:maxCurrentKey}:null);
+    },title,'A',rangeText,push?{page:'advanced',keypad:true,key}:null);
   }
 
   return {
     render,
     clearError(){thermalError='';},
-    restoreEditor(key){if(key===maxCurrentKey)openCurrentEditor(false);}
+    restoreEditor(key){
+      if(key===maxCurrentKey)openCurrentEditor(false,false);
+      else if(key===ppsMaxCurrentKey)openCurrentEditor(false,true);
+    }
   };
 }

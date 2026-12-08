@@ -33,7 +33,9 @@ final class OplusVotes {
     private static final int WIRED_COOL_DOWN_TABLE_LIMIT=31;
     private static final int DISCHARGE_VOLTAGE_MIN_MV=2500,DISCHARGE_VOLTAGE_MAX_MV=3500;
     private static final int FLOAT_VOLTAGE_MAX_MV=4550;
+    private static final int FLOAT_MAX_MIN_MV=4450,FLOAT_MAX_MAX_MV=4600;
     private static final Range FLOAT_VOLTAGE_RANGE=new Range(4200,FLOAT_VOLTAGE_MAX_MV);
+    private static final Range FLOAT_MAX_RANGE=new Range(FLOAT_MAX_MIN_MV,FLOAT_MAX_MAX_MV);
     private static final Path DEC_CV=Paths.get("/proc/charger/dec_cv_cc");
     private static final Path DEC_DELTA=Paths.get("/sys/class/oplus_chg/common/dec_delta");
     static final Path CHARGING_ENABLE=Paths.get("/sys/class/oplus_chg/battery/mmi_charging_enable");
@@ -48,7 +50,7 @@ final class OplusVotes {
     enum Node {
         WIRED_FCC(5000), WIRED_ICL(3000), PPS_CURR(8000), UFCS_CURR(15000), VOOC_CURR(15000),
         GAUGE_UPDATE(20000), GAUGE_TERM_VOLTAGE(DISCHARGE_VOLTAGE_MAX_MV), GAUGE_SHUTDOWN_VOLTAGE(DISCHARGE_VOLTAGE_MAX_MV),
-        FV_MAX(FLOAT_VOLTAGE_MAX_MV), FV_MIN(FLOAT_VOLTAGE_MAX_MV), FV_DEC, DEC_DELTA(100), COOL_DOWN(30),
+        FV_MAX(FLOAT_MAX_MAX_MV), FV_MIN(FLOAT_VOLTAGE_MAX_MV), FV_DEC, DEC_DELTA(100), COOL_DOWN(30),
         CHG_DISABLE, WIRED_CHARGE_SUSPEND, PLC, UFCS_DISABLE(1), TARGET_TERM_VOLTAGE, TARGET_SHUTDOWN_VOLTAGE;
 
         final Path directory=Paths.get("/proc/oplus-votable",name());
@@ -109,7 +111,7 @@ final class OplusVotes {
                 JSONObject item;
                 synchronized(node){item=read(node);}
                 Range range=node.dischargeVoltage()?new Range(DISCHARGE_VOLTAGE_MIN_MV,node.maximum)
-                    :node.floatingVoltage()?FLOAT_VOLTAGE_RANGE:node==Node.COOL_DOWN?new Range(0,node.maximum):null;
+                    :node==Node.FV_MAX?FLOAT_MAX_RANGE:node.floatingVoltage()?FLOAT_VOLTAGE_RANGE:node==Node.COOL_DOWN?new Range(0,node.maximum):null;
                 if(range!=null)item.put("min",range.min).put("max",range.max);
                 readings[i]=item;
             }
@@ -210,7 +212,7 @@ final class OplusVotes {
     static synchronized void apply(Node node,Integer value,GaugeUpdate gaugeUpdate)throws IOException {
         if(value!=null){
             Range range=node.dischargeVoltage()?new Range(DISCHARGE_VOLTAGE_MIN_MV,node.maximum):
-                node.floatingVoltage()?FLOAT_VOLTAGE_RANGE:new Range(node==Node.DEC_DELTA?-node.maximum:0,node.maximum);
+                node==Node.FV_MAX?FLOAT_MAX_RANGE:node.floatingVoltage()?FLOAT_VOLTAGE_RANGE:new Range(node==Node.DEC_DELTA?-node.maximum:0,node.maximum);
             if(value<range.min||value>range.max||node==Node.GAUGE_UPDATE&&(value<500||value%100!=0))
                 throw new IOException("设置值超出范围。");
         }

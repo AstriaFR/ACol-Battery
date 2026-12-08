@@ -200,9 +200,10 @@ final class PowerIndicator implements AutoCloseable {
         if(appearance.shows(FPS))contentWidth+=FPS_CELLS*cell;
         if(cpu)contentWidth+=processorWidth(appearance,CPU_CHART,CPU_FREQUENCY,CPU_CHART_WIDTH,cell);
         if(gpu)contentWidth+=processorWidth(appearance,GPU_CHART,GPU_FREQUENCY,GPU_BAR_WIDTH,cell);
-        if(batteryFields>0)contentWidth+=ICON_ADVANCE+(batteryFields-1)*FIELD_GAP;
+        float batteryGap=.75f*cell;
+        if(batteryFields>0)contentWidth+=ICON_ADVANCE+(batteryFields-1)*batteryGap;
         if(power)contentWidth+=5*cell+MonitorGlyphs.width("W");
-        if(temperature)contentWidth+=5*cell+MonitorGlyphs.width("°C");
+        if(temperature)contentWidth+=4*cell+MonitorGlyphs.width("°C");
         float voltageWidth=4*cell+MonitorGlyphs.width("V");
         if(voltage)contentWidth+=voltageWidth;
         float fullWidth=2*PADDING+3*ICON_ADVANCE+CPU_CHART_WIDTH+GPU_BAR_WIDTH+3*FIELD_GAP+3*GROUP_GAP+(18+FPS_CELLS)*cell
@@ -298,7 +299,7 @@ final class PowerIndicator implements AutoCloseable {
             }
             if(appearance.shows(TEMPERATURE)){
                 double temperature=reading==null?Double.NaN:reading.temperature;
-                appendField(content,PowerDisplayState.temperature(temperature),temperature,false,warningColor(temperature,appearance.temperature));
+                content.append(PowerDisplayState.signedTemperature(temperature)).append(warningColor(temperature,appearance.temperature)).append('|');
             }
             if(appearance.shows(VOLTAGE))content.append(PowerDisplayState.voltage(reading==null?Double.NaN:reading.volts)).append('|');
         }
@@ -342,7 +343,7 @@ final class PowerIndicator implements AutoCloseable {
             int metric=appearance.metricAt(index);
             if(!appearance.shows(metric))continue;
             int group=groupOf(metric);
-            if(previousGroup==group)x+=FIELD_GAP;
+            if(previousGroup==group)x+=group==BATTERY?.75f*cell:FIELD_GAP;
             else{
                 if(previousGroup!=0)x+=GROUP_GAP;
                 if(group!=FPS){
@@ -377,7 +378,7 @@ final class PowerIndicator implements AutoCloseable {
                     break;
                 case TEMPERATURE:
                     double temperature=battery==null?Double.NaN:battery.temperature;
-                    x=drawSignedField(canvas,PowerDisplayState.temperature(temperature),temperature,false,cell,x,baseline,warningColor(temperature,appearance.temperature));
+                    x=drawField(canvas,PowerDisplayState.signedTemperature(temperature),4,cell,x,baseline,warningColor(temperature,appearance.temperature));
                     x=drawUnit(canvas,"°C",x,baseline);
                     break;
                 case VOLTAGE:
