@@ -9,7 +9,7 @@ import java.nio.file.Files;
 final class ChargingForceLease {
     static final String FILE="charging-force.lease", LOCK="charging-force.lock";
     private static final String NO_CURRENT="- 0 0";
-    private static final long CURRENT_DURATION_MS=6_000;
+    private static final long CURRENT_DURATION_MS=15_000;
     private final File file;
     private final String boot;
     private final boolean watched;

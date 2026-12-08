@@ -242,6 +242,24 @@ final class OplusVotes {
         }
     }
 
+    static synchronized void restoreIfUnforced(Node node,int value,GaugeUpdate gaugeUpdate)throws IOException {
+        synchronized(node){
+            if(node==Node.DEC_DELTA){
+                if(readNumber(DEC_DELTA,DEC_DELTA_VALUE)==0)apply(node,value,gaugeUpdate);
+                return;
+            }
+            String target=Integer.toString(value);
+            if(read(node.directory.resolve("force_active")).equals("1")){
+                if(!read(node.directory.resolve("force_val")).equals(target))return;
+                try{
+                    verifyForce(node,true,target);
+                    return;
+                }catch(IOException changed){/* Reapply when the effective vote differs. */}
+            }
+            apply(node,value,gaugeUpdate);
+        }
+    }
+
     private static void applyForce(Node node,Integer value)throws IOException {
         if(node.dischargeVoltage()){
             applyDischargeVoltage(node,value);

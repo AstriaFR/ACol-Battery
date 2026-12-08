@@ -1,5 +1,5 @@
 const maxCurrentKey='charge_thermal_max_current';
-const minTarget=370,maxTarget=430,targetStep=10;
+const minTarget=380,maxTarget=450,targetStep=10;
 
 export function createChargingCard(card,keypad,write){
   const $=id=>card.querySelector('#'+id);

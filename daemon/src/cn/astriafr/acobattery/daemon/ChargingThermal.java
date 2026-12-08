@@ -25,12 +25,10 @@ final class ChargingThermal {
     static final String VOLTAGE_PAUSE_KEY="charge_voltage_pause_v1";
     private static final String RENEGOTIATION_KEY="charge_renegotiation_v1";
     static final int DEFAULT_TARGET=420;
-    private static final int MIN_TARGET=370, MAX_TARGET=430, TARGET_STEP=10;
+    private static final int MIN_TARGET=380, MAX_TARGET=450, TARGET_STEP=10;
     static final int DEFAULT_MAX_CURRENT=8000;
     private static final int MIN_CONFIGURED_CURRENT=3000, MAX_CONFIGURED_CURRENT=12000;
     private static final int PAUSE_TEMP=470;
-    // Restrict replacement of the vendor temperature curve to the verified middle temperature bands.
-    private static final int CURVE_MIN_TEMP=250, CURVE_MAX_TEMP=440;
     private static final int SYSTEM_CHARGE_PERCENT=85;
     private static final int FIVE_VOLT_INPUT_LIMIT_MV=5400;
     private static final int NOMINAL_FAST_INPUT_MV=11_000;
@@ -58,7 +56,6 @@ final class ChargingThermal {
     private double batteryCurrent=Double.NaN;
     private Integer batteryTemp,shellTemp,highestCell;
     private Path shellSensor;
-    private boolean shellBackSensor;
     private long nextShellSensorSearch;
     private ChargingCompatibility hardware;
     private long nextCompatibilityCheck;
@@ -324,7 +321,6 @@ final class ChargingThermal {
                     Path temp=zone.resolve("temp");
                     if(!Files.isReadable(temp))continue;
                     if("shell_back".equals(type)){
-                        shellBackSensor=true;
                         shellSensor=temp;
                         break;
                     }
@@ -336,7 +332,7 @@ final class ChargingThermal {
         if(shellSensor==null)return null;
         Integer raw=BatteryService.integer(BatteryService.read(shellSensor.toString()));
         if(raw!=null&&raw>=-40000&&raw<=125000)return raw/100;
-        shellSensor=null;shellBackSensor=false;
+        shellSensor=null;
         return null;
     }
 
@@ -406,7 +402,6 @@ final class ChargingThermal {
         batteryTemp=BatteryService.readChargingBatteryTemperature(log);
         highestCell=profile.highestCell(log);
         Integer sensor=readShellTemperature(now);
-        Integer rawShell=shellBackSensor?sensor:null;
         shellTemp=shellTemperature(log,sensor);
         double percentage=batteryPercentage(log);
         boolean reachedHandoff=known&&Core.validPercentage(percentage)&&percentage>=SYSTEM_CHARGE_PERCENT;
@@ -506,7 +501,7 @@ final class ChargingThermal {
         if(current>0)releaseLegacyCurrent();
         if(validTemperatures&&highestCell!=null&&"0".equals(log.get("batt_full"))&&
             OplusVotes.readSwitch(OplusVotes.CHARGING_ENABLE)){
-            controlDirect(now,active,inputMv,rawShell);
+            controlDirect(now,active,inputMv);
         }else{
             releaseOverride();
             currentControl.reset();
@@ -578,16 +573,13 @@ final class ChargingThermal {
         acceleratedThisConnection=systemHandoff=false;
     }
 
-    private void controlDirect(long now,OplusVotes.Node active,double inputMv,Integer rawShell)throws IOException{
+    private void controlDirect(long now,OplusVotes.Node active,double inputMv)throws IOException{
         if(!AccelerationVotes.thermalPauseAvailable())throw new IOException("暂停充电接口不可用。");
         if(Boolean.TRUE.equals(OplusVotes.modeEnabled(OplusVotes.Node.PLC))||
             Boolean.TRUE.equals(OplusVotes.modeEnabled(OplusVotes.Node.WIRED_CHARGE_SUSPEND)))
             throw new IOException("旁路或禁止充电生效，已交还厂商控流。");
         if(!AccelerationVotes.protocolAllowsCharging(active))throw new IOException("厂商限制当前快充协议，已交还系统控流。");
-        boolean replaceCurves=active!=OplusVotes.Node.VOOC_CURR&&rawShell!=null&&rawShell>=CURVE_MIN_TEMP&&
-            batteryTemp>=CURVE_MIN_TEMP&&shellTemp>=CURVE_MIN_TEMP&&
-            Math.max(batteryTemp,shellTemp)<CURVE_MAX_TEMP;
-        AccelerationVotes.CurrentVotes live=readDirectVotes(active,replaceCurves);
+        AccelerationVotes.CurrentVotes live=readDirectVotes(active);
         boolean forced=live.forced;
         Integer adapterPower=ChargingCompatibility.power("adapter_power");
         Integer negotiatedPower=ChargingCompatibility.power("cpa_power");
@@ -599,8 +591,7 @@ final class ChargingThermal {
         String usbIssue=usbCoolDownIssue();
         if(!usbIssue.isEmpty())throw new IOException(usbIssue);
         forceLease.renew();
-        // force_active supersedes the current votable, including its protection clients.
-        int allowed=Math.min(powerLimit,Math.min(active.maximum,live.protectedLimit));
+        int allowed=Math.min(powerLimit,active.maximum);
         int output=Math.min(plan.output,roundDown(allowed));
         currentOverride.apply(active,output,forced&&output==live.effective);
         acceleratedThisConnection=true;
@@ -608,18 +599,12 @@ final class ChargingThermal {
         status="快充前段 · "+(output<plan.output?"上限 "+live.limitStatus(powerLimit,allowed):plan.status);
     }
 
-    private AccelerationVotes.CurrentVotes readDirectVotes(OplusVotes.Node active,boolean replaceCurves)throws IOException{
-        AccelerationVotes.CurrentVotes live=AccelerationVotes.readCurrentVotes(active,replaceCurves);
-        if(live==null||live.effective>ChargingCompatibility.MAX_DRIVER_CURRENT||
-            live.protectedLimit>ChargingCompatibility.MAX_DRIVER_CURRENT)
+    private AccelerationVotes.CurrentVotes readDirectVotes(OplusVotes.Node active)throws IOException{
+        AccelerationVotes.CurrentVotes live=AccelerationVotes.readCurrentVotes(active);
+        if(live==null||live.effective>ChargingCompatibility.MAX_DRIVER_CURRENT)
             throw new IOException("当前协议的电流投票不可用。");
         if(live.forced&&!currentOverride.owns(active,live.effective))
             throw new IOException("手动电流覆盖生效，充电加速待命。");
-        if(live.protectedLimit<MIN_CURRENT){
-            String reason=live.limitingVoter.isEmpty()?"上限不可用":live.limitingVoter;
-            throw new IOException("厂商控流 · "+reason);
-        }
-        if(live.effective<MIN_CURRENT)throw new IOException("厂商控流 · "+live.effectiveVoter);
         return live;
     }
 

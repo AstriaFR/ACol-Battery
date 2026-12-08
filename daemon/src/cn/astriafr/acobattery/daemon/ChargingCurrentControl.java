@@ -5,14 +5,16 @@ final class ChargingCurrentControl {
     static final int MIN_CURRENT=1000, MAX_CURRENT=15000, FINE_CURRENT_STEP=100;
     static final long POLL_MS=1500;
     private static final long MAX_GAP_MS=3*POLL_MS;
-    private static final int FAST_RISE=1000, RISE=400, THERMAL_STEP=200;
+    private static final int COLD_START_RISE=1500, FAST_RISE=1000, RISE=400;
+    private static final int THERMAL_FAST_RISE=500, THERMAL_RISE=200, THERMAL_STEP=100, THERMAL_RAPID_DROP=-400;
     private static final int TEMPERATURE_BAND=10;
     private static final int RESTART_CURRENT=1500;
 
-    private final Signal battery=new Signal(12),shell=new Signal(16),voltage=new Signal(5);
+    private final Signal battery=new Signal(30,10),shell=new Signal(30,10),voltage=new Signal(5,20);
     private VoltageLimits voltageLimits=VoltageLimits.STANDARD;
     private long observedAt=-1,lastStepAt=-1,roomSince=-1;
     private int lastDemand,lastOutput;
+    private boolean coldStarting;
 
     static final class VoltageLimits {
         static final VoltageLimits STANDARD=new VoltageLimits(4530,4545,4560);
@@ -37,6 +39,7 @@ final class ChargingCurrentControl {
     void reset(){
         observedAt=lastStepAt=roomSince=-1;
         lastDemand=lastOutput=0;
+        coldStarting=false;
         battery.clear();
         shell.clear();
         voltage.clear();
@@ -52,18 +55,18 @@ final class ChargingCurrentControl {
         if(batteryTemp==null||shellTemp==null||cell==null)roomSince=-1;
     }
 
-    static boolean requiresMinimum(double hot,int target){return hot>=target+TEMPERATURE_BAND;}
+    static boolean requiresMinimum(double hot,int target){return hot>=target+15;}
 
     private int thermalChange(int target){
         double measured=Math.max(battery.raw,shell.raw);
         double forecast=Math.max(battery.forecast(),shell.forecast());
         if(requiresMinimum(measured,target))return -MAX_CURRENT;
-        if(measured>=target+7)return -800;
-        if(forecast>=target+5)return -400;
-        if(forecast>=target)return -THERMAL_STEP;
-        if(!battery.known()||!shell.known()||forecast>=target-3)return 0;
+        if(measured>=target+10)return THERMAL_RAPID_DROP;
+        if(forecast>=target+7)return -THERMAL_RISE;
+        if(forecast>target+3)return -THERMAL_STEP;
+        if(!battery.known()||!shell.known()||forecast>=target-5)return 0;
         if(forecast>=target-TEMPERATURE_BAND)return THERMAL_STEP;
-        return forecast>=target-2*TEMPERATURE_BAND?RISE:FAST_RISE;
+        return forecast>=target-2*TEMPERATURE_BAND?THERMAL_RISE:THERMAL_FAST_RISE;
     }
 
     private int voltageChange(){
@@ -95,19 +98,22 @@ final class ChargingCurrentControl {
     Decision decide(long now,int target,int maximum,int effective,boolean owned,boolean restarting){
         int thermal=thermalChange(target),cell=voltageChange();
         int change=Math.min(thermal,cell);
-        int reference=roundDown(Math.min(effective,maximum));
+        int reference=Math.max(MIN_CURRENT,roundDown(Math.min(effective,maximum)));
         if(restarting)reference=Math.min(reference,RESTART_CURRENT);
         int demand=!restarting&&owned&&lastDemand>0?Math.min(maximum,lastDemand):reference;
-        // A cool initial takeover may jump. An existing force always recovers from readback.
-        boolean fastStart=!owned&&!restarting&&change==FAST_RISE;
+        boolean coolRoom=thermal==THERMAL_FAST_RISE&&cell==FAST_RISE;
+        if(!owned&&!restarting&&coolRoom)coldStarting=true;
+        if(restarting||!coolRoom)coldStarting=false;
         if(change<=0)roomSince=-1;
         else if(restarting||roomSince<0)roomSince=now;
-        long interval=change==FAST_RISE||change<=-600?POLL_MS:2*POLL_MS;
+        long interval=coldStarting||coolRoom||thermal<=THERMAL_RAPID_DROP||cell<=-600?POLL_MS
+            :Math.abs(change)==FINE_CURRENT_STEP?3*POLL_MS:2*POLL_MS;
         boolean due=restarting||lastStepAt<0||now-lastStepAt>=interval;
         boolean canRise=!restarting&&change>0&&due&&now-roomSince>=3*POLL_MS;
 
-        if(fastStart)demand=maximum;
-        else if(change<0){
+        if(coldStarting){
+            demand=due?Math.min(maximum,reference+COLD_START_RISE):Math.min(maximum,Math.max(demand,reference));
+        }else if(change<0){
             // A low adapter or protection vote can keep actual protocol current below our request.
             // Reduce from the lower operating point, so the first reduction reaches the driver.
             demand=Math.min(demand,reference);
@@ -116,7 +122,11 @@ final class ChargingCurrentControl {
         else if(canRise)demand=Math.min(maximum,Math.max(demand,reference+change));
 
         int output=demand;
-        if(!fastStart&&output>reference)output=canRise?Math.min(output,reference+change):reference;
+        if(output>reference){
+            if(coldStarting)output=due?Math.min(output,reference+COLD_START_RISE):reference;
+            else output=canRise?Math.min(output,reference+change):reference;
+        }
+        if(output>=maximum)coldStarting=false;
         if(output!=lastOutput)lastStepAt=now;
         lastDemand=demand;
         lastOutput=output;
@@ -131,11 +141,11 @@ final class ChargingCurrentControl {
 
     /** Time-based low pass and positive trend. Raw readings always take precedence when hotter/higher. */
     private static final class Signal {
-        private final int lookaheadSeconds;
+        private final int lookaheadSeconds,maxLead;
         private long at=-1;
         private double raw,filtered,slope;
 
-        Signal(int lookaheadSeconds){this.lookaheadSeconds=lookaheadSeconds;clear();}
+        Signal(int lookaheadSeconds,int maxLead){this.lookaheadSeconds=lookaheadSeconds;this.maxLead=maxLead;clear();}
         void clear(){at=-1;raw=Double.NEGATIVE_INFINITY;slope=0;}
         boolean known(){return at>=0;}
 
@@ -156,7 +166,7 @@ final class ChargingCurrentControl {
 
         double forecast(){
             if(!known())return Double.NEGATIVE_INFINITY;
-            double lead=Math.min(20,Math.max(0,slope)*lookaheadSeconds);
+            double lead=Math.min(maxLead,Math.max(0,slope)*lookaheadSeconds);
             return Math.max(raw,filtered)+lead;
         }
     }

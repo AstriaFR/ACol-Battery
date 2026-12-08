@@ -21,62 +21,38 @@ final class AccelerationVotes {
     private AccelerationVotes(){}
 
     static final class CurrentVotes {
-        final int bcc,effective,protectedLimit;
-        final String effectiveVoter,limitingVoter;
+        final int bcc,effective;
+        final String effectiveVoter;
         final boolean forced;
 
-        CurrentVotes(int bcc,int effective,String effectiveVoter,int protectedLimit,String limitingVoter){
+        CurrentVotes(int bcc,int effective,String effectiveVoter){
             this.bcc=bcc;this.effective=effective;
             this.effectiveVoter=effectiveVoter;this.forced="DEBUG_FORCE_CLIENT".equals(effectiveVoter);
-            this.protectedLimit=protectedLimit;this.limitingVoter=limitingVoter;
         }
 
         String limitStatus(int powerLimit,int cap){
-            String source=cap==protectedLimit?limitingVoter:cap==powerLimit?"协商功率":"协议电流上限";
+            String source=cap==powerLimit?"协商功率":"协议电流上限";
             return String.format(Locale.ROOT,"%.2f A · %s",cap/1000.0,source);
         }
     }
 
     static CurrentVotes readCurrentVotes(Node node)throws IOException {
-        return readCurrentVotes(node,false);
-    }
-
-    static CurrentVotes readCurrentVotes(Node node,boolean replaceProtocolCurves)throws IOException {
         Path path=node.directory.resolve("status");
         if(Files.notExists(path))return null;
-        return parseCurrentVotes(read(path),replaceProtocolCurves);
+        return parseCurrentVotes(read(path));
     }
 
-    static CurrentVotes parseCurrentVotes(String status,boolean replaceProtocolCurves)throws IOException {
+    static CurrentVotes parseCurrentVotes(String status)throws IOException {
         Matcher effective=MIN_CURRENT.matcher(status);
         if(!effective.find())throw new IOException("协议电流投票读回不可用。");
-        int bcc=0,protectedLimit=Integer.MAX_VALUE;
-        String limitingVoter="";
+        int bcc=0;
         Matcher client=CURRENT_CLIENT.matcher(status);
         while(client.find()){
             if(!"1".equals(client.group(2)))continue;
-            String name=client.group(1);
-            int value=Integer.parseInt(client.group(3));
-            if("DEBUG_FORCE_CLIENT".equals(name))continue;
-            if(value<protectedLimit&&!overriddenCurrentVote(name,value,replaceProtocolCurves)){
-                protectedLimit=value;
-                limitingVoter=name;
-            }
-            if("BCC_VOTER".equals(name))bcc=value;
+            if("BCC_VOTER".equals(client.group(1)))bcc=Integer.parseInt(client.group(3));
         }
         int current=Integer.parseInt(effective.group(2));
-        return new CurrentVotes(bcc,current,effective.group(1),
-            protectedLimit==Integer.MAX_VALUE?-1:protectedLimit,limitingVoter);
-    }
-
-    private static boolean overriddenCurrentVote(String name,int value,boolean replaceProtocolCurves){
-        if(value<=0)return false;
-        // These clients select stock current profiles. BCC is still tracked for ownership checks.
-        if("BCC_VOTER".equals(name)||"STEP_VOTER".equals(name)||"LED_ON_VOTER".equals(name)||
-            "DEEP_RATIO_LIMIT_VOTER".equals(name))return true;
-        // The same temperature client can express protection in other temperature bands.
-        return replaceProtocolCurves&&value>=ChargingCurrentControl.MIN_CURRENT&&
-            ("BATT_TEMP_VOTER".equals(name)||"BATT_SOC_VOTER".equals(name));
+        return new CurrentVotes(bcc,current,effective.group(1));
     }
 
     static boolean protocolAllowsCharging(Node node)throws IOException {
