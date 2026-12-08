@@ -200,18 +200,19 @@ final class RecordStore {
             out.put("rawCount",rangeCount).put("windowCount",count).put("ranges",rangeValues);
             return;
         }
-        String[] keys={"rm","pct","current","voltage","power","temp","memory_used","memory_total"};
+        String[] keys={"rm","pct","displayCurrent","voltage","power","temp","memory_used","memory_total"};
         StringBuilder sql=new StringBuilder("SELECT COUNT(*),SUM(CASE WHEN x>=? AND x<=? THEN 1 ELSE 0 END),MAX(x)");
         for(String key:keys) {
-            String value=key;
+            String value=key.equals("displayCurrent")?"current*CASE WHEN cell_count=2 AND (quality&"
+                +(Core.UNCLASSIFIED_CELLS|Core.UNSCALED_CURRENT)+")=0 THEN 2 ELSE 1 END":key;
             if(!charge) {
                 String allowed="(interval_ms IS NULL OR interval_ms>=20000)";
                 if(key.equals("power"))allowed+=" AND power>=0 AND power<=15";
-                value="CASE WHEN "+allowed+" THEN "+key+" END";
+                value="CASE WHEN "+allowed+" THEN "+value+" END";
             }
             sql.append(",MIN(").append(value).append("),MAX(").append(value).append(")");
         }
-        sql.append(" FROM samples WHERE session=?");JSONObject ranges=new JSONObject();
+        sql.append(" FROM samples JOIN sessions ON sessions.id=samples.session WHERE samples.session=?");JSONObject ranges=new JSONObject();
         try(Cursor c=db.rawQuery(sql.toString(),new String[]{""+from,""+to,""+id})) {
             c.moveToFirst();out.put("rawCount",c.getLong(0)).put("windowCount",c.getLong(1));
             for(int i=0;i<keys.length;i++) {
@@ -249,9 +250,9 @@ final class RecordStore {
     void updateRanges(long session,long startElapsed,int state,boolean gameContext,Core.Reading previous,Core.Reading r,double recordedPower,int metrics)throws Exception {
         long x=r.elapsed-startElapsed;if(rangeId!=session||x<=rangeEnd||rangeValues==null)return;
         JSONObject next=new JSONObject(rangeValues.toString());
-        String[] keys={"rm","pct","current","voltage","power","temp","ram","ramTotal"};
+        String[] keys={"rm","pct","displayCurrent","voltage","power","temp","ram","ramTotal"};
         double[] values={GameMetrics.selected(metrics,GameMetrics.CAPACITY,r.rm),GameMetrics.selected(metrics,GameMetrics.LEVEL,r.pct),
-            state==1||gameContext?GameMetrics.selected(metrics,GameMetrics.CURRENT,r.chargingCurrent()):Double.NaN,
+            state==1||gameContext?GameMetrics.selected(metrics,GameMetrics.CURRENT,r.compensatedCurrent()):Double.NaN,
             GameMetrics.selected(metrics,GameMetrics.VOLTAGE,r.displayVoltage()),recordedPower,GameMetrics.selected(metrics,GameMetrics.BATTERY_TEMP,r.temp),
             state==0&&!gameContext?r.memoryUsedGB:Double.NaN,state==0&&!gameContext?r.memoryTotalGB:Double.NaN};
         if(state==0&&!gameContext) {

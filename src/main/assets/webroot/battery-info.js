@@ -128,14 +128,14 @@ export class BatteryInfoPanel{
       const totalVoltage=(reading.cell1+reading.cell2)/1000;
       this.field('voltage',`${(reading.cell1/1000).toFixed(3)} / ${(reading.cell2/1000).toFixed(3)} V\u2003${totalVoltage.toFixed(3)} V`);
     }else this.field('voltage',finite(reading.voltage)?`${(reading.voltage/1000).toFixed(3)} V`:'—');
-    const current=reading.current;
+    const current=finite(reading.displayCurrent)?reading.displayCurrent:reading.current;
     const currentSource=reading.currentSource==='current_now'?'current_now':reading.currentSource==='android'?'CURRENT_NOW':'bcc_parms';
     const limit=reading.batteryCurrentLimit;
     const hasLimit=finite(limit);
     this.panel.querySelector('[data-info-label=batteryCurrent]').textContent=`电池电流（${currentSource}${hasLimit?' / WIRED_FCC':''}）`;
     const limitText=hasLimit?` / ${currentText(limit).replace(' ','')}`:'';
     this.field('batteryCurrent',currentText(current)+limitText);
-    const batteryPower=finite(reading.power)?reading.power:watts(reading.voltage,current);
+    const batteryPower=finite(reading.power)?reading.power:watts(reading.cellCount===2?reading.voltage*2:reading.voltage,reading.current);
     this.field('batteryPower',wattsText(batteryPower));
     const protocol=reading.chargingProtocol,inputVoltage=reading.usbInputVoltage;
     const lowVoltageFastCharge=fastChargingProtocols.has(protocol)&&finite(inputVoltage)&&inputVoltage>0&&inputVoltage<5400;

@@ -1,4 +1,10 @@
+import{unclassifiedCells}from'./estimate.js';
 export const valid=value=>typeof value==='number'&&Number.isFinite(value);
+export const unscaledCurrent=512;
+export function recordedCurrent(point,cells){
+  const value=point[3],quality=point[6];
+  return valid(value)?value*(cells===2&&!(quality&(unclassifiedCells|unscaledCurrent))?2:1):null;
+}
 export function duration(ms){const s=Math.max(0,Math.round(ms/1000)),h=Math.floor(s/3600),m=Math.floor(s%3600/60);return h?`${h}小时${m}分`:m?`${m}分${s%60}秒`:`${s}秒`;}
 const fmt=(value,digits=0)=>valid(value)?value.toLocaleString('zh-CN',{maximumFractionDigits:digits}):'—';
 export function recordIsLive(record,status){

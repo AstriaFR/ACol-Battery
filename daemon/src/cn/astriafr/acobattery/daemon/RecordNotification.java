@@ -239,8 +239,7 @@ final class RecordNotification {
                 return;
             }
             wall=row.getLong(0);rm=reading(row,1);
-            int cells=(row.getInt(7)&Core.UNCLASSIFIED_CELLS)!=0?0:row.getInt(6);
-            current=Core.compensatedCurrent(reading(row,2),cells);
+            current=Core.sampleCurrent(reading(row,2),row.getInt(6),row.getInt(7));
             watts=reading(row,3);voltage=reading(row,4);temp=reading(row,5);
         }
         if(!beginPublish(request))return;

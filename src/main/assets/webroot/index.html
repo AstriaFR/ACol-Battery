@@ -152,7 +152,7 @@
     <p id="gameMetricsStatus" class="small" role="status" hidden></p>
   </div>
 </section>
-<section id="advancedPage" class="detail battery-info-panel advanced-page" aria-labelledby="advancedTitle" hidden>
+<section id="advancedPage" class="detail battery-info-panel advanced-page settings-width" aria-labelledby="advancedTitle" hidden>
   <header class="subpage-header"><div class="page-heading"><button id="advancedBack" class="back" type="button">返回</button><h1 id="advancedTitle">参数设置</h1></div><button id="resetAdvancedSettings" class="settings-button" type="button" disabled>恢复默认</button></header>
   <div class="page-scroll">
     <section class="card advanced-card advanced-live-card" aria-labelledby="advancedLiveTitle">
@@ -213,10 +213,11 @@
       <p id="advancedAutoRestoreHint" class="advanced-setting-note">开启后会自动检查参数是否失效并恢复</p>
       <label class="setting-heading setting-switch" for="advancedDisableUfcs"><span class="advanced-field-label">禁用 UFCS<small class="advanced-field-node">UFCS_DISABLE</small></span><span id="advancedUfcsUnavailable" hidden>接口缺失</span><input id="advancedDisableUfcs" type="checkbox" role="switch" disabled></label>
       <div class="advanced-field"><span id="cellCountLabel">电池电芯数量</span><div class="monitor-options advanced-options" role="group" aria-labelledby="cellCountLabel"><button id="singleCell" type="button" aria-pressed="false" disabled>单电芯</button><button id="dualCell" type="button" aria-pressed="false" disabled>双电芯</button></div></div>
+      <label id="doubleCellCurrentRow" class="setting-heading setting-switch" for="doubleCellCurrent" hidden><span>双电芯电流倍增</span><input id="doubleCellCurrent" type="checkbox" role="switch" checked disabled></label>
     </section>
   </div>
 </section>
-<section id="advancedInfoPage" class="detail battery-info-panel advanced-page" aria-labelledby="advancedInfoTitle" hidden>
+<section id="advancedInfoPage" class="detail battery-info-panel advanced-page settings-width" aria-labelledby="advancedInfoTitle" hidden>
   <header class="subpage-header">
     <div class="page-heading">
       <button id="advancedInfoBack" class="back" type="button">返回</button>
@@ -276,10 +277,10 @@
     </section>
 
     <section class="card advanced-info-card" aria-labelledby="advancedInfoCharging">
-      <h2 id="advancedInfoCharging">充电</h2>
+      <header><h2 id="advancedInfoCharging">充电</h2><button id="openCoolDownDetails" class="settings-button" type="button">详细档位</button></header>
       <dl class="advanced-info-list">
         <div class="advanced-info-item">
-          <dt><span class="advanced-info-name">充电降温限流档位</span><code class="advanced-info-tag">COOL_DOWN</code><a id="openCoolDownDetails" class="cool-down-link" href="#cool-down-details">详细档位</a></dt>
+          <dt><span class="advanced-info-name">充电降温限流档位</span><code class="advanced-info-tag">COOL_DOWN</code></dt>
           <dd>指定厂商的温控/亮屏降流档位（0–30 档），各档对应的限流值取决于机型与协议，并非固定电流或温度。设为 0 档仍属于手动覆盖，作用是取消常规温控和亮屏降流（普通有线不加本档限流，PPS、UFCS 放开至表内最高档），但过温、过压、USB 接口保护依然有效；点「恢复默认」才会交回系统选档。开启「充电加速」期间由加速功能接管为 0 档。</dd>
         </div>
         <div class="advanced-info-item">
@@ -440,7 +441,7 @@
   </section>
   </div>
 </section>
-<section id="batteryInfoPanel" class="detail battery-info-panel" hidden>
+<section id="batteryInfoPanel" class="detail battery-info-panel settings-width" hidden>
   <header class="subpage-header"><div class="page-heading"><button id="batteryInfoBack" class="back" type="button">返回</button><h1>电池信息</h1></div><div class="settings-header-actions"><button id="openBatteryHistory" class="battery-history-button" type="button">历史记录</button><button class="page-home" type="button" aria-label="返回主页" title="返回主页" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 10 9-7 9 7M5 9v11h5v-7h4v7h5V9"/></svg></button></div></header>
   <div class="page-scroll">
     <div class="battery-info-cards">
@@ -483,7 +484,7 @@
     <p id="batteryInfoError" class="battery-info-error" role="status" hidden></p>
   </div>
 </section>
-<section id="batteryHistoryPanel" class="detail battery-info-panel" hidden>
+<section id="batteryHistoryPanel" class="detail battery-info-panel settings-width" hidden>
   <header class="subpage-header"><div class="page-heading"><button id="batteryHistoryBack" class="back" type="button">返回</button><h1>历史记录</h1></div><div class="settings-header-actions"><button id="batteryHistoryTrend" class="battery-history-button" type="button">趋势</button><button id="batteryHistoryRecord" class="battery-history-button" type="button">记录</button><button class="page-home" type="button" aria-label="返回主页" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 10 9-7 9 7M5 9v11h5v-7h4v7h5V9"/></svg></button></div></header>
   <div id="batteryHistoryScroll" class="page-scroll"><div id="batteryHistoryRows" class="battery-history-rows"></div><p id="batteryHistoryStatus" class="small"></p><button id="batteryHistoryMore" class="wide" type="button" hidden>加载更多</button></div>
 </section>
@@ -493,7 +494,7 @@
     <div class="plotwrap"><canvas id="batteryTrendPlot" aria-label="循环次数、Qmax、满充容量和尾充剩余电量趋势" role="img"></canvas><div id="batteryTrendTooltip" class="tooltip" hidden></div></div><div id="batteryTrendLegend" class="legend"></div><p id="batteryTrendStatus" class="small" role="status"></p>
   </section></div>
 </section>
-<section id="batteryHistoryDetail" class="detail battery-info-panel" hidden>
+<section id="batteryHistoryDetail" class="detail battery-info-panel settings-width" hidden>
   <header class="subpage-header"><div class="page-heading"><button id="batterySnapshotBack" class="back" type="button">返回</button><h1>电池快照</h1></div><div class="settings-header-actions"><button id="batterySnapshotDelete" class="battery-history-button battery-history-delete" type="button" disabled>删除</button><button class="page-home" type="button" aria-label="返回主页" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 10 9-7 9 7M5 9v11h5v-7h4v7h5V9"/></svg></button></div></header>
   <div id="batterySnapshotScroll" class="page-scroll"><section class="card battery-info-card battery-history-snapshot">
     <div class="battery-snapshot-meta"><strong id="batterySnapshotDate">—</strong><small id="batterySnapshotCycles">—</small></div>

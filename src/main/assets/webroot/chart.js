@@ -1,5 +1,5 @@
 import{chartSettings}from'./config.js';
-import{valid,duration}from'./record-display.js';
+import{valid,duration,recordedCurrent}from'./record-display.js';
 export{setChartSettings}from'./config.js';
 export{valid,duration};
 import{remainingEstimate,unclassifiedCells,gameEnergyDisabled,dischargeRatePercentPerHour,gameSampleIsCharging}from'./estimate.js';
@@ -12,7 +12,7 @@ const cssColor=(name,fallback)=>getComputedStyle(document.documentElement).getPr
 const scaleSettingsKey=()=>JSON.stringify([chartSettings.energyWh,chartSettings.capacityAh,chartSettings.voltageMin,chartSettings.voltageMax,chartSettings.tempMin,chartSettings.tempMax]);
 const reachesHeadroom=(peak,base,full)=>Number.isFinite(peak)&&full>base
   &&peak-base>=(full-base)*1.1-Math.max(1,Math.abs(full-base))*1e-12;
-const powerLevels=[10,20,50,100,200],currentLevels=[1000,2000,5000,10000,20000];
+const powerLevels=[10,20,100,200],currentLevels=[1000,2000,5000,10000,20000];
 export const series=[
   {key:'pct',index:2,name:'系统电量',axis:'电量',unit:'%',digits:0},
   {key:'rm',index:1,name:'剩余容量',axis:'容量',unit:'mAh',digits:0},
@@ -32,11 +32,15 @@ export function seriesFor(kind,cellCount=2,fast=false){return series.filter(s=>s
   return item;
 });}
 export function plotPoints(points,kind,cellCount=2,fast=false,highDesignCapacity=false){
-  if(kind!=='discharge')return points.map(p=>{if(!valid(p[3])||cellCount!==2||(p[6]&unclassifiedCells))return p;const row=[...p];row[3]*=2;return row;});
+  if(kind!=='discharge')return points.map(p=>{
+    const current=recordedCurrent(p,cellCount);
+    if(current===null||p[3]===current)return p;
+    const row=[...p];row[3]=current;return row;
+  });
   const withEnergy=p=>{
     const row=[...p],charging=fast&&gameSampleIsCharging(p[12],p[5]);
     const cells=(p[6]&unclassifiedCells)?0:cellCount;
-    if(fast&&valid(row[3]))row[3]*=-(cells===2?2:1);
+    if(fast&&valid(row[3]))row[3]=-recordedCurrent(p,cellCount);
     row[11]=charging||(fast&&(p[6]&gameEnergyDisabled))?null:remainingEstimate({rm:p[1],voltage:p[4],cellCount:cells},null,highDesignCapacity)?.wh??null;return row;
   };
   if(fast)return points.map(withEnergy);
@@ -405,7 +409,9 @@ export class Chart{
       const totals=this.ranges.ramTotal??this.points.map(p=>p[15]);let full=0;for(const total of totals)if(valid(total)&&total>0)full=Math.max(full,total);
       return{base:0,full:full||1,min:0,label:full?`${full.toFixed(2)} GB`:'暂无数据'};
     }
-    const range=this.ranges[s.key],factor=(this.cellCount===2?2:1)*(this.kind==='discharge'&&this.fast?-1:1);
+    const displayRange=this.ranges.displayCurrent;
+    const range=s.key==='current'?displayRange??this.ranges.current:this.ranges[s.key];
+    const factor=(!displayRange&&this.cellCount===2?2:1)*(this.kind==='discharge'&&this.fast?-1:1);
     const values=range?(s.key==='current'?range.map(v=>valid(v)?v*factor:v):range):this.points.map(p=>p[s.index]).filter(valid);
     const scale=signalScale(s,values,this.kind,this.fast,this.scaleCache.get(s.key));
     if(values.some(valid))this.scaleCache.set(s.key,scale);

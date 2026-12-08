@@ -61,6 +61,7 @@ export function createAdvancedPage(api,keypad){
   const voltageAdvice=$('advancedDischargeVoltageAdvice'),voltageAdviceValue=$('advancedDischargeVoltageAdviceValue');
   const floatAdvice=$('advancedFloatCorrectionAdvice'),floatAdviceValue=$('advancedFloatCorrectionAdviceValue');
   const autoRestore=$('advancedAutoRestore'),cellButtons=[$('singleCell'),$('dualCell')];
+  const doubleCellCurrent=$('doubleCellCurrent'),doubleCellCurrentRow=$('doubleCellCurrentRow');
   const ufcsToggle=$('advancedDisableUfcs'),ufcsUnavailable=$('advancedUfcsUnavailable');
   const modeGroup=$('advancedChargingMode'),modeUnavailable=$('advancedChargingModeUnavailable');
   const capacityList=$('advancedCapacityReadings'),chargingList=$('advancedChargingReadings');
@@ -203,6 +204,9 @@ export function createAdvancedPage(api,keypad){
       if(button.getAttribute('aria-pressed')!==pressed)button.setAttribute('aria-pressed',pressed);
       button.disabled=applying||!data;
     });
+    doubleCellCurrentRow.hidden=data?.cellCount!==2;
+    doubleCellCurrent.checked=data?.doubleCellCurrent!==false;
+    doubleCellCurrent.disabled=applying||doubleCellCurrentRow.hidden;
     chargingCard.render(data?.chargeThermal,applying,error);
     reset.disabled=!data||applying||!data.hasAdvancedTargets&&!ufcs?.forced&&!fields.some(field=>nodes[field.key]?.forced)&&
       !active.length&&!data.chargeThermal?.configured&&!data.chargeThermal?.recovering;
@@ -269,6 +273,7 @@ export function createAdvancedPage(api,keypad){
     resetError='';
     render(state);
     if(action==='set_advanced_auto_restore')autoRestore.checked=value===1;
+    if(action==='set_double_cell_current')doubleCellCurrent.checked=value===1;
     try{
       if(confirm&&(!await confirm()||root.hidden))return;
       const updated=await api(action,value);
@@ -280,6 +285,7 @@ export function createAdvancedPage(api,keypad){
     }
   }
   autoRestore.onchange=()=>updateOption('set_advanced_auto_restore',autoRestore.checked?1:0);
+  doubleCellCurrent.onchange=()=>updateOption('set_double_cell_current',doubleCellCurrent.checked?1:0);
   cellButtons.forEach((button,index)=>{
     const count=index+1;
     button.onclick=()=>{

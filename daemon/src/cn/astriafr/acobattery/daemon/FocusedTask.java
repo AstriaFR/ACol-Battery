@@ -18,21 +18,35 @@ final class FocusedTask {
 
     static final class Lookup {
         private final Method service,runningTasks,windowingMode;
-        private final Field id,focused,visible,activity;
+        private final Field id,focused,visible,activity,legacyDisplayId;
 
         Lookup()throws ReflectiveOperationException{
             service=Class.forName("android.app.ActivityTaskManager").getMethod("getService");
-            runningTasks=Class.forName("android.app.IActivityTaskManager")
-                .getMethod("getTasks",int.class,boolean.class,boolean.class,int.class);
+            Class<?> manager=Class.forName("android.app.IActivityTaskManager");
             Class<?> task=Class.forName("android.app.TaskInfo");
+            Method getTasks;
+            Field displayId=null;
+            try{
+                getTasks=manager.getMethod("getTasks",int.class,boolean.class,boolean.class,int.class);
+            }catch(NoSuchMethodException missing){
+                // Android 13 returns tasks for all displays.
+                getTasks=manager.getMethod("getTasks",int.class,boolean.class,boolean.class);
+                displayId=task.getField("displayId");
+            }
+            runningTasks=getTasks;
+            legacyDisplayId=displayId;
             id=task.getField("taskId");focused=task.getField("isFocused");
             visible=task.getField("isVisible");activity=task.getField("topActivity");
             windowingMode=task.getMethod("getWindowingMode");
         }
 
         FocusedTask read()throws ReflectiveOperationException{
-            List<?> tasks=(List<?>)runningTasks.invoke(service.invoke(null),16,false,false,Display.DEFAULT_DISPLAY);
+            Object manager=service.invoke(null);
+            List<?> tasks=(List<?>)(legacyDisplayId==null
+                ?runningTasks.invoke(manager,16,false,false,Display.DEFAULT_DISPLAY)
+                :runningTasks.invoke(manager,16,false,false));
             for(Object task:tasks){
+                if(legacyDisplayId!=null&&legacyDisplayId.getInt(task)!=Display.DEFAULT_DISPLAY)continue;
                 ComponentName component=(ComponentName)activity.get(task);
                 if(component!=null&&focused.getBoolean(task)&&visible.getBoolean(task))
                     return new FocusedTask(id.getInt(task),component,(int)windowingMode.invoke(task));

@@ -236,17 +236,18 @@ final class DaemonServer {
         while (SystemClock.elapsedRealtime() - began < 300000) {
             long started = SystemClock.elapsedRealtime();
             JSONObject packet, liveReading;
-            boolean compensationFloor;
+            boolean compensationFloor,doubleCellCurrent;
             int cellCount;
             synchronized (host.mutex) {
                 cellCount = host.cellProfile.count;
+                doubleCellCurrent = host.cellProfile.doubleCellCurrent;
             }
             Core.Reading reading = readBatteryInfoGauge(host.ctx, cellCount);
             readRemainingCapacity(host.ctx, reading);
             Map<String, String> batteryLog = readBatteryLog();
             Integer temperature = readChargingBatteryTemperature(batteryLog);
             reading.temp = temperature == null ? Double.NaN : temperature / 10.0;
-            liveReading = readingJson(reading);
+            liveReading = readingJson(reading,doubleCellCurrent);
             synchronized (host.mutex) {
                 JSONObject status = new JSONObject().put("ok", true).put("state", host.normalTrack.state).put("session", host.preferredSession()).put("cellCount", cellCount)
                     .put("interactive", host.normalTrack.sampling.interactive).put("settings", host.settings).put("reading", liveReading);
@@ -415,6 +416,7 @@ final class DaemonServer {
         if (action.equals("set_recording")) return host.setRecording(p.optInt(0, 0) == 1);
         if (action.equals("set_discharge_notification")) return host.settingsStore.setDischargeNotification(p);
         if (action.equals("set_cell_count")) return host.cellProfile.set(o, p);
+        if (action.equals(CellProfile.SET_DOUBLE_CURRENT)) return host.cellProfile.setDoubleCurrent(o, p);
         if (action.equals("set_fast")) {
             if (p.length() != 1 || (p.getInt(0) != 0 && p.getInt(0) != 1)) throw new IOException("游戏模式参数无效");
             return host.gameMode.setFast(p.getInt(0) == 1, p.getInt(0) == 1 ? "fast_started" : "fast_stopped");
@@ -588,7 +590,7 @@ final class DaemonServer {
             shown = host.uiReading;
         }
         o.put("cellCount", host.cellProfile.count);
-        if (shown != null) o.put("reading", readingJson(shown));
+        if (shown != null) o.put("reading", readingJson(shown,host.cellProfile.doubleCellCurrent));
         return o;
     }
 

@@ -6,10 +6,13 @@ import java.io.IOException;
 
 /** Battery cell count detection, persistence and manual override. */
 final class CellProfile {
+    static final String SET_DOUBLE_CURRENT="set_double_cell_current";
+    private static final String DOUBLE_CURRENT_KEY="double_cell_current_v1";
     private final Main host;
     int count;
     private int detected;
     boolean manual;
+    boolean doubleCellCurrent=true;
 
     CellProfile(Main host) {
         this.host = host;
@@ -20,10 +23,12 @@ final class CellProfile {
     }
 
     JSONObject status(JSONObject result) throws JSONException {
-        return result.put("cellCount", count).put("manualCellCount", manual).put("confirmedCellCount", confirmedCount());
+        return result.put("cellCount", count).put("manualCellCount", manual).put("confirmedCellCount", confirmedCount())
+            .put("doubleCellCurrent",doubleCellCurrent);
     }
 
     void load() {
+        doubleCellCurrent=!"0".equals(host.runtimeValue(DOUBLE_CURRENT_KEY));
         String saved = host.runtimeValue("cell_count_v1");
         if (saved.equals("1") || saved.equals("2")) count = detected = Integer.parseInt(saved);
         String manualSaved = host.runtimeValue("manual_cell_count_v1");
@@ -94,5 +99,16 @@ final class CellProfile {
             save(nextCount, true);
         }
         return status(result);
+    }
+
+    JSONObject setDoubleCurrent(JSONObject result,JSONArray args)throws Exception {
+        String value=args.optString(0);
+        if(host.stopping||count!=2||args.length()!=1||!value.matches("[01]"))throw new IOException("双电芯电流设置无效。");
+        boolean enabled="1".equals(value);
+        if(doubleCellCurrent!=enabled){
+            host.db.execSQL("INSERT OR REPLACE INTO runtime(key,value) VALUES(?,?)",new Object[]{DOUBLE_CURRENT_KEY,value});
+            doubleCellCurrent=enabled;
+        }
+        return result.put("doubleCellCurrent",doubleCellCurrent);
     }
 }

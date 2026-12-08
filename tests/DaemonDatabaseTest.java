@@ -296,7 +296,11 @@ public final class DaemonDatabaseTest {
             m.settings=SettingsStore.decode(gameSettings(10,2));m.fastEnabled=true;m.normalTrack.state=0;m.configureSampling(false);
             long now=SystemClock.elapsedRealtime();m.recorder.begin(m.normalTrack,reading(now,5000,false));m.normalTrack.sampling.sampled(0,now);id=m.normalTrack.session;
             m.syncGameSampling();m.recorder.begin(m.gameTrack,reading(now,5000,false));m.gameTrack.sampling.sampled(0,now);
-            long powerNext=m.gameTrack.sampling.next,stats=m.gameTrack.fastStatsNext;
+            long powerNext=m.gameTrack.sampling.next,stats=m.gameTrack.fastStatsNext,game=m.gameTrack.session;
+            m.cellProfile.count=2;
+            check(m.cellProfile.doubleCellCurrent);
+            check(!m.cellProfile.setDoubleCurrent(new JSONObject(),new JSONArray().put(0)).getBoolean("doubleCellCurrent"));
+            check(m.normalTrack.session==id&&m.gameTrack.session==game&&m.gameTrack.sampling.next==powerNext);
             save(m,gameSettings(10,5));check(m.normalTrack.session==id&&m.gameTrack.sampling.next==powerNext&&m.gameTrack.fastStatsNext==stats);
             long perfNext=m.performanceCadence.next;
             save(m,gameSettings(3,5));check(m.normalTrack.session==id&&m.performanceCadence.next==perfNext&&m.gameTrack.sampling.next==now+3000);
@@ -306,6 +310,7 @@ public final class DaemonDatabaseTest {
         m=open(directory,"game-test");
         try{
             check(m.settings.getInt("performanceSeconds")==5&&!m.settings.getBoolean("gaugeIntervalOverride")&&scalar(m,"SELECT performance_seconds FROM sessions WHERE fast_seconds>0")==3);
+            check(!m.cellProfile.doubleCellCurrent);
         }finally{release(m);}
     }
 

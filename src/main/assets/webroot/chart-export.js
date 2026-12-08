@@ -1,5 +1,6 @@
 import{remainingEstimate,unclassifiedCells,gameEnergyDisabled,gameSampleIsCharging}from'./estimate.js';
 import{recordedFpsText}from'./performance-scales.js';
+import{recordedCurrent,unscaledCurrent}from'./record-display.js';
 const finite=v=>typeof v==='number'&&Number.isFinite(v);
 export function csvCell(value){
   if(value===null||value===undefined||typeof value==='number'&&!finite(value))return'';
@@ -48,7 +49,8 @@ export async function* recordCsv(api,id){
       const cellCount=(p[6]&unclassifiedCells)?0:record.cell_count;
       const energyDisabled=fast&&(p[6]&gameEnergyDisabled);
       const estimate=record.kind==='discharge'&&!energyDisabled&&!(fast&&gameSampleIsCharging(p[12],p[5]))?remainingEstimate({rm:p[1],voltage:p[4],cellCount},null,highDesignCapacity):null;
-      yield[exportTime(finite(p[13])?p[13]:record.start_wall+p[0]),p[0],p[1],p[2],finite(p[3])?p[3]*(cellCount===2?2:1):null,finite(p[4])?p[4]/1000:null,p[5],finite(p[8])?p[8]/1000:null,finite(p[9])?p[9]/1000:null,p[10],estimate?Number(estimate.whText):null,p[12],p[14],p[15],p[7],energyDisabled?p[6]&~gameEnergyDisabled:p[6]];
+      const internalFlags=unscaledCurrent|(fast?gameEnergyDisabled:0);
+      yield[exportTime(finite(p[13])?p[13]:record.start_wall+p[0]),p[0],p[1],p[2],recordedCurrent(p,cellCount),finite(p[4])?p[4]/1000:null,p[5],finite(p[8])?p[8]/1000:null,finite(p[9])?p[9]/1000:null,p[10],estimate?Number(estimate.whText):null,p[12],p[14],p[15],p[7],p[6]&internalFlags?p[6]&~internalFlags:p[6]];
     }
     if(!finite(data.nextAfter))break;
     const next=data.nextAfter+1;if(next<=cursor)throw Error('采样分页未前进，已停止导出。');cursor=next;

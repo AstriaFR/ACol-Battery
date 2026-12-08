@@ -65,6 +65,12 @@ async function batteryExplanationAndCompensation(){
     assert.equal(rendered.length,2);
     assert.equal(rendered[0].className,'current-coefficient');
     assert.equal(rendered[1].className,'');
+    const reading={cellCount:2,voltage:4100,current:1000,displayCurrent:2000};
+    BatteryInfoPanel.prototype.update.call(p,{status:{reading}});
+    assert.equal(fields.get('batteryCurrent').textContent,'2.00 A');
+    BatteryInfoPanel.prototype.update.call(p,{status:{reading:{...reading,displayCurrent:1000}}});
+    assert.equal(fields.get('batteryCurrent').textContent,'1.00 A');
+    assert.equal(fields.get('batteryPower').textContent,'8.20W');
   }
 
   // Below device minimum tier: uncompensated, no row highlighted.

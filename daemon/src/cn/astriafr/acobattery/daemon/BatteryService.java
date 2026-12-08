@@ -361,11 +361,11 @@ final class BatteryService {
             .put("manufactureDate",jsonValue(optionalText(read(BAT+"battery_manu_date"))))
             .put("batteryType",jsonValue(optionalText(type))).put("coefficients",relationships);
     }
-    static JSONObject readingJson(Core.Reading r)throws JSONException {
+    static JSONObject readingJson(Core.Reading r,boolean doubleCellCurrent)throws JSONException {
         JSONObject o=new JSONObject();
         o.put("elapsed",r.elapsed).put("wall",r.wall).put("rm",nullable(r.rm)).put("pct",nullable(r.pct));
         o.put("current",jsonValue(nullable(r.chargingCurrent()))).put("voltage",jsonValue(nullable(r.displayVoltage())));
-        o.put("cellCount",r.cellCount).put("displayCurrent",nullable(r.compensatedCurrent()));
+        o.put("cellCount",r.cellCount).put("displayCurrent",nullable(Core.compensatedCurrent(r.chargingCurrent(),r.cellCount,doubleCellCurrent)));
         o.put("voltageSource",r.voltageSource).put("currentSource",r.currentSource).put("rmSource",r.rmSource).put("pctSource",r.pctSource).put("onlineSource",r.onlineSource);
         o.put("vmax",nullable(r.vmax)).put("vmin",nullable(r.vmin)).put("power",nullable(r.power()));
         o.put("cell1",nullable(r.cell1)).put("cell2",nullable(r.cell2));

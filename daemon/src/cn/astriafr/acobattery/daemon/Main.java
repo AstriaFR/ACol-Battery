@@ -144,7 +144,7 @@ public final class Main {
             Core.Reading probeReading=readHardware(ctx,null,cells);
             report.put("cellCount",cells);
             report.put("powerInputDiagnostics",powerInputDiagnostics);
-            report.put("reading",readingJson(probeReading));
+            report.put("reading",readingJson(probeReading,true));
             DisplayManager manager=null;
             DisplayManager.DisplayListener listener=new DisplayManager.DisplayListener(){public void onDisplayAdded(int id){}public void onDisplayRemoved(int id){}public void onDisplayChanged(int id){}};
             try{
@@ -403,6 +403,7 @@ public final class Main {
     }
     Core.Reading hardwareReading(String[] knownHeader){
         Core.Reading r=readHardware(ctx,knownHeader,cellProfile.count,updated->header=updated);
+        r.doubleCellCurrent=cellProfile.doubleCellCurrent;
         // A successful foreground read also belongs to this charging record,
         // even when it falls between two scheduled recorder samples.
         if(normalTrack.state==1&&normalTrack.session>0&&r.onlineKnown&&r.online&&r.vendorLogRead&&!normalTrack.fullGate.vendorLogSeen){
@@ -413,7 +414,9 @@ public final class Main {
     }
     private Core.Reading readGamePower(boolean curve,boolean accounting,boolean full){
         if(full||curve&&gameMetrics.battery==GameMetrics.BATTERY_ALL)return hardwareReading(header);
-        return readGameHardware(ctx,cellProfile.count,(curve?gameMetrics.battery:0)|(accounting?GameMetrics.ACCOUNTING:0));
+        Core.Reading reading=readGameHardware(ctx,cellProfile.count,(curve?gameMetrics.battery:0)|(accounting?GameMetrics.ACCOUNTING:0));
+        reading.doubleCellCurrent=cellProfile.doubleCellCurrent;
+        return reading;
     }
     void wakeCollector(){
         if((capabilities&16)!=0)interruptWait();

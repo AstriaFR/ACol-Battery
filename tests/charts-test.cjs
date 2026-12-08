@@ -71,7 +71,7 @@ async function scales(){
   let ordinary=next(power,[6.19],null,'discharge');
   ordinary=next(power,[100,-1],ordinary,'discharge');assert.equal(ordinary.min,0,'ordinary discharge ignores out-of-range/negative spikes');
   assert.equal(next(power,[null,NaN,-1,16],null,'discharge').full,1);
-  const chargingGame=next(power,[-35,4],null,'discharge',true);assert.ok(chargingGame.full>=35&&chargingGame.min===-35);
+  const chargingGame=next(power,[-35,4],null,'discharge',true);assert.equal(chargingGame.full,100);assert.equal(chargingGame.min,-35);
 
   // Single-/dual-cell current basis and non-mutating plotting.
   const oneCell=Chart.prototype.scaleFor.call({cellCount:1,kind:'charge',fast:false,ranges:{current:[0,5000]},points:[],scaleCache:new Map()},current);
@@ -79,6 +79,12 @@ async function scales(){
   assert.equal(twoCell.full,oneCell.full*2);
   const points=[[0,5000,50,5000,4000,50,0,null,4000,4000,30]];
   const copy=JSON.stringify(points);assert.equal(plotPoints(points,'charge',2)[0][3],10000);assert.equal(JSON.stringify(points),copy);
+  const{unscaledCurrent}=await import(url('record-display.js'));
+  const undoubled=[...points[0]];undoubled[6]=unscaledCurrent;
+  assert.deepEqual(plotPoints([...points,undoubled],'charge',2).map(p=>p[3]),[10000,5000]);
+  assert.deepEqual(plotPoints([...points,undoubled],'discharge',2,true).map(p=>p[3]),[-10000,-5000]);
+  const rawRange=Chart.prototype.scaleFor.call({cellCount:2,kind:'charge',fast:false,ranges:{displayCurrent:[0,5000]},points:[],scaleCache:new Map()},current);
+  assert.equal(rawRange.full,oneCell.full);
 
   assert.ok(seriesFor('discharge',2,true).some(s=>s.key==='current'));
   assert.ok(!seriesFor('discharge',2,false).some(s=>s.key==='current'));
@@ -417,6 +423,7 @@ async function intervalAppsAndDailyUsage(){
 async function csvExport(){
   const{csvCell,csvRow,saveCsv,recordCsv,performanceCsv}=await import(url('chart-export.js'));
   const{remainingEstimate,gameEnergyDisabled}=await import(url('estimate.js'));
+  const{unscaledCurrent}=await import(url('record-display.js'));
   assert.equal(csvRow(['a,b','a"b',null,NaN,-2,'=formula']),'"a,b","a""b",,,-2,\'=formula\r\n');
   assert.equal(csvCell('line\nbreak'),'"line\nbreak"');
 
@@ -433,9 +440,9 @@ async function csvExport(){
   assert.equal(records[1][10],Number(remainingEstimate({rm:raw[1],voltage:raw[4],cellCount:2},null,true).whText));
   assert.equal(records[2][4],-100);assert.equal(records[2][5],8.2);assert.equal(records[2][10],null);
 
-  const masked=[...raw];masked[6]=gameEnergyDisabled;
+  const masked=[...raw];masked[6]=gameEnergyDisabled|unscaledCurrent;
   const game=[];for await(const row of recordCsv(async()=>({record:{kind:'discharge',fast_seconds:2,cell_count:2,start_wall:1700000000000},end:2000,points:[masked],nextAfter:null}),7))game.push(row);
-  assert.equal(game[1][10],null);assert.equal(game[1].at(-1),0);
+  assert.equal(game[1][4],-100);assert.equal(game[1][10],null);assert.equal(game[1].at(-1),0);
 
   const perf=[];for await(const row of performanceCsv(async()=>({end:2,points:[[0,60,300,20,0,0,0,0,1200,50,42,4],[1,59.96],[2,null],[3,90]],wallTimes:[[0,1700000000000]],cursor:4,more:true,meta:{clusters:[{label:'CPU0-3'}],temperatureIndex:10,memoryIndex:11}}),9))perf.push(row);
   assert.equal(perf.length,4);assert.ok(perf[0].includes('CPU0-3频率_MHz'));assert.equal(perf[1].at(-1),4);

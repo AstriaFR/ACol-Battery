@@ -8,6 +8,7 @@ public final class Core {
     static final int REBOOT_GAP=64;
     static final int DISCHARGE_REBASE=128;
     static final int GAME_ENERGY_DISABLED=256;
+    static final int UNSCALED_CURRENT=512;
     public static final class Reading {
         public long elapsed, wall;
         public double rm = Double.NaN, pct = Double.NaN, current = Double.NaN;
@@ -15,6 +16,7 @@ public final class Core {
         public double cell1 = Double.NaN, cell2 = Double.NaN;
         public double memoryUsedGB=Double.NaN,memoryTotalGB=Double.NaN;
         public int cellCount=2;
+        public boolean doubleCellCurrent=true;
         public String voltageSource="",currentSource="",tempSource="",rmSource="",pctSource="",onlineSource="";
         public boolean online, full, enabled;
         public boolean vendorLogRead;
@@ -25,11 +27,15 @@ public final class Core {
         public double displayVoltage() { return cellCount==0?vmin:voltage(); }
         // OPLUS gauge current is negative while charging.
         public double chargingCurrent() { return -current; }
-        public double compensatedCurrent() { return Core.compensatedCurrent(chargingCurrent(),cellCount); }
-        public double power() { return cellCount==0?Double.NaN:compensatedCurrent() * voltage() / 1_000_000; }
+        public double compensatedCurrent() { return Core.compensatedCurrent(chargingCurrent(),cellCount,doubleCellCurrent); }
+        // The raw pack current times total pack voltage is independent of display scaling.
+        public double power() { return chargingCurrent() * (voltage() * (cellCount==2?2:1)) / 1_000_000; }
         public boolean valid() { return finite(rm) && rm >= 0 && validPercentage(pct); }
     }
-    static double compensatedCurrent(double chargingCurrent,int cells){return chargingCurrent*(cells==2?2:1);}
+    static double compensatedCurrent(double chargingCurrent,int cells,boolean doubleCellCurrent){return chargingCurrent*(cells==2&&doubleCellCurrent?2:1);}
+    static double sampleCurrent(double current,int cells,int quality){
+        return compensatedCurrent(current,cells,(quality&(UNCLASSIFIED_CELLS|UNSCALED_CURRENT))==0);
+    }
     public static boolean finite(double v) { return !Double.isNaN(v) && !Double.isInfinite(v); }
     static boolean validPercentage(double value){return value>=0&&value<=100;}
     static double levelPercentage(int level,int scale){
@@ -187,14 +193,14 @@ public final class Core {
         public void observe(Reading r) { if(r.onlineKnown&&r.online&&r.vendorLogRead)vendorLogSeen=true; }
         public long electricalDuration() { return vendorLogSeen?600000:300000; }
         private static boolean smallCurrent(Reading r) {
-            return (r.cellCount==1||r.cellCount==2)&&Math.abs(r.compensatedCurrent())<TAIL_CURRENT_MA;
+            return (r.cellCount==1||r.cellCount==2)&&Math.abs(compensatedCurrent(r.chargingCurrent(),r.cellCount,true))<TAIL_CURRENT_MA;
         }
         public static boolean electricalCandidate(Reading r) {
             return r.onlineKnown&&r.online&&finite(r.voltage())&&r.voltage()>=4400
                 &&smallCurrent(r);
         }
         boolean resumedCharging(Reading r) {
-            double current=r.compensatedCurrent();
+            double current=compensatedCurrent(r.chargingCurrent(),r.cellCount,true);
             if(!r.onlineKnown||!r.online||r.full||(r.cellCount!=1&&r.cellCount!=2)||!finite(current)||current<TAIL_CURRENT_MA){
                 resumeSince=resumeLast=-1;
                 return false;
@@ -288,8 +294,9 @@ public final class Core {
         ChargingIntegral(int cells){this.cells=cells;}
         void sample(long x,double current,int quality){
             if((quality&UNCLASSIFIED_CELLS)!=0||cells<1||cells>2)current=Double.NaN;
+            current=sampleCurrent(current,cells,quality);
             if(x>last&&(quality&(1|8|REBOOT_GAP))==0&&finite(previous)&&finite(current)){
-                total+=(previous+current)*0.5*(x-last)*cells/3600000;
+                total+=(previous+current)*0.5*(x-last)/3600000;
                 measured=true;
             }
             previous=current;last=x;

@@ -46,6 +46,9 @@ public final class CoreRulesTest {
         close(one.value(),.875);close(two.value(),1.75);
         Core.ChargingIntegral interrupted=new Core.ChargingIntegral(1);
         interrupted.sample(0,1800,0);interrupted.sample(50000,1800,1);missing(interrupted.value());
+        Core.ChargingIntegral mixed=new Core.ChargingIntegral(2);
+        mixed.sample(0,3600,0);mixed.sample(1000,3600,Core.UNSCALED_CURRENT);mixed.sample(2000,3600,Core.UNSCALED_CURRENT);
+        close(mixed.value(),2.5);
     }
 
     static void coreMath(){
@@ -67,6 +70,8 @@ public final class CoreRulesTest {
         Core.Reading one=reading(1),two=reading(2);
         close(one.compensatedCurrent(),-1000);close(one.power(),-4);
         close(two.compensatedCurrent(),-2000);close(two.power(),-8);
+        two.doubleCellCurrent=false;
+        close(two.compensatedCurrent(),-1000);close(two.power(),-8);
         two.rm=Double.NaN;two.pct=Double.NaN;close(two.power(),-8);
         two.current=-1000;close(two.power(),8);
         two.vmin=Double.NaN;missing(two.power());

@@ -130,6 +130,7 @@ final class TrackRecorder {
             r.cell2 = c.isNull(6) ? Double.NaN : c.getDouble(6);
             r.temp = c.isNull(7) ? Double.NaN : c.getDouble(7);
             r.cellCount = (c.getInt(9) & Core.UNCLASSIFIED_CELLS) != 0 ? 0 : cells;
+            r.doubleCellCurrent = (c.getInt(9) & Core.UNSCALED_CURRENT) == 0;
             r.online = !c.isNull(8) && c.getInt(8) != 0;
             r.onlineKnown = !c.isNull(8);
             return r;
@@ -140,7 +141,8 @@ final class TrackRecorder {
         if (r == null) return null;
         return new JSONObject().put("elapsed", r.elapsed).put("wall", r.wall).put("rm", nullable(r.rm)).put("pct", nullable(r.pct))
             .put("current", nullable(r.current)).put("vmin", nullable(r.vmin)).put("vmax", nullable(r.vmax))
-            .put("cell1", nullable(r.cell1)).put("cell2", nullable(r.cell2)).put("cellCount", r.cellCount).put("online", r.online).put("onlineKnown", r.onlineKnown);
+            .put("cell1", nullable(r.cell1)).put("cell2", nullable(r.cell2)).put("cellCount", r.cellCount)
+            .put("doubleCellCurrent",r.doubleCellCurrent).put("online", r.online).put("onlineKnown", r.onlineKnown);
     }
 
     static Core.Reading restoreReading(JSONObject o) {
@@ -157,6 +159,7 @@ final class TrackRecorder {
         r.cell1 = o.optDouble("cell1", Double.NaN);
         r.cell2 = o.optDouble("cell2", Double.NaN);
         r.cellCount = o.optInt("cellCount", 0);
+        r.doubleCellCurrent = o.optBoolean("doubleCellCurrent",true);
         r.online = o.optBoolean("online", false);
         r.onlineKnown = o.optBoolean("onlineKnown", true);
         return r;
@@ -309,6 +312,7 @@ final class TrackRecorder {
         double storedRm = GameMetrics.selected(batteryMetrics, GameMetrics.CAPACITY, r.rm);
         double storedPct = GameMetrics.selected(batteryMetrics, GameMetrics.LEVEL, r.pct);
         double storedCurrent = t.state == 1 || fast ? GameMetrics.selected(batteryMetrics, GameMetrics.CURRENT, r.chargingCurrent()) : Double.NaN;
+        if (r.cellCount==2&&!r.doubleCellCurrent&&Core.finite(storedCurrent)) quality |= Core.UNSCALED_CURRENT;
         double storedVoltage = GameMetrics.selected(batteryMetrics, GameMetrics.VOLTAGE, r.displayVoltage());
         double storedTemp = GameMetrics.selected(batteryMetrics, GameMetrics.BATTERY_TEMP, r.temp);
         if (t.state == 0 && !fast) {

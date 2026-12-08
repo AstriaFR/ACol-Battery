@@ -361,7 +361,6 @@ body:has(main:not([hidden])){overflow:hidden}
 .battery-info-note .battery-estimate-info{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;min-height:0;flex-shrink:0;padding:0;border:1px solid #bdc9d6;border-radius:50%;background:#fff;color:var(--muted);font:italic 600 14px Georgia,serif}
 #batteryInfoPanel{padding-bottom:calc(13.26px + env(safe-area-inset-bottom))}
 #batteryInfoPanel>.subpage-header{margin-bottom:13.6px}
-#batteryInfoPanel>.page-scroll{margin-inline:-8px}
 #batteryInfoPanel .battery-info-cards{gap:3.67px}
 #batteryInfoPanel .battery-info-card{padding:6.43px 7.34px;gap:5.51px}
 #batteryInfoPanel .battery-info-card small{font-size:12.6px;margin-bottom:.92px}
@@ -604,7 +603,8 @@ main.app-shell{--accent:inherit;--theme-soft:inherit;--theme-line:inherit;displa
 .records-page .records:has(> .empty){min-height:100%;align-content:center}
 .settings-head{padding-top:10px;margin-bottom:5px}
 .settings-head .settings-header-actions{padding-bottom:2px}
-.settings-page .page-scroll{flex:1;min-height:0;overflow-y:auto;overscroll-behavior-y:contain;padding:0 2px 4px}
+.settings-page .page-scroll{flex:1;min-height:0;overflow-y:auto;overscroll-behavior-y:contain;padding-bottom:4px}
+.settings-page>.page-scroll,.settings-width>.page-scroll{padding-inline:2px}
 .bottom-nav{flex:none;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;width:min(calc(100% - 20px),620px);margin:3px auto 8px;padding:5px;border:1px solid var(--line);border-radius:18px;background:var(--card);box-shadow:0 -4px 20px #203a5c0d;z-index:6}
 .tab-button{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;height:50px;min-height:0;padding:4px 2px;border:0;border-radius:13px;background:transparent;color:var(--muted);font-size:10px;font-weight:600;line-height:1.2;letter-spacing:.3px}
 .tab-button svg{width:21px;height:21px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
@@ -614,7 +614,7 @@ main.app-shell{--accent:inherit;--theme-soft:inherit;--theme-line:inherit;displa
 :root[data-theme=dark] .bottom-nav{background:#070a08;box-shadow:none}
 :root[data-theme=dark] .tab-button.selected{background:#0d2016;color:#75dfa4}
 :root[data-theme=dark] .tab-button:active{background:#0d2016}
-@media(max-width:380px){.app-page,.settings-page{padding-left:14px;padding-right:14px}.page-head{padding-top:10px}.tab-button{height:48px}}
+@media(max-width:380px){.app-page,.settings-width{padding-inline:14px}.page-head{padding-top:10px}.tab-button{height:48px}}
 
 /* App usage rows: icon, inline share, vertically centered Wh; long-press Wh for mAh. */
 .appRow{display:flex;align-items:center;gap:13px;padding:13px 0}
@@ -803,8 +803,10 @@ button.page-home{display:inline-flex;align-items:center;justify-content:center;f
 .advanced-info-banner p,.advanced-info-lead{margin:0;font-size:12.5px;line-height:1.68;color:var(--muted);overflow-wrap:anywhere}
 .advanced-info-banner p+p,.advanced-info-lead+.advanced-info-lead{margin-top:6px}
 .advanced-info-card{padding:14px}
+.advanced-info-card>header{gap:8px;margin:0}
+.advanced-info-card>header h2{margin:0}
 .advanced-info-list{margin:8px 0 0;display:flex;flex-direction:column;gap:10px}
-.advanced-info-card>h2+.advanced-info-list{margin-top:6px}
+.advanced-info-card>:is(h2,header)+.advanced-info-list{margin-top:6px}
 .advanced-info-item{padding-top:10px;border-top:1px solid var(--line)}
 .advanced-info-item:first-child{padding-top:0;border-top:0}
 .advanced-info-item dt{display:flex;flex-wrap:wrap;align-items:center;gap:4px 6px;margin:0 0 4px}
@@ -818,9 +820,6 @@ button.page-home{display:inline-flex;align-items:center;justify-content:center;f
 .advanced-info-sublist{margin:5px 0 0;padding-left:16px;display:flex;flex-direction:column;gap:4px}
 .advanced-info-sublist li{font-size:12.5px;line-height:1.62;color:var(--muted)}
 .advanced-info-sublist strong{color:var(--text);font-weight:600}
-#advancedInfoPage .cool-down-link{margin-inline-start:auto;font-size:12px}
-.cool-down-link{display:inline-block;margin-inline-start:4px;color:#2563eb;text-decoration:underline}
-:root[data-theme=dark] .cool-down-link{color:#79adff}
 .cool-down-table{width:100%;border-collapse:collapse;color:var(--text);font-size:12px;font-variant-numeric:tabular-nums;text-align:center}
 .cool-down-table th,.cool-down-table td{padding:4px 3px;border-bottom:1px solid var(--line)}
 .cool-down-table thead{background:var(--card)}

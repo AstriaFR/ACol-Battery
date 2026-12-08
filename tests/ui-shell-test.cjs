@@ -228,8 +228,11 @@ async function edgeScrollbar(){
     closest(){return this.hidden?{}:null;},getClientRects(){return this.hidden?[]:[{}];},getBoundingClientRect(){return{top:80,bottom:180};},
     addEventListener(name,fn,options){this.events.set(name,{fn,options});},removeEventListener(name){this.events.delete(name);}});
   const record=scroller(false),settings=scroller(true),detail=scroller(true),body=makeNode();body.classList={contains:key=>classes.has(key)};
-  const ids={appShell:makeNode(),recordsPage:makeNode(),settingsPanel:makeNode(),detail:makeNode(),detailScroll:detail};
-  globalThis.document={body,hidden:false,querySelector:selector=>selector.includes('recordsPage')?record:settings,getElementById:key=>ids[key],createElement:makeNode,
+  const subpages=['#batteryInfoPanel>.page-scroll','#batteryHistoryScroll','#batterySnapshotScroll','#advancedPage>.page-scroll','#advancedInfoPage>.page-scroll'];
+  const scrollers=new Map([['#recordsPage>.record-scroll',record],['#settingsPanel>.page-scroll',settings],['#detailScroll',detail],...subpages.map(selector=>[selector,scroller(true)])]);
+  for(const node of scrollers.values())node.parentElement=makeNode();
+  const appShell=makeNode();
+  globalThis.document={body,hidden:false,querySelector:selector=>scrollers.get(selector),getElementById:key=>key==='appShell'?appShell:null,createElement:makeNode,
     addEventListener:(name,fn)=>events.set(name,fn),removeEventListener:name=>events.delete(name)};
   globalThis.window={innerHeight:240,addEventListener:(name,fn)=>events.set(name,fn),removeEventListener:name=>events.delete(name)};
   globalThis.ResizeObserver=class{constructor(fn){this.fn=fn;this.nodes=[];}observe(node){this.nodes.push(node);}disconnect(){this.closed=true;}};
@@ -241,6 +244,12 @@ async function edgeScrollbar(){
   settings.hidden=true;detail.hidden=false;bar.visibility.fn();flush();assert.equal(bar.track.hidden,false);
   classes.add('chartExpanded');bar.visibility.fn();flush();assert.equal(bar.track.hidden,true,'fullscreen chart hides page indicator');
   classes.clear();detail.hidden=true;bar.visibility.fn();flush();assert.equal(bar.track.hidden,true);
+  for(const selector of subpages){
+    const node=scrollers.get(selector);assert.ok(bar.visibility.nodes.includes(node.parentElement));
+    node.hidden=false;node.scrollTop=150;node.events.get('scroll').fn();flush();
+    assert.equal(bar.track.hidden,false,selector);assert.equal(bar.thumb.style.transform,'translateY(36px)');
+    node.hidden=true;
+  }
   bar.destroy();assert.equal(bar.track.removed,true);assert.equal(record.events.size,0);assert.equal(bar.resize.closed,true);assert.equal(bar.visibility.closed,true);
 }
 
