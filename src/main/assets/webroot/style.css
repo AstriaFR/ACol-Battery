@@ -848,6 +848,10 @@ label[for=advancedDisableUfcs],.advanced-field:has(#cellCountLabel){padding-bott
 label[for=advancedPd20w]+.advanced-setting-note,label[for=advancedAutoRestore]+.advanced-setting-note{margin-top:-5px}
 .advanced-capacity-preset:not([hidden]){padding-bottom:3.4px;border-bottom:1px solid var(--line);margin-bottom:3.4px}
 #advancedCapacityPresetValues{font-variant-numeric:tabular-nums}
+.advanced-preset-pending{color:var(--charge)}
+.advanced-preset-action{flex:0 0 108px;display:flex;justify-content:center}
+.advanced-preset-action>.settings-button{min-height:34px;padding:4px 10px;font-size:12px}
+.advanced-preset-action>.settings-button.advanced-preset-applied{color:var(--muted);border-color:var(--line)}
 .advanced-note-caution{color:color-mix(in srgb,var(--discharge) 68%,var(--muted))}
 #advancedFloatCorrectionAdviceValue,#advancedDischargeVoltageAdviceValue{color:var(--charge)}
 #advancedConfirmText{white-space:pre-line}

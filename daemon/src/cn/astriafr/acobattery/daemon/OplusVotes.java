@@ -346,9 +346,13 @@ final class OplusVotes {
     }
 
     static synchronized String restoreAll(GaugeUpdate gaugeUpdate){
+        return restoreAll(gaugeUpdate,EnumSet.noneOf(Node.class));
+    }
+
+    static synchronized String restoreAll(GaugeUpdate gaugeUpdate,Set<Node> skipped){
         StringBuilder failed=new StringBuilder();
         for(Node node:Node.values()){
-            if(node.maximum==0&&!node.chargingMode())continue;
+            if(node.maximum==0&&!node.chargingMode()||skipped.contains(node))continue;
             try{restoreIfAdjusted(node,gaugeUpdate);}
             catch(IOException e){
                 if(failed.length()>0)failed.append("、");

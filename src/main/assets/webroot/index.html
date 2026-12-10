@@ -46,7 +46,7 @@
         <div class="setting-group"><label class="setting-heading setting-switch" for="fastAutoOff"><span>息屏 10 分钟后退出</span><input id="fastAutoOff" name="fastAutoOff" type="checkbox" role="switch" disabled></label></div>
       </section>
       <section class="card setting-card">
-        <h3>放电记录间隔</h3><div class="setting-pair"><label for="screenOnMinutes"><div class="setting-input setting-bound-input setting-interval-input"><span class="setting-bound-label">亮屏</span><input id="screenOnMinutes" name="screenOnMinutes" type="number" inputmode="none" readonly min="1" max="10" step="1" required disabled><span>分钟</span></div></label><label for="screenOffMinutes"><div class="setting-input setting-bound-input setting-interval-input"><span class="setting-bound-label">息屏</span><input id="screenOffMinutes" name="screenOffMinutes" type="number" inputmode="none" readonly min="1" max="120" step="1" required disabled><span>分钟</span></div></label></div><div class="setting-group setting-heading"><label for="chargeSeconds">充电记录间隔</label><div class="setting-input"><input id="chargeSeconds" name="chargeSeconds" type="number" inputmode="none" readonly min="1" max="10" step="1" required disabled><span>秒</span></div></div><div class="setting-interval-spacer" aria-hidden="true"></div><div class="setting-group retention-settings"><div class="setting-pair"><label for="deletePct">自动删除百分比<div class="setting-input"><input id="deletePct" name="deletePct" type="number" inputmode="none" readonly min="0" max="40" step="1" required disabled><span>%</span></div></label><label for="hidePct">自动隐藏百分比<div class="setting-input"><input id="hidePct" name="hidePct" type="number" inputmode="none" readonly min="0" max="80" step="1" required disabled><span>%</span></div></label></div><p>普通记录结束后按阈值删除或隐藏。<br>清理已有记录另行确认</p></div></section>
+        <h3>放电记录间隔</h3><div class="setting-pair"><label for="screenOnMinutes"><div class="setting-input setting-bound-input setting-interval-input"><span class="setting-bound-label">亮屏</span><input id="screenOnMinutes" name="screenOnMinutes" type="number" inputmode="none" readonly min="1" max="10" step="1" required disabled><span>分钟</span></div></label><label for="screenOffMinutes"><div class="setting-input setting-bound-input setting-interval-input"><span class="setting-bound-label">息屏</span><input id="screenOffMinutes" name="screenOffMinutes" type="number" inputmode="none" readonly min="1" max="120" step="1" required disabled><span>分钟</span></div></label></div><div class="setting-group setting-heading"><label for="chargeSeconds">充电记录间隔</label><div class="setting-input"><input id="chargeSeconds" name="chargeSeconds" type="number" inputmode="none" readonly min="1" max="10" step="0.1" required disabled><span>秒</span></div></div><div class="setting-interval-spacer" aria-hidden="true"></div><div class="setting-group retention-settings"><div class="setting-pair"><label for="deletePct">自动删除百分比<div class="setting-input"><input id="deletePct" name="deletePct" type="number" inputmode="none" readonly min="0" max="40" step="1" required disabled><span>%</span></div></label><label for="hidePct">自动隐藏百分比<div class="setting-input"><input id="hidePct" name="hidePct" type="number" inputmode="none" readonly min="0" max="80" step="1" required disabled><span>%</span></div></label></div><p>普通记录结束后按阈值删除或隐藏。<br>清理已有记录另行确认</p></div></section>
       <section class="card setting-card range-settings"><div class="setting-range-block"><div class="setting-group"><div class="setting-heading"><label for="energyWh">默认能量量程</label><div class="setting-input"><input id="energyWh" name="energyWh" type="number" inputmode="none" readonly min="0" max="100" step="0.01" placeholder="未设置" disabled><span>Wh</span></div></div></div><div class="setting-group"><div class="setting-heading"><label for="capacityAh">默认容量量程</label><div class="setting-input"><input id="capacityAh" name="capacityAh" type="number" inputmode="none" readonly min="0.01" max="20" step="0.01" required disabled><span>Ah</span></div></div><p class="range-fill-hint">根据电池实际能量和容量填写</p></div></div><div class="setting-range-block"><h3>默认电压量程</h3><div class="setting-pair"><label for="voltageMin"><div class="setting-input setting-bound-input"><span class="setting-bound-label">下限</span><input id="voltageMin" name="voltageMin" type="number" inputmode="none" readonly min="0" max="5" step="0.01" required disabled><span>V</span></div></label><label for="voltageMax"><div class="setting-input setting-bound-input"><span class="setting-bound-label">上限</span><input id="voltageMax" name="voltageMax" type="number" inputmode="none" readonly min="0" max="5" step="0.01" required disabled><span>V</span></div></label></div></div><div class="setting-range-block"><h3>默认温度量程</h3><div class="setting-pair"><label for="tempMin"><div class="setting-input setting-bound-input"><span class="setting-bound-label">下限</span><input id="tempMin" name="tempMin" type="number" inputmode="none" readonly min="-20" max="100" step="1" required disabled><span>℃</span></div></label><label for="tempMax"><div class="setting-input setting-bound-input"><span class="setting-bound-label">上限</span><input id="tempMax" name="tempMax" type="number" inputmode="none" readonly min="-20" max="100" step="1" required disabled><span>℃</span></div></label></div><p>超出默认量程后自动扩展</p></div></section>
     </form>
 
@@ -165,7 +165,7 @@
       <h2 id="advancedCapacityTitle">常规解容</h2>
       <div id="advancedCapacityPreset" class="advanced-field advanced-capacity-preset" hidden>
         <span>推荐 <span id="advancedCapacityPresetValues"></span></span>
-        <button id="applyCapacityPreset" type="button" disabled>一键应用</button>
+        <div class="advanced-preset-action"><button id="applyCapacityPreset" class="settings-button" type="button" disabled>一键应用</button></div>
       </div>
       <div id="advancedDischargeVoltageFields"></div>
       <p class="advanced-setting-note">关机/进入超级省电可能取决于电量计截止电压<span id="advancedDischargeVoltageAdvice" hidden><br>稳妥设置值为<span id="advancedDischargeVoltageAdviceValue"></span>以上，过低可能导致跳过超级省电</span></p>
@@ -249,8 +249,8 @@
     </section>
 
     <section class="card advanced-info-card" aria-labelledby="advancedInfoCapacity">
-      <h2 id="advancedInfoCapacity">解容</h2>
-      <p class="advanced-info-lead">驱动会随循环次数、温度或深放情况，自动抬高放电终点电压或压低满充目标电压以延长寿命；以下接口用于查看或调整这套策略。</p>
+      <h2 id="advancedInfoCapacity">常规解容</h2>
+      <p class="advanced-info-lead">驱动会随循环次数、温度或深放情况，自动抬高放电终点电压或压低满充目标电压以延长寿命；以下接口用于查看或调整这套策略。页面顶部的「一键应用」会按当前电芯规格与 <code>FV_DEC</code> 自动填入推荐解容参数。</p>
       <dl class="advanced-info-list">
         <div class="advanced-info-item">
           <dt><span class="advanced-info-name">电量计截止电压</span><code class="advanced-info-tag">GAUGE_TERM_VOLTAGE</code></dt>
@@ -266,11 +266,7 @@
         </div>
         <div class="advanced-info-item">
           <dt><span class="advanced-info-name">浮充电压上限</span><code class="advanced-info-tag">FV_MAX</code></dt>
-          <dd>驱动允许充到的最高单芯目标电压，平时受温度区间与厂商浮充降压策略动态限制。强制改高会增加电芯高压应力、加速老化；强制改低会提前进入恒压降流，导致充不满。</dd>
-        </div>
-        <div class="advanced-info-item">
-          <dt><span class="advanced-info-name">浮充电压设定</span><code class="advanced-info-tag">FV_MIN</code></dt>
-          <dd>最终下发给有线充电的目标电压。驱动会把 <code>FV_MAX</code> 与其他保护模块的电压限制放在一起取最低值写入此处。直接覆盖会绕过该节点限制，容易与满充/尾充判断冲突，通常不建议手动固定。</dd>
+          <dd>浮充电压上限投票节点，仅限定驱动允许达到的最高单芯上限。最终目标电压仍由驱动综合温控、老化降压与安全保护投票后取最低值写入 <code>FV_MIN</code>，因此常规解容中适当调整是安全的；但设得过低仍会限制最高可充电压，导致充不满。</dd>
         </div>
         <div class="advanced-info-item">
           <dt><span class="advanced-info-name">实际浮充降压量</span><code class="advanced-info-tag">FV_DEC</code><span class="advanced-info-badge">只读</span></dt>
@@ -287,13 +283,27 @@
       </dl>
     </section>
 
-    <section class="card advanced-info-card" aria-labelledby="advancedInfoCharging">
-      <header><h2 id="advancedInfoCharging">充电</h2><button id="openCoolDownDetails" class="settings-button" type="button">详细档位</button></header>
+    <section class="card advanced-info-card" aria-labelledby="advancedInfoThermal">
+      <header><h2 id="advancedInfoThermal">充电加速</h2><button id="openCoolDownDetails" class="settings-button" type="button">详细档位</button></header>
       <dl class="advanced-info-list">
+        <div class="advanced-info-item">
+          <dt><span class="advanced-info-name">启用充电加速</span></dt>
+          <dd>仅在通过接口与读数校验、且输入电压达到 5.4 V 以上的 <strong>UFCS、PPS 或 SUPERVOOC</strong> 快充期间接管调速；普通 VOOC 与 5.4 V 以下有线充电仍由系统控流。开启后，后台结合电池温度、壳温（取较高者）与最高单芯电压动态调流，并在卡片中实时展示温度、单芯电压及「电池电流 / 设定电流」。支持设置<strong>目标温度</strong>（默认 43.0 ℃，38.0–45.0 ℃，步进 1.0 ℃）、<strong>PPS 最大电流</strong>（默认 5.0 A，3.0–7.0 A）与 <strong>UFCS/SVOOC 最大电流</strong>（默认 8.0 A，3.0–12.0 A）；温度达 48.0 ℃ 或单芯接近过压时会暂停充电待回落，电量达 93% 后自动交回系统控流。也可在控制中心磁贴快捷开关。</dd>
+        </div>
         <div class="advanced-info-item">
           <dt><span class="advanced-info-name">温控限流档位</span><code class="advanced-info-tag">COOL_DOWN</code></dt>
           <dd>指定厂商的温控/亮屏降流档位（0–30 档），各档对应的限流值取决于机型与协议，并非固定电流或温度。设为 0 档仍属于手动覆盖，作用是取消常规温控和亮屏降流（普通有线不加本档限流，PPS、UFCS 放开至表内最高档），但过温、过压、USB 接口保护依然有效；点「恢复默认」才会交回系统选档。开启「充电加速」期间由加速功能接管为 0 档。</dd>
         </div>
+        <div class="advanced-info-item">
+          <dt><span class="advanced-info-name">PD20W</span></dt>
+          <dd>开启临时 9 V 2.2 A 普通有线快充（覆盖 <code>WIRED_ICL</code> 为 2200 mA，单电芯 <code>WIRED_FCC</code> 为 2200 mA、双电芯为 4400 mA）；电量达到 90% 或手动修改普通有线电流时自动关闭并恢复原电流。也可通过控制中心磁贴切换。</dd>
+        </div>
+      </dl>
+    </section>
+
+    <section class="card advanced-info-card" aria-labelledby="advancedInfoOther">
+      <h2 id="advancedInfoOther">其他</h2>
+      <dl class="advanced-info-list">
         <div class="advanced-info-item">
           <dt><span class="advanced-info-name">限制充电</span><span class="advanced-info-badge">四选一互斥</span></dt>
           <dd>
@@ -311,28 +321,47 @@
           <dd>决定底层电量计在读完一次数据后，间隔多久再发起下一次采样（实际刷新周期还要加上单次读取约 100–200 ms 的耗时），同时影响充放电电流的更新频率；设得过短会略微增加后台唤醒与 ADSP 负载。与设置页的记录采样间隔独立；若开启了「尝试覆盖电流计采样间隔」，启动游戏性能统计或性能监视器时会自动改写此节点。</dd>
         </div>
         <div class="advanced-info-item">
-          <dt><span class="advanced-info-name">普通有线电池电流</span><code class="advanced-info-tag">WIRED_FCC</code></dt>
-          <dd>限制普通有线充电（5 V、普通 PD、QC，或快充回落至 5.4 V 以下）时，经充电芯片转换后真正流入电池端的电流。输入 0 解除覆盖；手动修改会自动退出控制中心的「PD20W」。</dd>
-        </div>
-        <div class="advanced-info-item">
-          <dt><span class="advanced-info-name">普通有线输入电流</span><code class="advanced-info-tag">WIRED_ICL</code></dt>
-          <dd>限制普通有线充电时 USB 口从充电器取用的输入电流。由于输入电压（如 9 V）与电池电压（单芯约 4 V、双电芯约 8 V）不同，经转换后两端电流并不相等，不能直接对比。输入 0 解除覆盖；手动修改同样会退出「PD20W」。</dd>
-        </div>
-        <div class="advanced-info-item">
-          <dt><span class="advanced-info-name">PPS 电流</span><code class="advanced-info-tag">PPS_CURR</code></dt>
-          <dd>USB PD PPS 快充模式下的协议电流目标，仅在 PPS 生效时起作用，输入 0 解除覆盖。强制覆盖会压过该节点的厂商温控与安全投票，容易触发底层保护中断快充，日常提速建议优先使用「充电加速」。</dd>
-        </div>
-        <div class="advanced-info-item">
-          <dt><span class="advanced-info-name">UFCS 电流</span><code class="advanced-info-tag">UFCS_CURR</code></dt>
-          <dd>UFCS 融合快充模式下的协议电流目标，仅在 UFCS 生效时起作用，输入 0 解除覆盖。强制覆盖同样会绕过该节点的厂商保护投票，日常建议通过「充电加速」控制。</dd>
-        </div>
-        <div class="advanced-info-item">
-          <dt><span class="advanced-info-name">VOOC 电流</span><code class="advanced-info-tag">VOOC_CURR</code></dt>
-          <dd>VOOC 或 SUPERVOOC 快充模式下的协议电流目标，仅在对应协议生效时起作用，输入 0 解除覆盖。直接固定大电流容易触发电压或温度保护导致断充。</dd>
+          <dt><span class="advanced-info-name">自动恢复参数</span></dt>
+          <dd>开启后，后台会在开机自启、充放电切换及亮屏定期检查时自动补写已保存的手动参数与充电限制；运行「充电加速」或「PD20W」期间会自动避让冲突节点，待退出后再恢复检查。</dd>
         </div>
         <div class="advanced-info-item">
           <dt><span class="advanced-info-name">禁用 UFCS</span><code class="advanced-info-tag">UFCS_DISABLE</code></dt>
           <dd>开启后强制禁用 UFCS 融合快充，适合需要让多协议充电器改走 PPS 或普通 PD 时使用；关闭或恢复默认会交回厂商策略。切换后通常需要重新插拔充电线才会重新协商协议。</dd>
+        </div>
+        <div class="advanced-info-item">
+          <dt><span class="advanced-info-name">电池电芯数量 / 双电芯电流倍增</span></dt>
+          <dd>用于校准当前设备的串联电芯数量（单电芯或双电芯），影响电量计电流、功率与单芯电压计算；选择「双电芯」后可切换「双电芯电流倍增」以匹配驱动上报口径。切换电芯数量会结束当前进行中的记录。</dd>
+        </div>
+      </dl>
+    </section>
+
+    <section class="card advanced-info-card" aria-labelledby="advancedInfoCaution">
+      <h2 id="advancedInfoCaution">不建议修改</h2>
+      <p class="advanced-info-lead">以下节点直接覆盖底层电流或目标电压投票，会压过驱动原有的保护策略，日常不建议手动修改；如需解除覆盖，请在输入弹窗中点击「恢复默认」。</p>
+      <dl class="advanced-info-list">
+        <div class="advanced-info-item">
+          <dt><span class="advanced-info-name">普通有线电池电流</span><code class="advanced-info-tag">WIRED_FCC</code></dt>
+          <dd>限制普通有线充电（5 V、普通 PD、QC，或快充回落至 5.4 V 以下）时，经充电芯片转换后真正流入电池端的电流。直接固定可能干扰浮充导致无法充满；手动修改会自动退出「PD20W」。</dd>
+        </div>
+        <div class="advanced-info-item">
+          <dt><span class="advanced-info-name">普通有线输入电流</span><code class="advanced-info-tag">WIRED_ICL</code></dt>
+          <dd>限制普通有线充电时 USB 口从充电器取用的输入电流。由于输入电压（如 9 V）与电池电压（单芯约 4 V、双电芯约 8 V）不同，经转换后两端电流并不相等，不能直接对比；手动修改同样会退出「PD20W」。</dd>
+        </div>
+        <div class="advanced-info-item">
+          <dt><span class="advanced-info-name">PPS 电流</span><code class="advanced-info-tag">PPS_CURR</code></dt>
+          <dd>USB PD PPS 快充协议电流目标（仅 PPS 生效时起作用）。强制覆盖会压过厂商温控与安全投票并容易中断快充，日常提速请优先使用「充电加速」。</dd>
+        </div>
+        <div class="advanced-info-item">
+          <dt><span class="advanced-info-name">UFCS 电流</span><code class="advanced-info-tag">UFCS_CURR</code></dt>
+          <dd>UFCS 融合快充协议电流目标（仅 UFCS 生效时起作用）。强制覆盖会绕过厂商保护投票，日常建议通过「充电加速」控制。</dd>
+        </div>
+        <div class="advanced-info-item">
+          <dt><span class="advanced-info-name">VOOC 电流</span><code class="advanced-info-tag">VOOC_CURR</code></dt>
+          <dd>VOOC / SUPERVOOC 快充协议电流目标（仅对应协议生效时起作用）。直接固定大电流容易触发电压或温度保护导致断充。</dd>
+        </div>
+        <div class="advanced-info-item">
+          <dt><span class="advanced-info-name">浮充电压设定</span><code class="advanced-info-tag">FV_MIN</code></dt>
+          <dd>最终下发给有线充电的目标电压。驱动会把 <code>FV_MAX</code> 与温控、老化及其他保护模块的电压限制放在一起取最低值写入此处；直接覆盖会绕过这些限制，容易与满充/尾充判断冲突，通常不建议手动固定。</dd>
         </div>
       </dl>
     </section>
@@ -340,7 +369,7 @@
     <section class="card advanced-info-card" aria-label="生效与恢复说明">
       <h2>生效与恢复</h2>
       <p class="advanced-info-lead">手动调整在确认时立即写入驱动并核对是否生效。开启「自动恢复参数」后，后台会在开机自启后及日常运行中定期检查并补写失效项（运行「充电加速」或「PD20W」时会自动避让冲突节点）。</p>
-      <p class="advanced-info-lead">输入弹窗中的「恢复默认」仅撤销当前单项并移出自动恢复列表；参数设置页右上角的「恢复默认」会一并撤销本页所有手动参数与充电限制、关闭「充电加速」（恢复默认 42 ℃ / PPS 5 A / UFCS·SVOOC 8 A）并退出「PD20W」。由于内核强制投票为全局共享状态，批量恢复也可能解除其他工具在相同节点上的覆盖。</p>
+      <p class="advanced-info-lead">输入弹窗中的「恢复默认」仅撤销当前单项并移出自动恢复列表；参数设置页右上角的「恢复默认」会一并撤销本页所有手动参数与充电限制、关闭「充电加速」（恢复默认 43 ℃ / PPS 5 A / UFCS·SVOOC 8 A）并退出「PD20W」。由于内核强制投票为全局共享状态，批量恢复也可能解除其他工具在相同节点上的覆盖。</p>
     </section>
   </div>
 </section>

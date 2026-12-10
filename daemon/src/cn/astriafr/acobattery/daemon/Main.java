@@ -166,7 +166,7 @@ public final class Main {
         if(!app.usageError.isEmpty()){app.usageErrorAt=System.currentTimeMillis();FallbackDiagnostics.record("应用使用统计服务",app.usageError);}
         app.moduleWatch=watchModule(args[1]);app.monitorScreen();
 
-        System.err.println("AColBattery App 3.0-beta4 Android="+Build.VERSION.RELEASE+" SDK="+Build.VERSION.SDK_INT+" capabilities="+app.capabilities);
+        System.err.println("AColBattery App 3.0-beta5 Android="+Build.VERSION.RELEASE+" SDK="+Build.VERSION.SDK_INT+" capabilities="+app.capabilities);
         Thread server=new Thread(app.server::serve,"curve-ipc");server.setDaemon(true);server.start();
         Thread collector=new Thread(()->{
             try {app.collect(attempt);System.exit("framework_restarted".equals(app.stopReason)?75:0);}
@@ -359,7 +359,7 @@ public final class Main {
         long oldInterval=interval();
         normalTrack.sampling.screenOnMs=settings.optLong("screenOnMinutes",2)*60000;
         normalTrack.sampling.screenOffMs=settings.optLong("screenOffMinutes",30)*60000;
-        normalTrack.sampling.chargeMs=settings.optLong("chargeSeconds",DEFAULT_CHARGE_SECONDS)*1000;
+        normalTrack.sampling.chargeMs=Math.round(settings.optDouble("chargeSeconds",DEFAULT_CHARGE_SECONDS)*1000);
         normalTrack.sampling.fastMs=0;
         long gameInterval=powerIntervalMs();
         if(reschedule&&gameTrack.sampling.fastMs!=gameInterval)gameTrack.sampling.next=Math.max(SystemClock.elapsedRealtime(),(gameTrack.previous==null?0:gameTrack.previous.elapsed)+gameInterval);

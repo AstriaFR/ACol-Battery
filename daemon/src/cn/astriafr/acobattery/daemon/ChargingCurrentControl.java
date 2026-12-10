@@ -3,22 +3,23 @@ package cn.astriafr.acobattery.daemon;
 /** Current regulation in protocol mA. Temperature is in tenths of a degree, voltage in cell mV. */
 final class ChargingCurrentControl {
     static final int MIN_CURRENT=1000, MAX_CURRENT=15000, FINE_CURRENT_STEP=100;
-    static final long POLL_MS=1500;
+    static final long POLL_MS=1000;
     private static final long MAX_GAP_MS=3*POLL_MS;
-    private static final int COLD_START_RISE=1500, FAST_RISE=1000, RISE=400;
-    private static final int THERMAL_FAST_RISE=500, THERMAL_RISE=200, THERMAL_STEP=100, THERMAL_RAPID_DROP=-400;
+    private static final int COLD_START_RISE=1500, HIGH_SOC_RISE=200, FAST_RISE=1000, RISE=400;
+    private static final int THERMAL_FAST_RISE=400, THERMAL_RISE=200, THERMAL_STEP=100, THERMAL_RAPID_DROP=-400;
     private static final int TEMPERATURE_BAND=10;
-    private static final int RESTART_CURRENT=1500;
 
     private final Signal battery=new Signal(30,10),shell=new Signal(30,10),voltage=new Signal(5,20);
     private VoltageLimits voltageLimits=VoltageLimits.STANDARD;
     private long observedAt=-1,lastStepAt=-1,roomSince=-1;
     private int lastDemand,lastOutput;
-    private boolean coldStarting;
+    private boolean coldStarting,limitedRise;
 
     static final class VoltageLimits {
         static final VoltageLimits STANDARD=new VoltageLimits(4530,4545,4560);
         static final VoltageLimits PPS=new VoltageLimits(4460,4475,4490);
+        static final VoltageLimits HIGH_SOC_STANDARD=new VoltageLimits(4540,4555,4570);
+        static final VoltageLimits HIGH_SOC_PPS=new VoltageLimits(4470,4485,4500);
 
         final int targetMv,rapidMv,pauseMv;
 
@@ -45,6 +46,10 @@ final class ChargingCurrentControl {
         voltage.clear();
     }
 
+    void clearLimitedRise(){
+        limitedRise=false;
+    }
+
     void observe(long now,Integer batteryTemp,Integer shellTemp,Integer cell,VoltageLimits limits){
         if(observedAt>=0&&(now<observedAt||now-observedAt>MAX_GAP_MS))reset();
         voltageLimits=limits;
@@ -55,18 +60,18 @@ final class ChargingCurrentControl {
         if(batteryTemp==null||shellTemp==null||cell==null)roomSince=-1;
     }
 
-    static boolean requiresMinimum(double hot,int target){return hot>=target+15;}
+    static boolean requiresMinimum(double hot,int target){return hot>=target+20;}
 
     private int thermalChange(int target){
         double measured=Math.max(battery.raw,shell.raw);
         double forecast=Math.max(battery.forecast(),shell.forecast());
         if(requiresMinimum(measured,target))return -MAX_CURRENT;
-        if(measured>=target+10)return THERMAL_RAPID_DROP;
+        if(measured>=target+12)return THERMAL_RAPID_DROP;
         if(forecast>=target+7)return -THERMAL_RISE;
         if(forecast>target+3)return -THERMAL_STEP;
-        if(!battery.known()||!shell.known()||forecast>=target-5)return 0;
+        if(!battery.known()||!shell.known()||forecast>=target-2)return 0;
         if(forecast>=target-TEMPERATURE_BAND)return THERMAL_STEP;
-        return forecast>=target-2*TEMPERATURE_BAND?THERMAL_RISE:THERMAL_FAST_RISE;
+        return forecast>=target-15?THERMAL_RISE:THERMAL_FAST_RISE;
     }
 
     private int voltageChange(){
@@ -83,6 +88,14 @@ final class ChargingCurrentControl {
 
     boolean voltageNeedsReduction(){return voltageChange()<0;}
 
+    enum Stage {
+        PRIMARY, HIGH_SOC;
+
+        static Stage fromPercentage(double percentage,int highSocPercent){
+            return percentage>=highSocPercent?HIGH_SOC:PRIMARY;
+        }
+    }
+
     static final class Decision {
         final int demand,output;
         final String status;
@@ -95,38 +108,43 @@ final class ChargingCurrentControl {
     }
 
     /** Computes the current from the selected ceiling and the temperature/voltage feedback. */
-    Decision decide(long now,int target,int maximum,int effective,boolean owned,boolean restarting){
+    Decision decide(long now,int target,int maximum,int effective,boolean owned,boolean restarting,Stage stage){
+        boolean highSoc=stage==Stage.HIGH_SOC;
+        if(restarting)limitedRise=true;
+        boolean limitRise=highSoc||limitedRise;
         int thermal=thermalChange(target),cell=voltageChange();
         int change=Math.min(thermal,cell);
+        int riseLimit=limitRise?HIGH_SOC_RISE:COLD_START_RISE;
+        int riseStep=change>0&&limitRise?Math.min(change,HIGH_SOC_RISE):change;
         int reference=Math.max(MIN_CURRENT,roundDown(Math.min(effective,maximum)));
-        if(restarting)reference=Math.min(reference,RESTART_CURRENT);
+        if(restarting||limitRise&&!owned)reference=MIN_CURRENT;
         int demand=!restarting&&owned&&lastDemand>0?Math.min(maximum,lastDemand):reference;
         boolean coolRoom=thermal==THERMAL_FAST_RISE&&cell==FAST_RISE;
-        if(!owned&&!restarting&&coolRoom)coldStarting=true;
-        if(restarting||!coolRoom)coldStarting=false;
+        if((restarting||!owned)&&coolRoom)coldStarting=true;
+        if(!coolRoom)coldStarting=false;
         if(change<=0)roomSince=-1;
         else if(restarting||roomSince<0)roomSince=now;
-        long interval=coldStarting||coolRoom||thermal<=THERMAL_RAPID_DROP||cell<=-600?POLL_MS
-            :Math.abs(change)==FINE_CURRENT_STEP?3*POLL_MS:2*POLL_MS;
+        long interval=coldStarting||(limitRise&&coolRoom)?2*POLL_MS:coolRoom||thermal<THERMAL_RAPID_DROP||cell<=-600?POLL_MS:6*POLL_MS;
         boolean due=restarting||lastStepAt<0||now-lastStepAt>=interval;
         boolean canRise=!restarting&&change>0&&due&&now-roomSince>=3*POLL_MS;
 
         if(coldStarting){
-            demand=due?Math.min(maximum,reference+COLD_START_RISE):Math.min(maximum,Math.max(demand,reference));
+            boolean coldStepDue=due&&(!limitRise||!restarting&&owned);
+            demand=coldStepDue?Math.min(maximum,reference+riseLimit):Math.min(maximum,Math.max(demand,reference));
         }else if(change<0){
             // A low adapter or protection vote can keep actual protocol current below our request.
             // Reduce from the lower operating point, so the first reduction reaches the driver.
             demand=Math.min(demand,reference);
             if(due||change==-MAX_CURRENT)demand=Math.max(MIN_CURRENT,demand+change);
         }else if(change==0)demand=Math.min(demand,reference);
-        else if(canRise)demand=Math.min(maximum,Math.max(demand,reference+change));
+        else if(canRise)demand=Math.min(maximum,Math.max(demand,reference+riseStep));
 
         int output=demand;
         if(output>reference){
-            if(coldStarting)output=due?Math.min(output,reference+COLD_START_RISE):reference;
-            else output=canRise?Math.min(output,reference+change):reference;
+            if(coldStarting)output=due&&(!limitRise||!restarting&&owned)?Math.min(output,reference+riseLimit):reference;
+            else output=canRise?Math.min(output,reference+riseStep):reference;
         }
-        if(output>=maximum)coldStarting=false;
+        if(output>=maximum){coldStarting=false;limitedRise=false;}
         if(output!=lastOutput)lastStepAt=now;
         lastDemand=demand;
         lastOutput=output;
@@ -156,7 +174,7 @@ final class ChargingCurrentControl {
                 at=now;filtered=raw;slope=0;
                 return;
             }
-            if(now-at<1000)return; // Extra power events still update the immediate protection input.
+            if(now-at<700)return; // Extra power events still update the immediate protection input.
             double seconds=(now-at)/1000.0;
             double movement=(raw-filtered)*(-Math.expm1(-seconds/3.0));
             slope+=(movement/seconds-slope)*(-Math.expm1(-seconds/4.5));

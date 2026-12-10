@@ -1,4 +1,4 @@
-export const DEFAULT_SETTINGS=Object.freeze({deletePct:1,hidePct:10,energyWh:19,capacityAh:5,voltageMin:3.00,voltageMax:4.50,tempMin:20,tempMax:40,screenOnMinutes:2,screenOffMinutes:30,fastSeconds:1.5,fastAutoOff:true,chargeSeconds:3,performanceSeconds:1.5,gaugeIntervalOverride:false});
+export const DEFAULT_SETTINGS=Object.freeze({deletePct:1,hidePct:10,energyWh:19,capacityAh:5,voltageMin:3.00,voltageMax:4.50,tempMin:20,tempMax:40,screenOnMinutes:2,screenOffMinutes:30,fastSeconds:1,fastAutoOff:true,chargeSeconds:3,performanceSeconds:1,gaugeIntervalOverride:false});
 export const settingsKeys=Object.keys(DEFAULT_SETTINGS);
 export const settingSlots=['deletePct','hidePct','capacityAh',null,'voltageMin','voltageMax','tempMin','tempMax','screenOnMinutes','screenOffMinutes','fastSeconds','fastAutoOff','chargeSeconds','performanceSeconds','energyWh','gaugeIntervalOverride'];
 export let chartSettings={...DEFAULT_SETTINGS};
@@ -12,7 +12,8 @@ export function encodeSettings(value){
   if(!finite(value.capacityAh)||value.capacityAh<.01||value.capacityAh>20||!step(value.capacityAh,100))throw Error('容量数值无效。');
   if(![value.voltageMin,value.voltageMax].every(v=>finite(v)&&v>=0&&v<=5&&step(v,100))||value.voltageMin>=value.voltageMax)throw Error('电压数值无效，且下限须小于上限。');
   if(![value.tempMin,value.tempMax].every(v=>integer(v,-20,100))||value.tempMin>=value.tempMax)throw Error('温度数值无效，且下限须小于上限。');
-  if(!integer(value.screenOnMinutes,1,10)||!integer(value.screenOffMinutes,1,120)||!integer(value.chargeSeconds,1,10))throw Error('记录间隔超出范围，仅限整数。');
+  if(!integer(value.screenOnMinutes,1,10)||!integer(value.screenOffMinutes,1,120))throw Error('记录间隔超出范围，仅限整数。');
+  if(!finite(value.chargeSeconds)||value.chargeSeconds<1||value.chargeSeconds>10||!step(value.chargeSeconds,10))throw Error('充电间隔为 1.0–10.0 秒，步进 0.1 秒。');
   for(const [seconds,name] of [[value.fastSeconds,'功耗'],[value.performanceSeconds,'性能']]){
     if(!finite(seconds)||seconds<0.5||seconds>20||!step(seconds,10))throw Error(`${name}采样间隔为 0.5–20.0 秒，步进 0.1 秒。`);
   }

@@ -157,7 +157,8 @@ export function createAdvancedPage(api,keypad){
       const node=nodes[key];
       return !(node.forced===true&&node.forceValue===val);
     });
-    return {pending,summary:parts.join('/')};
+    const allForced=candidates.every(([key])=>nodes[key]?.forced===true);
+    return {candidates,pending,allForced,summary:parts.join('/')};
   }
   const visible=()=>!root.hidden&&!document.hidden;
   const displayValue=(field,value)=>String(value/(field.scale??1));
@@ -189,7 +190,9 @@ export function createAdvancedPage(api,keypad){
     if(presetItems){
       const summary=presetItems.summary;
       if(capacityPresetValues.textContent!==summary)capacityPresetValues.textContent=summary;
-      applyCapacityPreset.disabled=applying||!presetItems.pending.length;
+      capacityPresetValues.classList.toggle('advanced-preset-pending',!presetItems.allForced);
+      applyCapacityPreset.classList.toggle('advanced-preset-applied',!presetItems.pending.length);
+      applyCapacityPreset.disabled=applying||!presetItems.candidates.length;
     }
     for(const [field,{row,value}] of rows){
       if(field===modeReading)continue;
@@ -298,7 +301,7 @@ export function createAdvancedPage(api,keypad){
   function resume(initial=null){
     if(!visible()||timer!==undefined)return;
     const reading=refresh(initial);
-    timer=setInterval(()=>refresh(),2000);
+    timer=setInterval(()=>refresh(),1000);
     return reading;
   }
 

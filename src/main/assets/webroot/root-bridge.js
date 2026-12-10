@@ -55,7 +55,7 @@ export function validateApiArgs(action,args){
     return;
   }
   if(action==='set_setting'){
-    const [slot,value,prune]=args,decimal=slot===10||slot===13;
+    const [slot,value,prune]=args,decimal=slot===10||slot===12||slot===13;
     if(args.length!==3||!/^\d{1,2}$/.test(String(slot))||!(decimal?/^\d{1,2}(?:\.\d)?$/:/^\d{1,5}$/).test(String(value))||!/^[01]$/.test(String(prune)))throw Error('设置参数无效');
     return;
   }
@@ -81,7 +81,7 @@ export function validateApiArgs(action,args){
       if(!/^(?:0|[1-9]\d{0,15}(?:,[1-9]\d{0,15}){0,199})$/.test(String(arg)))throw Error('收藏记录参数无效');
       continue;
     }
-    const format=action==='set_settings'&&(index===10||index===13)?/^\d{1,2}(?:\.\d)?$/:/^\d+$/;
+    const format=action==='set_settings'&&(index===10||index===12||index===13)?/^\d{1,2}(?:\.\d)?$/:/^\d+$/;
     if(!format.test(String(arg)))throw Error('参数无效');
   }
 }

@@ -26,7 +26,7 @@ final class ChargingCompatibility {
     final String issue;
     final int cells;
     private final EnumSet<Node> protocols;
-    private final ChargingCurrentControl.VoltageLimits standard,pps;
+    private final ChargingCurrentControl.VoltageLimits standard,pps,highSocStandard,highSocPps;
 
     private ChargingCompatibility(String issue,int cells,EnumSet<Node> protocols,int ceiling){
         this.issue=issue;
@@ -34,6 +34,8 @@ final class ChargingCompatibility {
         this.protocols=protocols;
         standard=ChargingCurrentControl.VoltageLimits.STANDARD.cappedAt(ceiling);
         pps=ChargingCurrentControl.VoltageLimits.PPS.cappedAt(ceiling);
+        highSocStandard=ChargingCurrentControl.VoltageLimits.HIGH_SOC_STANDARD.cappedAt(ceiling);
+        highSocPps=ChargingCurrentControl.VoltageLimits.HIGH_SOC_PPS.cappedAt(ceiling);
     }
 
     static ChargingCompatibility unavailable(String issue){
@@ -45,10 +47,6 @@ final class ChargingCompatibility {
         if(!AccelerationVotes.thermalPauseAvailable()||!canReadPause()||
             !voteInRange(Node.CHG_DISABLE.directory,"CHG_DISABLE","Set_any",1,false))
             return unavailable("暂停充电接口缺失或不兼容");
-        if(!canForce(Node.COOL_DOWN,Node.COOL_DOWN.maximum)||
-            !voteInRange(Node.COOL_DOWN.directory,"COOL_DOWN","Max",Node.COOL_DOWN.maximum,false)&&
-            !voteInRange(Node.COOL_DOWN.directory,"COOL_DOWN","Min",Node.COOL_DOWN.maximum,false))
-            return unavailable("降温档位接口缺失或读数异常");
 
         EnumSet<Node> protocols=EnumSet.noneOf(Node.class);
         for(Node node:PROTOCOLS){
@@ -68,7 +66,9 @@ final class ChargingCompatibility {
 
     boolean supports(Node node){return protocols.contains(node);}
 
-    ChargingCurrentControl.VoltageLimits limits(boolean usePps){return usePps?pps:standard;}
+    ChargingCurrentControl.VoltageLimits limits(boolean usePps,boolean highSoc){
+        return highSoc?(usePps?highSocPps:highSocStandard):(usePps?pps:standard);
+    }
 
     private static boolean canReadPause(){
         try{OplusVotes.readSwitch(OplusVotes.CHARGING_ENABLE);return true;}

@@ -9,7 +9,7 @@ final class SettingsStore {
     static final int DEFAULT_DELETE_PCT = 1;
     static final int DEFAULT_HIDE_PCT = 10;
     static final int DEFAULT_CHARGE_SECONDS = 3;
-    static final double DEFAULT_GAME_SECONDS = 1.5;
+    static final double DEFAULT_GAME_SECONDS = 1;
 
     private static final Number[] SETTING_DEFAULTS = {
         DEFAULT_DELETE_PCT, DEFAULT_HIDE_PCT, 500, 1, 300, 450, 40, 60, 2, 30,
@@ -29,8 +29,9 @@ final class SettingsStore {
     static JSONObject decode(JSONArray p) throws Exception {
         if (p.length() != 8 && (p.length() < 12 || p.length() > 16)) throw new IOException("设置项数量无效");
         long[] v = new long[15];
-        for (int i = 0; i < v.length; i++) if (i != 10 && i != 13) v[i] = i < p.length() ? p.getLong(i) : SETTING_DEFAULTS[i].longValue();
+        for (int i = 0; i < v.length; i++) if (i != 10 && i != 12 && i != 13) v[i] = i < p.length() ? p.getLong(i) : SETTING_DEFAULTS[i].longValue();
         double powerSeconds = p.length() >= 12 ? p.getDouble(10) : DEFAULT_GAME_SECONDS;
+        double chargeSeconds = p.length() >= 13 ? p.getDouble(12) : DEFAULT_CHARGE_SECONDS;
         // The old game interval controlled both charts. Keep it for both on upgrade.
         double performanceSeconds = p.length() >= 14 ? p.getDouble(13) : powerSeconds;
         if (v[0] < 0 || v[0] > 40 || v[1] < 0 || v[1] > 80) throw new IOException("删除范围 0–40%，隐藏范围 0–80%，仅限整数");
@@ -39,8 +40,8 @@ final class SettingsStore {
         if (v[6] < 0 || v[7] > 120 || v[6] >= v[7]) throw new IOException("温度范围 −20–100℃，下限须小于上限");
         if (v[8] < 1 || v[8] > 10 || v[9] < 1 || v[9] > 120 || p.length() > 9 && !p.get(9).toString().matches("[0-9]+") || v[11] < 0 || v[11] > 1)
             throw new IOException("亮屏间隔 1–10 分钟，息屏间隔 1–120 分钟，仅限整数");
-        if (v[12] < 1 || v[12] > 10 || p.length() >= 13 && !p.get(12).toString().matches("[0-9]+"))
-            throw new IOException("充电间隔 1–10 秒，仅限整数");
+        if (!Core.finite(chargeSeconds) || chargeSeconds < 1 || chargeSeconds > 10 || Math.abs(chargeSeconds * 10 - Math.round(chargeSeconds * 10)) > 1e-7)
+            throw new IOException("充电间隔 1.0–10.0 秒，步进 0.1 秒");
         validateSamplingInterval(powerSeconds, "功耗");
         validateSamplingInterval(performanceSeconds, "性能");
         if (v[14] < 0 || v[14] > 10001) throw new IOException("默认能量量程范围 0–100 Wh");
@@ -48,7 +49,7 @@ final class SettingsStore {
         if (!gaugeOverride.equals("0") && !gaugeOverride.equals("1")) throw new IOException("电流计间隔覆盖设置无效");
         return new JSONObject().put("energyWh", v[14] == 10001 ? JSONObject.NULL : v[14] / 100.0).put("deletePct", v[0]).put("hidePct", v[1]).put("capacityAh", v[2] / 100.0)
             .put("capacityAuto", true).put("voltageMin", v[4] / 100.0).put("voltageMax", v[5] / 100.0)
-            .put("tempMin", v[6] - 20).put("tempMax", v[7] - 20).put("screenOnMinutes", v[8]).put("screenOffMinutes", v[9]).put("fastSeconds", powerSeconds).put("fastAutoOff", v[11] == 1).put("chargeSeconds", v[12]).put("performanceSeconds", performanceSeconds)
+            .put("tempMin", v[6] - 20).put("tempMax", v[7] - 20).put("screenOnMinutes", v[8]).put("screenOffMinutes", v[9]).put("fastSeconds", powerSeconds).put("fastAutoOff", v[11] == 1).put("chargeSeconds", chargeSeconds).put("performanceSeconds", performanceSeconds)
             .put("gaugeIntervalOverride", gaugeOverride.equals("1"));
     }
 
@@ -139,7 +140,7 @@ final class SettingsStore {
         if (count < 12 || count > 16 || (p.getInt(count) != 0 && p.getInt(count) != 1)) throw new IOException("删除确认参数无效");
         JSONArray nextValues = new JSONArray();
         for (int i = 0; i < count; i++) nextValues.put(p.get(i));
-        if (count == 12) nextValues.put(host.settings.optLong("chargeSeconds", DEFAULT_CHARGE_SECONDS));
+        if (count == 12) nextValues.put(host.settings.optDouble("chargeSeconds", DEFAULT_CHARGE_SECONDS));
         if (nextValues.length() == 13) nextValues.put(host.settings.optDouble("performanceSeconds", DEFAULT_GAME_SECONDS));
         if (nextValues.length() == 14) nextValues.put(host.settings.isNull("energyWh") ? 10001 : Math.round(host.settings.optDouble("energyWh", 0) * 100));
         if (nextValues.length() == 15) nextValues.put(host.gaugeIntervalOverride() ? 1 : 0);
@@ -164,7 +165,7 @@ final class SettingsStore {
         int prune = reset ? 0 : args.getInt(2);
         if (prune != 0 && (prune != 1 || index != 0)) throw new IOException("删除确认参数无效");
         String input = reset ? null : args.getString(1);
-        if (!reset && !input.matches(index == 10 || index == 13 ? "[0-9]{1,2}(?:\\.[0-9])?" : "[0-9]{1,5}")) throw new IOException("设置参数无效");
+        if (!reset && !input.matches(index == 10 || index == 12 || index == 13 ? "[0-9]{1,2}(?:\\.[0-9])?" : "[0-9]{1,5}")) throw new IOException("设置参数无效");
         JSONArray nextValues = new JSONArray(values.toString());
         nextValues.put(index, reset ? defaultValues().get(index) : input);
         int manual = host.settings.optInt("manualChartRanges");

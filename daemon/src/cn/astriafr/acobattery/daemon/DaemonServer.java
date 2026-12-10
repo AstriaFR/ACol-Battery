@@ -22,7 +22,7 @@ final class DaemonServer {
     static final String SOCKET = "cn.astriafr.aco_battery_app.v1";
     private static final int DETAIL_WATCH_MODE = 0, SETTINGS_WATCH_MODE = 4, HOME_WATCH_MODE = 5, SUMMARY_WATCH_MODE = 6;
     static final int BATTERY_INFO_WATCH_MODE = 1, BATTERY_INFO_STREAM_TIMEOUT_MS = 30_000;
-    private static final long LIVE_READING_REFRESH_MS = 1500;
+    private static final long LIVE_READING_REFRESH_MS = 1000;
 
     private final Main host;
     private volatile DailyUsage dailyUsage;
@@ -566,7 +566,7 @@ final class DaemonServer {
     }
 
     private JSONObject status(boolean includeReading) throws Exception {
-        JSONObject o = new JSONObject().put("ok", true).put("recorderReady", host.recorderReady && !host.stopping).put("version", "3.0-beta4").put("resumeProtocol", 1).put("fastEnabled", host.fastEnabled)
+        JSONObject o = new JSONObject().put("ok", true).put("recorderReady", host.recorderReady && !host.stopping).put("version", "3.0-beta5").put("resumeProtocol", 1).put("fastEnabled", host.fastEnabled)
             .put("androidSdk", Build.VERSION.SDK_INT).put("androidVersion", Build.VERSION.RELEASE).put("screenEventApi", host.screenEventApi)
             .put("highDesignCapacity", host.battery.usesLowVoltageProfile());
         o.put("powerDisplayEnabled", host.powerIndicator.state.enabled).put("powerDisplayError", host.powerIndicator.error());

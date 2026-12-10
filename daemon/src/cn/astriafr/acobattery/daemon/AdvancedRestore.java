@@ -188,8 +188,20 @@ final class AdvancedRestore {
 
     synchronized String reset()throws IOException,JSONException{
         ensureOpen();
-        targets.clear();targetsChanged();
-        return restoreHardwareDefaults(chargingAcceleration,pd20w,gaugeUpdate);
+        EnumSet<OplusVotes.Node> skipped=EnumSet.noneOf(OplusVotes.Node.class);
+        String failed=restoreHardwareDefaults(chargingAcceleration,pd20w,gaugeUpdate,skipped);
+        if(failed.isEmpty()){
+            targets.clear();
+        }else{
+            EnumSet<OplusVotes.Node> retain=EnumSet.copyOf(skipped);
+            for(String part:failed.split("、")){
+                try{retain.add(OplusVotes.Node.valueOf(part));}
+                catch(IllegalArgumentException ignored){}
+            }
+            targets.keySet().retainAll(retain);
+        }
+        targetsChanged();
+        return failed;
     }
 
     synchronized void restoreUpgradeDefaults(long versionCode,boolean updatedInstall)throws IOException,JSONException{
@@ -233,18 +245,37 @@ final class AdvancedRestore {
     }
 
     static String restoreHardwareDefaults(ChargingThermal chargingAcceleration,Pd20W pd20w,GaugeUpdate gaugeUpdate){
+        return restoreHardwareDefaults(chargingAcceleration,pd20w,gaugeUpdate,null);
+    }
+
+    private static String restoreHardwareDefaults(ChargingThermal chargingAcceleration,Pd20W pd20w,GaugeUpdate gaugeUpdate,EnumSet<OplusVotes.Node> skipped){
+        StringBuilder failed=new StringBuilder();
+        EnumSet<OplusVotes.Node> skip=skipped!=null?skipped:EnumSet.noneOf(OplusVotes.Node.class);
         synchronized(OplusVotes.class){
             if(pd20w!=null){
                 try{pd20w.disable();}
-                catch(IOException|RuntimeException failure){return "PD20W";}
+                catch(IOException|RuntimeException failure){
+                    failed.append("PD20W");
+                    skip.add(OplusVotes.Node.WIRED_FCC);
+                    skip.add(OplusVotes.Node.WIRED_ICL);
+                }
             }
             // Release acceleration's ownership before clearing the underlying manual votes.
             if(chargingAcceleration!=null){
                 try{chargingAcceleration.reset();}
                 catch(SQLiteDatabaseCorruptException damaged){throw damaged;}
-                catch(IOException|RuntimeException failure){return "充电加速";}
+                catch(IOException|RuntimeException failure){
+                    if(failed.length()>0)failed.append("、");
+                    failed.append("充电加速");
+                    skip.addAll(ACCELERATION_CONFLICTS);
+                }
             }
-            return OplusVotes.restoreAll(gaugeUpdate);
+            String votes=OplusVotes.restoreAll(gaugeUpdate,skip);
+            if(!votes.isEmpty()){
+                if(failed.length()>0)failed.append("、");
+                failed.append(votes);
+            }
+            return failed.toString();
         }
     }
 

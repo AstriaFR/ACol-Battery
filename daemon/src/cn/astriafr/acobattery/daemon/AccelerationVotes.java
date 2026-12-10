@@ -13,7 +13,6 @@ final class AccelerationVotes {
     private static final Pattern MIN_CURRENT=Pattern.compile("^\\w+: effective=(\\S+) type=Min v=(-?\\d{1,9})[ \\t]*$",Pattern.MULTILINE);
     private static final Pattern OPEN_SWITCH=Pattern.compile("^\\w+: effective=\\S+ type=Set_any v=0[ \\t]*$",Pattern.MULTILINE);
     private static final Pattern OPEN_LIMIT_VOTE=Pattern.compile("^\\w+: effective=(?:none type=Min v=-22|\\S+ type=(?:Min|Max) v=0)[ \\t]*$",Pattern.MULTILINE);
-    private static final Pattern COOL_DOWN_EFFECTIVE=Pattern.compile("^COOL_DOWN: effective=\\S+ type=(?:Min|Max) v=(\\d{1,9})[ \\t]*$",Pattern.MULTILINE);
     private static final Pattern USB_COOL_DOWN_LINE=Pattern.compile("^\\w+:[ \\t]*USB_VOTER\\b.*$",Pattern.MULTILINE);
     private static Boolean manualPauseWhileHot;
     private static Consumer<Boolean> savePauseOwner;
@@ -70,15 +69,16 @@ final class AccelerationVotes {
     }
 
     static boolean hasUsbCoolDownVote()throws IOException {
-        String votes=read(Node.COOL_DOWN.directory.resolve("status"));
-        Matcher effective=COOL_DOWN_EFFECTIVE.matcher(votes);
-        if(!effective.find()||Integer.parseInt(effective.group(1))>Node.COOL_DOWN.maximum)
-            throw new IOException("降温档位状态读回不可用。");
+        Path status=Node.COOL_DOWN.directory.resolve("status");
+        if(!Files.isReadable(status))return false;
+        String votes;
+        try{votes=read(status);}
+        catch(IOException unreadable){return false;}
         Matcher usb=USB_COOL_DOWN_LINE.matcher(votes);
         while(usb.find()){
             Matcher client=CURRENT_CLIENT.matcher(usb.group());
-            if(!client.matches()||!"USB_VOTER".equals(client.group(1)))throw new IOException("USB 降温投票读回不可用。");
-            if("1".equals(client.group(2))&&Integer.parseInt(client.group(3))>0)return true;
+            if(client.matches()&&"USB_VOTER".equals(client.group(1))&&
+                "1".equals(client.group(2))&&Integer.parseInt(client.group(3))>0)return true;
         }
         return false;
     }

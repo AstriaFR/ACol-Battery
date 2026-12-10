@@ -286,7 +286,7 @@ public final class DaemonDatabaseTest {
             JSONArray v=gameSettings(10,10);v.put(index,bad);
             try{SettingsStore.decode(v);throw new AssertionError("Invalid sampling interval accepted");}catch(java.io.IOException expected){}
         }
-        for(Object invalid:new Object[]{0,11,1.5}){
+        for(Object invalid:new Object[]{0,0.9,10.1,1.05}){
             JSONArray v=new JSONArray("[5,30,560,1,300,450,50,60,2,15,10,1,10]");v.put(12,invalid);
             try{SettingsStore.decode(v);throw new AssertionError("Invalid charging interval accepted");}catch(java.io.IOException expected){}
         }

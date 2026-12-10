@@ -71,11 +71,14 @@ async function scales(){
   let ordinary=next(power,[6.19],null,'discharge');
   ordinary=next(power,[100,-1],ordinary,'discharge');assert.equal(ordinary.min,0,'ordinary discharge ignores out-of-range/negative spikes');
   assert.equal(next(power,[null,NaN,-1,16],null,'discharge').full,1);
-  const chargingGame=next(power,[-35,4],null,'discharge',true);assert.equal(chargingGame.full,100);assert.equal(chargingGame.min,-35);
+  const chargingGame=next(power,[-35,4],null,'discharge',true);assert.equal(chargingGame.full,50);assert.equal(chargingGame.min,-35);
+  assert.equal(next(power,[35],null,'charge',false).full,100);
+  assert.equal(next(current,[3500],null,'charge',false).full,10000);
+  assert.equal(next(current,[3500],null,'discharge',true).full,5000);
 
   // Single-/dual-cell current basis and non-mutating plotting.
-  const oneCell=Chart.prototype.scaleFor.call({cellCount:1,kind:'charge',fast:false,ranges:{current:[0,5000]},points:[],scaleCache:new Map()},current);
-  const twoCell=Chart.prototype.scaleFor.call({cellCount:2,kind:'charge',fast:false,ranges:{current:[0,5000]},points:[],scaleCache:new Map()},current);
+  const oneCell=Chart.prototype.scaleFor.call({cellCount:1,kind:'charge',fast:false,ranges:{current:[0,1000]},points:[],scaleCache:new Map()},current);
+  const twoCell=Chart.prototype.scaleFor.call({cellCount:2,kind:'charge',fast:false,ranges:{current:[0,1000]},points:[],scaleCache:new Map()},current);
   assert.equal(twoCell.full,oneCell.full*2);
   const points=[[0,5000,50,5000,4000,50,0,null,4000,4000,30]];
   const copy=JSON.stringify(points);assert.equal(plotPoints(points,'charge',2)[0][3],10000);assert.equal(JSON.stringify(points),copy);
@@ -83,7 +86,7 @@ async function scales(){
   const undoubled=[...points[0]];undoubled[6]=unscaledCurrent;
   assert.deepEqual(plotPoints([...points,undoubled],'charge',2).map(p=>p[3]),[10000,5000]);
   assert.deepEqual(plotPoints([...points,undoubled],'discharge',2,true).map(p=>p[3]),[-10000,-5000]);
-  const rawRange=Chart.prototype.scaleFor.call({cellCount:2,kind:'charge',fast:false,ranges:{displayCurrent:[0,5000]},points:[],scaleCache:new Map()},current);
+  const rawRange=Chart.prototype.scaleFor.call({cellCount:2,kind:'charge',fast:false,ranges:{displayCurrent:[0,1000]},points:[],scaleCache:new Map()},current);
   assert.equal(rawRange.full,oneCell.full);
 
   assert.ok(seriesFor('discharge',2,true).some(s=>s.key==='current'));

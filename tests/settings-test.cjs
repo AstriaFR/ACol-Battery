@@ -32,7 +32,9 @@ async function samplingSettings(){
 
   const request=[...encodeSettings({...DEFAULT_SETTINGS,fastSeconds:0.6,performanceSeconds:0.7}),0];
   assert.doesNotThrow(()=>validateApiArgs('set_settings',request));
-  for(const [index,value] of [[10,0.65],[12,3.5],[13,0.75],[13,'0.7;id']]){
+  for(const value of [1,1.5,10])assert.equal(encodeSettings({...DEFAULT_SETTINGS,chargeSeconds:value})[12],value);
+for(const value of [0.9,10.1,1.05,NaN,'2'])assert.throws(()=>encodeSettings({...DEFAULT_SETTINGS,chargeSeconds:value}));
+  for(const [index,value] of [[10,0.65],[12,3.55],[13,0.75],[13,'0.7;id']]){
     const bad=[...request];bad[index]=value;
     assert.throws(()=>validateApiArgs('set_settings',bad),/参数无效/);
   }

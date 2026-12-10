@@ -1,5 +1,5 @@
 import{chartSettings}from'./config.js';
-import{valid,duration,recordedCurrent}from'./record-display.js';
+import{valid,duration,recordedCurrent,unscaledCurrent}from'./record-display.js';
 export{setChartSettings}from'./config.js';
 export{valid,duration};
 import{remainingEstimate,unclassifiedCells,gameEnergyDisabled,dischargeRatePercentPerHour,gameSampleIsCharging}from'./estimate.js';
@@ -12,7 +12,7 @@ const cssColor=(name,fallback)=>getComputedStyle(document.documentElement).getPr
 const scaleSettingsKey=()=>JSON.stringify([chartSettings.energyWh,chartSettings.capacityAh,chartSettings.voltageMin,chartSettings.voltageMax,chartSettings.tempMin,chartSettings.tempMax]);
 const reachesHeadroom=(peak,base,full)=>Number.isFinite(peak)&&full>base
   &&peak-base>=(full-base)*1.1-Math.max(1,Math.abs(full-base))*1e-12;
-const powerLevels=[10,20,100,200],currentLevels=[1000,2000,5000,10000,20000];
+const powerLevels=[10,20,100,200],gamePowerLevels=[10,20,50,100,200],currentLevels=[1000,2000,10000,20000],gameCurrentLevels=[1000,2000,5000,10000,20000];
 export const series=[
   {key:'pct',index:2,name:'系统电量',axis:'电量',unit:'%',digits:0},
   {key:'rm',index:1,name:'剩余容量',axis:'容量',unit:'mAh',digits:0},
@@ -88,7 +88,7 @@ export function signalScale(s,values,kind='charge',fast=false,previous=null){
   }
   if(s.key==='current'||s.key==='power'){
     const current=s.key==='current',ordinaryPower=!current&&kind==='discharge'&&!fast;
-    const levels=current?currentLevels:powerLevels,unit=current?1000:1;
+    const levels=current?(fast?gameCurrentLevels:currentLevels):(fast?gamePowerLevels:powerLevels),unit=current?1000:1;
     let peak=0,min=previous?.min??0;
     for(const value of known){
       if(ordinaryPower&&(value<0||value>15))continue;
@@ -607,7 +607,7 @@ export class Chart{
   showInspection(row,y,marker=row[0]){
     this.marker=marker;this.inspectY=y;
     const recordedWall=sampleSystemWall(row,this.kind,this.wallByX),wall=recordedWall??(valid(this.startWall)?this.startWall+row[0]:null);
-    const quality=row[6]&rebootGap?' · 重启衔接':row[6]&8?' · 后台衔接':row[6]&~(unclassifiedCells|dischargeRebase|gameEnergyDisabled)?' · 数据异常':'';
+    const quality=row[6]&rebootGap?' · 重启衔接':row[6]&8?' · 后台衔接':row[6]&~(unclassifiedCells|dischargeRebase|gameEnergyDisabled|unscaledCurrent)?' · 数据异常':'';
     const ordinaryDischarge=this.kind==='discharge'&&!this.fast,subSecond=!ordinaryDischarge;
     const batteryChart=this.kind==='charge'||this.kind==='discharge';
     const signals=this.signals().filter(s=>this.enabled.has(s.key)||(batteryChart&&s.key!=='ram'));

@@ -108,7 +108,7 @@ public final class AppBridge {
                 if(words.length!=2||!words[1].matches("[12]"))throw new IllegalArgumentException("请选择单电芯或双电芯。");
             }else if(action.equals("set_setting")){
                 if(words.length!=4||!words[1].matches("[0-9]{1,2}")||!words[2].matches(
-                        words[1].equals("10")||words[1].equals("13")?"[0-9]{1,2}(?:\\.[0-9])?":"[0-9]{1,5}")
+                        words[1].equals("10")||words[1].equals("12")||words[1].equals("13")?"[0-9]{1,2}(?:\\.[0-9])?":"[0-9]{1,5}")
                         ||!words[3].matches("[01]"))throw new IllegalArgumentException("设置参数无效");
             }else if(action.equals("error_log")){
                 if(words.length!=2||!words[1].matches("[0-9]{13,20}-[0-9a-f-]{36}"))throw new IllegalArgumentException("日志参数无效");
@@ -120,7 +120,7 @@ public final class AppBridge {
                     if(!RecordFilter.validFavoriteIds(words[i]))throw new IllegalArgumentException("收藏记录参数无效");
                     continue;
                 }
-                boolean decimalInterval=action.equals("set_settings")&&(i==11||i==14);
+                boolean decimalInterval=action.equals("set_settings")&&(i==11||i==13||i==14);
                 if(!words[i].matches(decimalInterval?"[0-9]{1,2}(?:\\.[0-9])?":"[0-9]{1,20}"))throw new IllegalArgumentException("参数无效");
             }
         }

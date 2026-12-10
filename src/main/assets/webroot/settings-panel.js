@@ -187,7 +187,7 @@ export class SettingsPanel{
   edit(key,push=true){
     if(!this.ready||this.keypad.open)return;
     const names={deletePct:'自动删除百分比',hidePct:'自动隐藏百分比',energyWh:'默认能量量程',capacityAh:'默认容量量程',voltageMin:'电压下限',voltageMax:'电压上限',tempMin:'温度下限',tempMax:'温度上限',screenOnMinutes:'亮屏记录间隔',screenOffMinutes:'息屏记录间隔',fastSeconds:'功耗采样间隔',performanceSeconds:'性能采样间隔',chargeSeconds:'充电记录间隔'};
-    const field=this.form.elements.namedItem(key),digits=key==='fastSeconds'||key==='performanceSeconds'?1:2;
+    const field=this.form.elements.namedItem(key),digits=key==='fastSeconds'||key==='performanceSeconds'||key==='chargeSeconds'?1:2;
     const decimal=digits===1||['energyWh','capacityAh','voltageMin','voltageMax'].includes(key),signed=key.startsWith('temp');
     const unit=key.endsWith('Pct')?'%':key==='energyWh'?'Wh':key==='capacityAh'?'Ah':key.startsWith('voltage')?'V':key.endsWith('Minutes')?'分钟':['fastSeconds','performanceSeconds','chargeSeconds'].includes(key)?'秒':'℃';
     const minimum=decimal?Number(field.min).toFixed(digits):field.min,maximum=decimal?Number(field.max).toFixed(digits):field.max;
