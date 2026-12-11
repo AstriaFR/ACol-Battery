@@ -6,12 +6,12 @@ import{usageRoots as roots}from'./usage-navigation.js';
 import{compareUsageApps}from'./usage-stack.js';
 const $=id=>document.getElementById(id);
 const scrolls={'usage-day':'usageDayScroll','usage-week':'usageWeekScroll','usage-month':'usageMonthScroll','usage-app':'usageAppScroll','usage-app-week':'usageAppWeekScroll'};
-const lists={day:{page:'usage-day',rows:'usageAppRows',status:'usageAppListStatus',scroll:'usageDayScroll'},week:{page:'usage-week',rows:'usageWeekAppRows',status:'usageWeekAppListStatus',scroll:'usageWeekScroll'}};
+const lists={day:{page:'usage-day',rows:'usageAppRows',status:'usageAppListStatus',scroll:'usageDayScroll'},week:{page:'usage-week',rows:'usageWeekAppRows',status:'usageWeekAppListStatus',scroll:'usageWeekScroll'},month:{page:'usage-month',rows:'usageMonthAppRows',status:'usageMonthAppListStatus',scroll:'usageMonthScroll',static:true}};
 export class UsageDetailsPanel{
   constructor(api,getCache,navigate){
     this.getCache=getCache;this.navigate=navigate;this.token=0;this.icons=new Map();this.iconQueue=new Map();this.viewScroll=new Map();this.hourSelections=new Map();this.lists=new Map();this.state=null;
-    this.dayChart=new DailyUsageChart(api,{prefix:'usageDay',getCache,tipHost:$('usageDayHourDetails'),onDate:day=>navigate({...this.state,page:'usage-day',day},false)});
-    this.appChart=new DailyUsageChart(api,{prefix:'usageApp',getCache,inspect:false,onDate:day=>navigate({...this.state,day},false)});
+    this.dayChart=new DailyUsageChart(api,{prefix:'usageDay',hint:'左右滑动切页 · 长按小时查看应用',getCache,tipHost:$('usageDayHourDetails'),onDate:day=>navigate({...this.state,page:'usage-day',day},false),onSwipe:direction=>this.dayChart.changeDay(direction)});
+    this.appChart=new DailyUsageChart(api,{prefix:'usageApp',getCache,inspect:false,onDate:day=>navigate({...this.state,day},false),onSwipe:direction=>this.appChart.changeDay(direction)});
     this.weekChart=new UsageWeekPanel(getCache,navigate);
     this.monthChart=new UsageWeekPanel(getCache,navigate,{prefix:'usageMonth',month:true});
     this.appWeekChart=new UsageWeekPanel(getCache,navigate,{prefix:'usageAppWeek',app:true});
@@ -20,7 +20,7 @@ export class UsageDetailsPanel{
     this.observers=new Map();
     for(const [kind,info]of Object.entries(lists)){
       this.observers.set(kind,new IntersectionObserver(entries=>{for(const entry of entries)if(entry.isIntersecting){this.observers.get(kind).unobserve(entry.target);this.loadIcon(entry.target,entry.target.dataset.pkg)}},{root:$(info.scroll),rootMargin:'80px'}));
-      $(info.rows).addEventListener('click',event=>{
+      if(!info.static)$(info.rows).addEventListener('click',event=>{
         if(this.state?.page!==info.page)return;const row=event.target.closest('[data-usage-pkg]'),value=row&&this.lists.get(kind)?.rows.get(row.dataset.usagePkg);if(!value)return;
         navigate({page:kind==='week'?'usage-app-week':'usage-app',day:kind==='week'?this.weekChart.week.start:this.state.day,pkg:value.pkg,label:value.label},true);
       });
@@ -55,7 +55,7 @@ export class UsageDetailsPanel{
     for(const [page,id]of Object.entries(roots))$(id).hidden=state.page!==page;
     if(state.page!=='usage-day')this.dayChart.close();if(state.page!=='usage-app')this.appChart.close();if(state.page!=='usage-week')this.weekChart.close();if(state.page!=='usage-month')this.monthChart.close();if(state.page!=='usage-app-week')this.appWeekChart.close();
     if(state.page==='usage-week')await this.renderWeek(initial);
-    else if(state.page==='usage-month')await this.monthChart.display(state.day,null,'',initial);
+    else if(state.page==='usage-month')await this.renderMonth(initial);
     else if(state.page==='usage-app-week'){
       this.appHeader(state,'usageAppWeek');this.loadIcon($('usageAppWeekIcon'),state.pkg);
       await this.appWeekChart.display(state.day,state.pkg,state.label||state.pkg,initial);
@@ -74,14 +74,14 @@ export class UsageDetailsPanel{
   async refresh(day){
     if(!this.state)return;
     if(this.state.page==='usage-week'){if(day>=this.weekChart.week?.start&&day<this.weekChart.week.end)await this.renderWeek();return;}
-    if(this.state.page==='usage-month'){await this.monthChart.refresh(day);return;}
+    if(this.state.page==='usage-month'){if(day>=this.monthChart.week?.start&&day<this.monthChart.week.end)await this.renderMonth();return;}
     if(this.state.page==='usage-app-week'){await this.appWeekChart.refresh(day);return;}
     if(this.state.day!==day)return;
     if(this.state.page==='usage-day')await this.renderDay();else await this.appChart.display(day,this.state.pkg,this.state.label||this.state.pkg);
   }
   prepareList(kind,key){
     let context=this.lists.get(kind);if(context?.key===key)return context;
-    context={key,nodes:new Map(),rows:new Map(),fresh:true};this.lists.set(kind,context);$(lists[kind].rows).replaceChildren();$(lists[kind].status).textContent=kind==='week'?'正在读取本周应用汇总…':'正在读取当天应用汇总…';return context;
+    context={key,nodes:new Map(),rows:new Map(),fresh:true};this.lists.set(kind,context);$(lists[kind].rows).replaceChildren();$(lists[kind].status).textContent=kind==='month'?'正在读取本月应用日均…':kind==='week'?'正在读取本周应用汇总…':'正在读取当天应用汇总…';return context;
   }
   async renderDay(initial=null){
     const token=++this.token,key=this.viewKey(this.state),day=this.state.day;this.prepareList('day',key);
@@ -91,6 +91,14 @@ export class UsageDetailsPanel{
       if(!data)throw Error('当天应用汇总暂不可用');
       await this.renderRows(data.apps,data.ranks,'day',key,token);
     }catch{if(token===this.token)$('usageAppListStatus').textContent='当天应用汇总暂不可用';}
+  }
+  async renderMonth(initial=null){
+    const token=++this.token,key=this.viewKey(this.state);this.prepareList('month',key);
+    try{
+      const data=await this.monthChart.display(this.state.day,null,'',initial);
+      if(token!==this.token||this.state?.page!=='usage-month'||this.viewKey(this.state)!==key)return;
+      if(!data)throw Error('本月汇总暂不可用');await this.renderRows(data.apps??[],null,'month',key,token);
+    }catch{if(token===this.token)$('usageMonthAppListStatus').textContent='本月应用日均暂不可用';}
   }
   async renderWeek(initial=null){
     const token=++this.token,key=this.viewKey(this.state);this.prepareList('week',key);
@@ -102,8 +110,8 @@ export class UsageDetailsPanel{
   }
   async renderRows(input,ranks,kind,key,token){
     const info=lists[kind],list=$(info.rows),context=this.lists.get(kind),observer=this.observers.get(kind),top=$(info.scroll).scrollTop;
-    const rows=input.filter(row=>row.ms>=30000||ranks.has(row.pkg)).sort(compareUsageApps);context.rows=new Map(rows.map(row=>[row.pkg,row]));observer.disconnect();
-    $(info.status).textContent=rows.length?'':kind==='week'?'暂无已缓存的本周应用使用时长':'暂无已缓存的应用使用时长';
+    const rows=(info.static?[...input]:input.filter(row=>row.ms>=30000||ranks?.has(row.pkg))).sort(compareUsageApps);context.rows=new Map(rows.map(row=>[row.pkg,row]));observer.disconnect();
+    $(info.status).textContent=rows.length?'':kind==='month'?'暂无日均满2分钟的应用':kind==='week'?'暂无已缓存的本周应用使用时长':'暂无已缓存的应用使用时长';
     const nodes=[];let cursor=0;
     await new Promise(resolve=>{
       const append=()=>{
@@ -112,15 +120,16 @@ export class UsageDetailsPanel{
         for(const item of rows.slice(cursor,cursor+20)){
           let row=context.nodes.get(item.pkg);
           if(!row){
-            row=document.createElement('button');row.type='button';row.className='usage-app-row';row.dataset.usagePkg=item.pkg;
+            row=document.createElement(info.static?'div':'button');if(!info.static)row.type='button';row.className=info.static?'usage-app-row usage-app-row-static':'usage-app-row';row.dataset.usagePkg=item.pkg;
             const icon=document.createElement('span');icon.className='app-icon usage-app-icon';icon.dataset.pkg=item.pkg;this.paintIcon(icon,item.pkg,item.label);
             const text=document.createElement('span');text.className='usage-app-text';text.append(document.createElement('strong'),document.createElement('small'));
-            const arrow=document.createElement('span');arrow.className='usage-app-arrow';arrow.textContent='›';arrow.setAttribute('aria-hidden','true');row.append(icon,text,arrow);context.nodes.set(item.pkg,row);
+            if(info.static)row.append(icon,text);else{const arrow=document.createElement('span');arrow.className='usage-app-arrow';arrow.textContent='›';arrow.setAttribute('aria-hidden','true');row.append(icon,text,arrow);}
+            context.nodes.set(item.pkg,row);
           }
-          const name=row.querySelector('strong'),rank=ranks.get(item.pkg);
+          const name=row.querySelector('strong'),rank=info.static?null:ranks?.get(item.pkg);
           name.textContent=item.label;
           if(rank)name.dataset.usageRank=rank;else delete name.dataset.usageRank;
-          row.querySelector('small').textContent=roundedDuration(item.ms);nodes.push(row);images.push(row.querySelector('.usage-app-icon'));if(context.fresh)fragment.append(row);
+          row.querySelector('small').textContent=info.static?`日均 ${roundedDuration(item.ms)}`:roundedDuration(item.ms);nodes.push(row);images.push(row.querySelector('.usage-app-icon'));if(context.fresh)fragment.append(row);
         }
         if(context.fresh)list.append(fragment);for(const icon of images)observer.observe(icon);cursor+=20;
         if(cursor<rows.length){requestAnimationFrame(append);return;}

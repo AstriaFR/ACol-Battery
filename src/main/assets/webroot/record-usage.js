@@ -135,7 +135,20 @@ export class RecordUsagePanel extends ScreenTimePanel{
 /** Owns all record drain presentation, derived charts and foreground settlement. */
 export function createRecordDrain(api,{getData,onSettled,readAppIcons}){
   const $=id=>document.getElementById(id),appIcons=new Map(),rows=new Map(),iconQueue=new Map(),missingIcons=new Set();
-  let recordKey=null,summaryKey,appsKey,timeKey,lastPayload,iconTimer=null,iconToken=0,iconFlushing=false,appsRender=0;
+  let recordKey=null,summaryKey,appsKey,timeKey,lastPayload,iconTimer=null,iconToken=0,iconFlushing=false,appsRender=0,sortMode=0;
+  const sortButton=$('recordAppSort'),sortLabel=sortButton.querySelector('span');
+  const sortLabels=['功耗','功率','时长'],sortDescriptions=['功耗','平均功率','时长'];
+  const nextSort=()=>(sortMode+1)%sortLabels.length;
+  const syncSort=()=>{
+    sortButton.dataset.sort=String(sortMode);
+    sortButton.setAttribute('aria-label',`当前按${sortDescriptions[sortMode]}排序，点击切换到${sortDescriptions[nextSort()]}`);
+    sortLabel.textContent=sortLabels[sortMode];
+  };
+  sortButton.onclick=()=>{
+    if(sortButton.disabled||!lastPayload)return;
+    sortMode=nextSort();syncSort();hideAppEnergyTip();
+    renderAppList(lastPayload.data,lastPayload.energyWh);
+  };
   const iconsVisible=()=>!document.hidden&&!$('detail').hidden&&!$('apps').hidden;
   const iconObserver=typeof IntersectionObserver==='function'?new IntersectionObserver(entries=>{
     for(const {target,isIntersecting}of entries){
@@ -158,15 +171,21 @@ export function createRecordDrain(api,{getData,onSettled,readAppIcons}){
     if(summary!==summaryKey){summaryKey=summary;renderDrainSummary(data);}
     $('apps').hidden=r.kind==='charge';
     if(r.kind==='charge')return;
-    const basis=r.stats_basis;
-    if(lastPayload&&lastPayload.apps===data.apps&&lastPayload.basis===basis&&lastPayload.pending===data.usagePending&&lastPayload.energyWh===energyWh)return;
-    lastPayload={apps:data.apps,basis,pending:data.usagePending,energyWh};
-    const signature=JSON.stringify([basis,data.usagePending,energyWh,data.apps??[]]);
+    renderAppList(data,energyWh);
+  }
+  function renderAppList(data,energyWh){
+    const r=data.record,basis=r.stats_basis;
+    if(lastPayload&&lastPayload.data.apps===data.apps&&lastPayload.basis===basis&&lastPayload.data.usagePending===data.usagePending&&lastPayload.energyWh===energyWh&&lastPayload.sortMode===sortMode)return;
+    lastPayload={data,basis,energyWh,sortMode};
+    const signature=JSON.stringify([basis,data.usagePending,energyWh,sortMode,data.apps??[]]);
     if(signature===appsKey)return;appsKey=signature;
     const generation=++appsRender;
     $('appStatsNote').textContent=basis==='current_integral'?'能量按电压、电流积分，按前台时长分摊；占比按 Wh 计算。≤1 分钟归入其他':basis==='rm_minute'?'仅统计放电区间，按 RM 变化和平均电压计算 Wh，每分钟结算并按使用时段分摊。≤1 分钟归入其他':'按放电能量与使用时段分摊；占比按 Wh 计算。≤1 分钟归入其他。平均功耗仅统计有效数据';
     const apps=[...(data.apps??[])],sum=apps.reduce((total,a)=>total+appEnergy(a),0);
-    apps.sort((a,b)=>sum>0?appEnergy(b)-appEnergy(a):(b.mah??0)-(a.mah??0));
+    sortButton.disabled=apps.length===0;
+    const byEnergy=(a,b)=>sum>0?appEnergy(b)-appEnergy(a):(b.mah??0)-(a.mah??0);
+    const rankedValue=app=>{const value=sortMode===1?app.avgPower:app.ms;return valid(value)?value:-Infinity;};
+    apps.sort(sortMode===0?byEnergy:(a,b)=>(rankedValue(b)-rankedValue(a))||byEnergy(a,b));
     const host=$('appRows'),packages=new Set(apps.map(a=>a.pkg));
     for(const [pkg,entry]of rows)if(!packages.has(pkg)){
       iconObserver?.unobserve(entry.icon);iconQueue.delete(pkg);entry.row.remove();rows.delete(pkg);
@@ -315,6 +334,7 @@ export function createRecordDrain(api,{getData,onSettled,readAppIcons}){
   function resetApps(){
     appsRender++;
     stopIcons();rows.clear();missingIcons.clear();recordKey=summaryKey=appsKey=timeKey=lastPayload=null;$('appRows').replaceChildren();
+    sortMode=0;sortButton.disabled=true;syncSort();
   }
   function renderDrainSummary(data){
     $('drainSummary').hidden=data.record.kind==='charge';if(data.record.kind==='charge')return;

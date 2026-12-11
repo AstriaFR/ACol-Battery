@@ -33,7 +33,7 @@ final class OplusVotes {
     private static final int WIRED_COOL_DOWN_TABLE_LIMIT=31;
     private static final int DISCHARGE_VOLTAGE_MIN_MV=2500,DISCHARGE_VOLTAGE_MAX_MV=3500;
     private static final int FLOAT_VOLTAGE_MAX_MV=4550;
-    private static final int FLOAT_MAX_MIN_MV=4450,FLOAT_MAX_MAX_MV=4600;
+    private static final int FLOAT_MAX_MIN_MV=4450,FLOAT_MAX_MAX_MV=4560;
     private static final Range FLOAT_VOLTAGE_RANGE=new Range(4200,FLOAT_VOLTAGE_MAX_MV);
     private static final Range FLOAT_MAX_RANGE=new Range(FLOAT_MAX_MIN_MV,FLOAT_MAX_MAX_MV);
     private static final Path DEC_CV=Paths.get("/proc/charger/dec_cv_cc");

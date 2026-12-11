@@ -1,6 +1,6 @@
 import{Chart,systemTimeLabel,windowPoints}from'./chart.js';
 import{bindExport,exportTime}from'./chart-export.js';
-import{rawFccBoundText}from'./battery-info.js';
+import{displayQmax,rawFccBoundText}from'./battery-info.js';
 import{longPressFeedback}from'./record-display.js';
 const finite=v=>typeof v==='number'&&Number.isFinite(v);
 const positive=v=>finite(v)&&v>0?v:null;
@@ -70,7 +70,7 @@ export function batteryHistoryFields(snapshot){
     const value=positive(info[key]);
     return key===referenceKey?ratio(value,info.designCapacity):number(value,'mAh');
   };
-  const values={qmax:ratio(positive(info.qmax),info.designCapacity),fcc:uncompensatedFccBound??fcc('fcc'),rawFcc:noCompensation?'——':rawFccBound??fcc('rawFcc'),soh:number(positive(info.soh),'%'),rawSoh:noCompensation?'——':number(positive(info.rawSoh),'%',2),cutoffMv:number(info.cutoffMv,'mV'),floatVoltageMv:number(info.floatVoltageMv??info.floatVoltageMaxMv,'mV'),tailRm:number(positive(info.tailRm),'mAh')};
+  const values={qmax:ratio(displayQmax(info.qmax,info.designCapacity),info.designCapacity),fcc:uncompensatedFccBound??fcc('fcc'),rawFcc:noCompensation?'——':rawFccBound??fcc('rawFcc'),soh:number(positive(info.soh),'%'),rawSoh:noCompensation?'——':number(positive(info.rawSoh),'%',2),cutoffMv:number(info.cutoffMv,'mV'),floatVoltageMv:number(info.floatVoltageMv??info.floatVoltageMaxMv,'mV'),tailRm:number(positive(info.tailRm),'mAh')};
   return{values,referenceKey};
 }
 export class BatteryHistoryPanel{
@@ -138,7 +138,7 @@ export class BatteryHistoryPanel{
       const refreshToken=this.token;await this.load();
       if(refreshToken===this.token&&this.active&&this.state?.page==='battery-history'&&!this.status.textContent)this.status.textContent='已记录当前电池信息';
     }catch(error){if(token===this.token&&this.active)this.status.textContent='记录失败：'+error.message;}
-    finally{this.saving=false;this.recordButton.disabled=false;this.recordButton.textContent='记录';}
+    finally{this.saving=false;this.recordButton.disabled=false;this.recordButton.textContent='手动记录';}
   }
   askDelete(id){
     if(this.saving||this.deleting||this.deleteDialog.open||!this.active||!this.items.has(id)&&!(this.state?.page==='battery-history-detail'&&this.state.id===id&&this.snapshots.has(id)))return;
@@ -283,7 +283,7 @@ export class BatteryHistoryPanel{
       this.trendItems=items;const start=items[0]?.wall??0;
       const points=items.map(i=>{
         const bounded=finite(i.fccAbove)&&i.fccAbove>0;
-        return [i.wall-start,i.cycles??null,i.qmax??null,bounded?i.fccAbove:i.fcc??null,bounded,i.tailRm??null];
+        return [i.wall-start,i.cycles??null,displayQmax(i.qmax,i.designCapacity),bounded?i.fccAbove:i.fcc??null,bounded,i.tailRm??null];
       });
       const designCapacity=items.findLast(item=>positive(item.designCapacity))?.designCapacity;
       const capacityRange=designCapacity?{base:Math.floor(designCapacity*0.8/100)*100,full:Math.ceil(designCapacity/100)*100}:null;

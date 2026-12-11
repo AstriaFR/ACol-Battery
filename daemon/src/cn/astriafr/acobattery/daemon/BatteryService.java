@@ -169,6 +169,10 @@ final class BatteryService {
         return readGauge(null,0,false,true,false).chargingCurrent();
     }
 
+    static Core.Reading readChargingGauge(int cells){
+        return readGauge(null,cells,true,true,false);
+    }
+
     static Core.Reading readBatteryInfoGauge(Context ctx,int cells) {
         return readGauge(ctx,cells,true,true,false);
     }

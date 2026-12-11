@@ -1,5 +1,5 @@
 import{openDatabase}from'./indexed-db.js';
-import{isoWeek}from'./usage-calendar.js';
+import{isoWeek,calendarMonth}from'./usage-calendar.js';
 import{compareUsageApps}from'./usage-stack.js';
 const finite=value=>Number.isFinite(value)&&value>=0;
 export const midnight=wall=>{const date=new Date(wall);date.setHours(0,0,0,0);return date.getTime()};
@@ -30,7 +30,7 @@ function validDay(entry,day,zone){
 }
 
 // Small stores are read independently; no startup scan of historical values/keys.
-const stores=['summaries','hours','day_apps','app_hours','hour_apps','progress','app_totals','app_total_days'];
+const stores=['summaries','hours','day_apps','app_hours','hour_apps','progress','app_totals','app_total_days','month_apps'];
 const emptyHours=()=>Array.from({length:24},()=>({onMs:0,coveredMs:0}));
 const keyOf=(zone,day)=>[zone,day];
 export function summarizeDay(entry){
@@ -44,8 +44,8 @@ export class DailyUsageCache{
   constructor(){this.zone=localZone();this.memory=new Map();this.migrations=new Map();this.totalIndexing=new Map();this.available=true;}
   remember(store,key,value){const id=store+JSON.stringify(key);this.memory.delete(id);this.memory.set(id,value);while(this.memory.size>64)this.memory.delete(this.memory.keys().next().value);return value;}
   open(){
-    return openDatabase(this,'acol.daily-usage.cache',4,(db,transaction)=>{
-      for(const name of stores)if(!db.objectStoreNames.contains(name))db.createObjectStore(name,{keyPath:name==='app_totals'?['zone','pkg','dayStart']:name==='app_hours'?['zone','dayStart','pkg']:name==='hour_apps'?['zone','dayStart','hour']:['zone','dayStart']});
+    return openDatabase(this,'acol.daily-usage.cache',5,(db,transaction)=>{
+      for(const name of stores)if(!db.objectStoreNames.contains(name))db.createObjectStore(name,{keyPath:name==='month_apps'?['zone','monthStart']:name==='app_totals'?['zone','pkg','dayStart']:name==='app_hours'?['zone','dayStart','pkg']:name==='hour_apps'?['zone','dayStart','hour']:['zone','dayStart']});
       const totals=transaction.objectStore('app_totals');if(!totals.indexNames.contains('zoneDay'))totals.createIndex('zoneDay',['zone','dayStart']);
       // Legacy days are converted only when that date is requested.
       if(db.objectStoreNames.contains('days')){const old=transaction.objectStore('days');if(!old.indexNames.contains('zoneDay'))old.createIndex('zoneDay',['zone','dayStart']);}
@@ -158,6 +158,44 @@ export class DailyUsageCache{
     }
     return{summaries:data.summaries,apps:[...totals.values()].sort(compareUsageApps),dayApps};
   }
+  async monthlyOverview(from,to){
+    if(!Number.isFinite(from)||!Number.isFinite(to)||to<=from)throw Error('月范围无效');
+    await this.prepareDays(from,to,31);
+    const data=await this.transaction(['summaries','month_apps'],'readonly',(s,set,fail,read)=>{
+      const result={};let pending=2;
+      const req=s.summaries.getAll(IDBKeyRange.bound([this.zone,from],[this.zone,to],false,true),31);
+      req.onsuccess=()=>{result.summaries=req.result;if(--pending===0)set(result);};
+      read(s.month_apps,[this.zone,from],value=>{result.cached=value;if(--pending===0)set(result);});
+    });
+    const today=midnight(Date.now());
+    const signature=data.summaries.map(row=>`${row.dayStart}:${row.through}:${row.coveredMs}:${row.deleted?1:0}`).join(',');
+    if(data.cached?.signature===signature&&data.cached?.today===today){
+      return{summaries:data.summaries,apps:data.cached.apps,effectiveDays:data.cached.effectiveDays};
+    }
+    const known=new Set(data.summaries.filter(row=>row.dayStart<=today&&!row.deleted&&row.coveredMs>0).map(row=>row.dayStart));
+    const effectiveDays=known.size;
+    let apps=[];
+    if(effectiveDays>0){
+      const dayApps=await this.transaction(['day_apps'],'readonly',(s,set)=>{
+        const req=s.day_apps.getAll(IDBKeyRange.bound([this.zone,from],[this.zone,to],false,true),31);
+        req.onsuccess=()=>set(req.result);
+      });
+      const totals=new Map();
+      for(const day of dayApps){
+        if(!known.has(day.dayStart))continue;
+        for(const row of day.apps){
+          const old=totals.get(row.pkg);
+          totals.set(row.pkg,{pkg:row.pkg,label:row.label||old?.label||row.pkg,ms:(old?.ms??0)+row.ms});
+        }
+      }
+      apps=[...totals.values()]
+        .map(row=>({pkg:row.pkg,label:row.label,ms:Math.round(row.ms/effectiveDays),totalMs:row.ms}))
+        .filter(row=>row.ms>=120000)
+        .sort(compareUsageApps);
+    }
+    await this.transaction(['month_apps'],'readwrite',s=>s.month_apps.put({zone:this.zone,monthStart:from,signature,today,effectiveDays,apps}));
+    return{summaries:data.summaries,apps,effectiveDays};
+  }
   async ensureAppTotals(from,to){
     const id=`${this.zone}:${from}:${to}`;if(this.totalIndexing.has(id))return this.totalIndexing.get(id);
     const task=(async()=>{
@@ -213,6 +251,7 @@ export class DailyUsageCache{
         if(s.days)s.days.delete(`${zone}|${day}`);
         s.summaries.put({zone,dayStart:day,dayEnd:nextDate(day),through:nextDate(day),onMs:0,coveredMs:0,deleted:true});
       }
+      for(const monthStart of new Set(days.map(day=>calendarMonth(day).start)))s.month_apps.delete([zone,monthStart]);
     });
     for(const day of days)this.forgetDay(day);
   }

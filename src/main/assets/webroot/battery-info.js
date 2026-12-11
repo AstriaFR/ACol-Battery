@@ -11,6 +11,10 @@ function wattsText(value){
   return `${Math.abs(value)<1?value.toFixed(2):value.toPrecision(3)}W`;
 }
 const capacityRatio=(value,design)=>number(value,'mAh')+(finite(value)&&value>=0&&finite(design)&&design>0?` (${(value/design*100).toFixed(1)}%)`:'');
+export function displayQmax(value,design){
+  if(!finite(value)||value<=0)return null;
+  return finite(design)&&design>0&&value*10>design*13?value/2:value;
+}
 export function rawFccBoundText(limit){
   return finite(limit)&&limit>0?`＞${number(limit,'mAh')}`:null;
 }
@@ -148,9 +152,9 @@ export class BatteryInfoPanel{
     this.field('temperature',temperatures.join(' / '));
     this.field('rm',number(reading.rm,'mAh'));
     if(info&&info!==this.info){
-      for(const key of['cycles','fcc','rawFcc','soh','rawSoh','qmax','cutoffMv','designCapacity'])this.field(key,number(info[key],['fcc','rawFcc','qmax','designCapacity'].includes(key)?'mAh':['soh','rawSoh'].includes(key)?'%':key==='cutoffMv'?'mV':'',key==='rawSoh'?2:0));
+      for(const key of['cycles','fcc','rawFcc','soh','rawSoh','cutoffMv','designCapacity'])this.field(key,number(info[key],['fcc','rawFcc','designCapacity'].includes(key)?'mAh':['soh','rawSoh'].includes(key)?'%':key==='cutoffMv'?'mV':'',key==='rawSoh'?2:0));
       this.field('floatVoltageMv',number(info.floatVoltageMv,'mV'));
-      this.field('qmax',capacityRatio(info.qmax,info.designCapacity));
+      this.field('qmax',capacityRatio(displayQmax(info.qmax,info.designCapacity),info.designCapacity));
       const cutoffKnown=finite(info.cutoffMv)&&info.cutoffMv>0,noCompensation=isBatteryUncompensated(info);
       if(noCompensation)for(const key of['rawFcc','rawSoh'])this.field(key,'——');
       const referenceKey=noCompensation?'fcc':'rawFcc',referenceFcc=info[referenceKey];

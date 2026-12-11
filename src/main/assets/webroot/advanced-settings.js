@@ -1,15 +1,19 @@
 import {createChargingCard} from './charging-acceleration.js';
 
 const LOW_VOLTAGE_CONFIRM_MV=2700;
+const capacityPresetUsedKey='battery_advanced.capacity_preset_used';
+const RECOMMENDED_DEC_DELTA_MV=60;
+const STANDARD_RECOMMENDED_FV_MAX_MV=4540;
+const LOW_VOLTAGE_RECOMMENDED_FV_MAX_MV=4530;
 const dischargeVoltageFields=[
-  {key:'GAUGE_TERM_VOLTAGE',label:'电量计截止电压',unit:'mV',confirmVoltage:true},
-  {key:'GAUGE_SHUTDOWN_VOLTAGE',label:'软件关机电压',unit:'mV',confirmVoltage:true}
+  {key:'GAUGE_TERM_VOLTAGE',label:'电量计截止电压',readingLabel:'截止电压',unit:'mV',confirmVoltage:true},
+  {key:'GAUGE_SHUTDOWN_VOLTAGE',label:'软件关机电压',readingLabel:'关机电压',unit:'mV',confirmVoltage:true}
 ];
 const floatCorrection={key:'DEC_DELTA',label:'浮充降压修正',unit:'mV',deviceRange:true,signed:true};
 const floatMax={key:'FV_MAX',label:'浮充电压上限',unit:'mV',deviceRange:true};
 const floatMin={key:'FV_MIN',label:'浮充电压设定',unit:'mV',deviceRange:true};
 const floatFields=[floatMax,floatMin];
-const gaugeInterval={key:'GAUGE_UPDATE',label:'电流计采样间隔',unit:'s',min:0.5,max:20,scale:1000};
+const gaugeInterval={key:'GAUGE_UPDATE',label:'电流计采样间隔',readingLabel:'电流采样间隔',unit:'s',min:0.5,max:20,scale:1000};
 const coolDown={key:'COOL_DOWN',label:'温控限流档位',unit:'',deviceRange:true};
 const ufcsDisableKey='UFCS_DISABLE';
 const wiredCurrentFields=[
@@ -25,7 +29,6 @@ const chargingModes=[
   {label:'无'},{key:'CHG_DISABLE',label:'暂停'},{key:'WIRED_CHARGE_SUSPEND',label:'禁止'},{key:'PLC',label:'旁路'}
 ];
 const modeReading={label:'限制充电'};
-const batteryTypeReading={label:'电池类型'};
 const groups=[
   ['advancedDischargeVoltageFields',dischargeVoltageFields],
   ['advancedFloatCorrection',[floatCorrection]],
@@ -38,19 +41,17 @@ const groups=[
 ];
 const fields=groups.flatMap(([,items])=>items);
 const capacityReadings=[
-  ...dischargeVoltageFields,
-  floatCorrection,
-  ...floatFields,
-  {key:'FV_DEC',unit:'mV'},
-  batteryTypeReading,
-  {key:'TARGET_TERM_VOLTAGE',unit:'mV'},{key:'TARGET_SHUTDOWN_VOLTAGE',unit:'mV'}
+  dischargeVoltageFields[0],{key:'TARGET_TERM_VOLTAGE',readingLabel:'厂商截止',unit:'mV'},
+  dischargeVoltageFields[1],{key:'TARGET_SHUTDOWN_VOLTAGE',readingLabel:'厂商关机',unit:'mV'},
+  floatCorrection,{key:'FV_DEC',unit:'mV'},
+  ...floatFields
 ];
 const chargingReadings=[
+  ...wiredCurrentFields,
+  ...fastCurrentFields,
   coolDown,
   modeReading,
-  gaugeInterval,
-  ...wiredCurrentFields,
-  ...fastCurrentFields
+  gaugeInterval
 ];
 const $=id=>document.getElementById(id);
 
@@ -60,7 +61,6 @@ export function createAdvancedPage(api,keypad){
   const reset=$('resetAdvancedSettings');
   const capacityPreset=$('advancedCapacityPreset'),applyCapacityPreset=$('applyCapacityPreset'),capacityPresetValues=$('advancedCapacityPresetValues');
   const voltageAdvice=$('advancedDischargeVoltageAdvice'),voltageAdviceValue=$('advancedDischargeVoltageAdviceValue');
-  const floatAdvice=$('advancedFloatCorrectionAdvice'),floatAdviceValue=$('advancedFloatCorrectionAdviceValue');
   const autoRestore=$('advancedAutoRestore'),cellButtons=[$('singleCell'),$('dualCell')];
   const doubleCellCurrent=$('doubleCellCurrent'),doubleCellCurrentRow=$('doubleCellCurrentRow');
   const ufcsToggle=$('advancedDisableUfcs'),ufcsUnavailable=$('advancedUfcsUnavailable'),pd20wToggle=$('advancedPd20w');
@@ -69,16 +69,16 @@ export function createAdvancedPage(api,keypad){
   const rows=new Map(),controls=new Map();
   const limitedModes=chargingModes.slice(1);
   let timer,revision=0,pendingRead,refreshPending=false,restoreKeypadPending=false,applying=false,state,resetError='';
+  let capacityPresetUsed=false;
+  try{capacityPresetUsed=localStorage.getItem(capacityPresetUsedKey)==='1';}catch{}
   const chargingCard=createChargingCard($('advancedThermalCard'),keypad,writeChargingAcceleration);
 
   for(const [list,readings] of [[capacityList,capacityReadings],[chargingList,chargingReadings]])for(const field of readings){
     const row=document.createElement('div');
     const name=document.createElement('dt'),value=document.createElement('dd');
-    name.textContent=field.key??field.label;
+    name.textContent=field.readingLabel??field.key??field.label;
     row.append(name,value);
     row.hidden=field!==modeReading;
-    if(field===batteryTypeReading)row.className='advanced-battery-type';
-    if(field.key==='FV_MIN')row.classList.add('advanced-reading-accent');
     list.append(row);
     rows.set(field,{row,value});
   }
@@ -121,13 +121,17 @@ export function createAdvancedPage(api,keypad){
     controls.set(field.key,{button,unavailable});
   }
 
+  function canRecommendFloatCorrection(nodes,isMissing){
+    const key=floatCorrection.key,node=nodes[key];
+    return !isMissing(key)&&node?.controlMissing!==true&&typeof node?.forced==='boolean';
+  }
   function recommendedCapacityItems(data,nodes,isMissing){
     if(!data?.nodes||typeof data.highDesignCapacity!=='boolean')return null;
-    const validNode=(key,allowZero=false)=>{
+    const validNode=key=>{
       const node=nodes[key];
       if(isMissing(key)||node?.controlMissing===true||typeof node?.forced!=='boolean')return false;
-      if(!Number.isFinite(node.effective)||(allowZero?node.effective<0:node.effective<=0))return false;
-      if(node.forced&&(!Number.isFinite(node.forceValue)||(allowZero?node.forceValue<0:node.forceValue<=0)))return false;
+      if(!Number.isFinite(node.effective)||node.effective<=0)return false;
+      if(node.forced&&(!Number.isFinite(node.forceValue)||node.forceValue<=0))return false;
       return true;
     };
     const low=data.highDesignCapacity;
@@ -142,15 +146,14 @@ export function createAdvancedPage(api,keypad){
       candidates.push(['GAUGE_SHUTDOWN_VOLTAGE',shutdown]);
       parts.push(String(shutdown));
     }else parts.push('-');
-    const fvDec=nodes.FV_DEC?.effective,decNode=nodes[floatCorrection.key];
-    if(validNode('DEC_DELTA',true)&&decNode.forced===false&&Number.isFinite(fvDec)&&fvDec>0){
-      const decValue=Math.min(decNode.max??100,fvDec);
-      candidates.push(['DEC_DELTA',decValue]);
-      parts.push(String(decValue));
+    if(canRecommendFloatCorrection(nodes,isMissing)){
+      candidates.push([floatCorrection.key,RECOMMENDED_DEC_DELTA_MV]);
+      parts.push(String(RECOMMENDED_DEC_DELTA_MV));
     }else parts.push('-');
     if(validNode('FV_MAX')){
-      candidates.push(['FV_MAX',4540]);
-      parts.push('4540');
+      const fvMax=low?LOW_VOLTAGE_RECOMMENDED_FV_MAX_MV:STANDARD_RECOMMENDED_FV_MAX_MV;
+      candidates.push(['FV_MAX',fvMax]);
+      parts.push(String(fvMax));
     }else parts.push('-');
     if(parts.every(part=>part==='-'))return null;
     const pending=candidates.filter(([key,val])=>{
@@ -179,13 +182,7 @@ export function createAdvancedPage(api,keypad){
     }
     const snapshot=data?.nodes,nodes=snapshot??{};
     const isMissing=key=>!!snapshot&&(!nodes[key]||nodes[key].missing===true);
-    const floatReduction=nodes.FV_DEC?.effective;
-    const showFloatAdvice=Number.isFinite(floatReduction)&&floatReduction>0&&
-      nodes[floatCorrection.key]?.forced===false;
-    const floatAdviceText=showFloatAdvice?`${floatReduction} mV`:'';
-    if(floatAdviceValue.textContent!==floatAdviceText)floatAdviceValue.textContent=floatAdviceText;
-    floatAdvice.hidden=!showFloatAdvice;
-    const presetItems=recommendedCapacityItems(data,nodes,isMissing);
+    const presetItems=capacityPresetUsed?null:recommendedCapacityItems(data,nodes,isMissing);
     capacityPreset.hidden=!presetItems;
     if(presetItems){
       const summary=presetItems.summary;
@@ -196,16 +193,12 @@ export function createAdvancedPage(api,keypad){
     }
     for(const [field,{row,value}] of rows){
       if(field===modeReading)continue;
-      if(field===batteryTypeReading){
-        const type=typeof data?.batteryType==='string'?data.batteryType.trim():'';
-        row.hidden=!type;
-        if(value.textContent!==type)value.textContent=type;
-        continue;
-      }
-      const effective=nodes[field.key]?.effective;
+      const node=nodes[field.key],effective=node?.effective;
+      const missing=isMissing(field.key),hasValue=!missing&&Number.isFinite(effective);
       row.hidden=!snapshot;
+      value.classList.toggle('advanced-reading-forced',hasValue&&node?.forced===true);
       if(row.hidden)continue;
-      const text=isMissing(field.key)?'接口缺失':Number.isFinite(effective)?
+      const text=missing?'接口缺失':hasValue?
         [displayValue(field,effective),field.unit].filter(Boolean).join(' '):'—';
       if(value.textContent!==text)value.textContent=text;
     }
@@ -295,8 +288,6 @@ export function createAdvancedPage(api,keypad){
     // Ignore late reads from the previous display and refresh immediately on return.
     pendingRead=undefined;
     refreshPending=false;
-    floatAdvice.hidden=true;
-    floatAdviceValue.textContent='';
   }
   function resume(initial=null){
     if(!visible()||timer!==undefined)return;
@@ -336,10 +327,13 @@ export function createAdvancedPage(api,keypad){
     }
   }
   applyCapacityPreset.onclick=async()=>{
-    if(applying||!state)return;
+    if(applying||!state||capacityPresetUsed||capacityPreset.hidden||applyCapacityPreset.disabled)return;
     const nodes=state.nodes??{};
     const isMissing=key=>!nodes[key]||nodes[key].missing===true;
     const items=recommendedCapacityItems(state,nodes,isMissing)?.pending;
+    capacityPresetUsed=true;
+    try{localStorage.setItem(capacityPresetUsedKey,'1');}catch{}
+    capacityPreset.hidden=true;
     if(!items?.length)return;
     resetError='';
     applying=true;

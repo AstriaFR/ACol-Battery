@@ -99,16 +99,6 @@ final class AccelerationVotes {
 
     static synchronized boolean thermalPauseOwned(){return manualPauseWhileHot!=null;}
 
-    static synchronized boolean pauseForRenegotiation()throws IOException {
-        if(!readSwitch(CHARGING_ENABLE)||Boolean.TRUE.equals(modeEnabled(Node.WIRED_CHARGE_SUSPEND))||
-            Boolean.TRUE.equals(modeEnabled(Node.PLC)))return false;
-        Long disabled=readEffectiveValue(Node.CHG_DISABLE);
-        if(disabled!=null&&disabled>0)return false;
-        setThermalPause(true);
-        return true;
-    }
-
-
     private static void rememberThermalPause(Boolean manual)throws IOException {
         try{savePauseOwner.accept(manual);}
         catch(RuntimeException failure){throw new IOException("温控暂停状态保存失败。",failure);}

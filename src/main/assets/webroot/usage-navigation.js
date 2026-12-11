@@ -6,7 +6,7 @@ export function readUsagePage(cache,{page,day,pkg}){
   if(page==='usage-app')return Promise.all([cache.getHours(day),cache.getAppHours(day,pkg),null]);
   if(page==='usage-month'){
     const month=calendarMonth(day);
-    return cache.summaries(month.start,month.end,31).then(summaries=>({summaries}));
+    return cache.monthlyOverview?cache.monthlyOverview(month.start,month.end):cache.summaries(month.start,month.end,31).then(summaries=>({summaries,apps:[]}));
   }
   const week=isoWeek(day);
   return page==='usage-app-week'?cache.weeklyApp(week.start,week.end,pkg):cache.weeklyOverview(week.start,week.end);

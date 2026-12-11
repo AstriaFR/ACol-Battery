@@ -63,8 +63,9 @@ function load(file){
   await view.load();assert.equal(entry.appFinal[day],undefined);assert.ok(Number.isFinite(view.refreshAt),'incomplete ended records must remain retryable');
   view.key=null;view.force=true;await view.load();assert.equal(appCalls,2);assert.equal(entry.appFinal[day],end);
   const scale=p.chartScale([.08]);assert.ok(scale.maximum>=.08);assert.equal(scale.divisor,1);
-  let switched=0,scrubbed=0;p.onSwipe=()=>switched++;p.cancelPress=()=>p.press=null;
-  p.press={x:100,y:10,active:false};assert.equal(p.movePress(45,12),true);assert.equal(switched,1);
+  let switched=0,scrubbed=0;p.onSwipe=()=>switched++;
+  p.press={x:100,y:10,active:false};assert.equal(p.movePress(45,12),true);
+  assert.equal(switched,0,'drag must not switch before release');p.cancelPress();assert.equal(switched,1);
   p.hourAt=()=>8;p.requestHourDetails=()=>scrubbed++;p.press={x:100,y:10,active:true,hour:2};
   p.movePress(45,12);assert.equal(switched,1);assert.equal(scrubbed,1,'held drag scrubs instead of switching view');
   // Fully covered time/app results must still be replaced after a repair.

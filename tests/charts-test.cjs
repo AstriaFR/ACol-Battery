@@ -421,6 +421,92 @@ async function intervalAppsAndDailyUsage(){
     if(monthMode||appMode)assert.equal(wPanel.rows[0].stack,null);
     else assert.deepEqual(wPanel.rows[0].stack,[{rank:displayed.ranks.get('app.a'),ms:3600000},{rank:displayed.ranks.get('app.b'),ms:1800000},{rank:0,ms:1800000}]);
   }
+
+  const{dayHeadingText,relativeDayLabel}=await import(url('daily-usage-chart.js'));
+  const{relativeWeekLabel,relativeMonthLabel}=await import(url('usage-week.js'));
+  const now=new Date(2026,11,11,14,0,0).getTime();
+  assert.equal(dayHeadingText(new Date(2026,11,11).getTime()),'12月11日 周五');
+  assert.equal(relativeDayLabel(new Date(2026,11,11).getTime(),now),'今天');
+  assert.equal(relativeDayLabel(new Date(2026,11,10).getTime(),now),'昨天');
+  assert.equal(relativeDayLabel(new Date(2026,11,9).getTime(),now),'前天');
+  assert.equal(relativeDayLabel(new Date(2026,11,8).getTime(),now),'');
+  assert.equal(relativeWeekLabel(isoWeek(now).start,now),'本周');
+  assert.equal(relativeWeekLabel(isoWeek(new Date(2026,11,4).getTime()).start,now),'上周');
+  assert.equal(relativeWeekLabel(isoWeek(new Date(2026,10,20).getTime()).start,now),'');
+  assert.equal(relativeMonthLabel(calendarMonth(now).start,now),'本月');
+  assert.equal(relativeMonthLabel(calendarMonth(new Date(2026,10,1).getTime()).start,now),'上月');
+  assert.equal(relativeMonthLabel(calendarMonth(new Date(2026,9,1).getTime()).start,now),'');
+
+  const swiped=[];
+  const fakeStyle={transform:'',opacity:''};
+  const swipeWeek=Object.assign(Object.create(UsageWeekPanel.prototype),{
+    press:{id:1,x:200,y:50,index:2,horizontal:false},hold:null,
+    plot:{style:fakeStyle},node:()=>null,canSwipe:()=>true,
+    change(dir){swiped.push(dir);},select(){swiped.push('select');}
+  });
+  assert.equal(swipeWeek.move(193,56),true);
+  assert.ok(fakeStyle.transform.includes('translateX(-'));
+  assert.equal(swipeWeek.move(110,54),true);
+  swipeWeek.end();
+  assert.equal(fakeStyle.transform,'');
+  assert.deepEqual(swiped,[1]);
+
+  const{ScreenTimePanel}=await import(url('screen-time.js'));
+  const daySwipes=[];
+  const appStyle={transform:'',opacity:''};
+  const appPanel=Object.assign(Object.create(ScreenTimePanel.prototype),{
+    inspectionEnabled:false,onSwipe:dir=>daySwipes.push(dir),tipHost:null,hideTip(){},plot:{style:appStyle}
+  });
+  appPanel.startPress(1,100,40,5);
+  assert.ok(appPanel.press);
+  assert.equal(appPanel.movePress(190,42),true);
+  assert.ok(appStyle.transform.includes('translateX(90px)'));
+  appPanel.cancelPress();
+  assert.equal(appStyle.transform,'');
+  assert.deepEqual(daySwipes,[-1]);
+
+  const prevIDB=globalThis.IDBKeyRange;globalThis.IDBKeyRange={bound:(a,b)=>[a,b]};
+  const{DailyUsageCache}=await import(url('daily-usage-cache.js'));
+  const mStart=new Date(2026,11,1).getTime(),mEnd=new Date(2027,0,1).getTime();
+  const mDays=[new Date(2026,11,1).getTime(),new Date(2026,11,2).getTime(),new Date(2026,11,3).getTime()];
+  const mSummaries=[
+    {dayStart:mDays[0],through:mDays[1],onMs:7200000,coveredMs:86400000},
+    {dayStart:mDays[1],through:mDays[2],onMs:5400000,coveredMs:86400000},
+    {dayStart:mDays[2],through:mDays[2],onMs:0,coveredMs:0,deleted:true}
+  ];
+  const mDayApps=[
+    {dayStart:mDays[0],apps:[{pkg:'app.big',label:'Big',ms:3000000},{pkg:'app.edge',label:'Edge',ms:120000},{pkg:'app.small',label:'Small',ms:120000}]},
+    {dayStart:mDays[1],apps:[{pkg:'app.big',label:'Big',ms:2400000},{pkg:'app.edge',label:'Edge',ms:120000},{pkg:'app.small',label:'Small',ms:100000}]}
+  ];
+  let cachedMonth=null,dayAppReads=0;
+  const fakeMonthCache=Object.assign(Object.create(DailyUsageCache.prototype),{
+    zone:'UTC',prepareDays:async()=>{},
+    transaction:async(names,mode,work)=>{
+      let out;const s={
+        summaries:{getAll:()=>{const r={};queueMicrotask(()=>r.onsuccess?.());return Object.defineProperty(r,'result',{get:()=>mSummaries});}},
+        month_apps:{
+          get:()=>{const r={};queueMicrotask(()=>r.onsuccess?.());return Object.defineProperty(r,'result',{get:()=>cachedMonth});},
+          put:v=>{cachedMonth=v;}
+        },
+        day_apps:{getAll:()=>{dayAppReads++;const r={};queueMicrotask(()=>r.onsuccess?.());return Object.defineProperty(r,'result',{get:()=>mDayApps});}}
+      };
+      work(s,v=>{out=v;},()=>{},(st,k,fn)=>{const req=st.get(k);req.onsuccess=()=>fn(req.result);});
+      await new Promise(r=>setTimeout(r,0));
+      return out;
+    }
+  });
+  const firstMonth=await fakeMonthCache.monthlyOverview(mStart,mEnd);
+  assert.equal(firstMonth.effectiveDays,2);
+  assert.equal(dayAppReads,1);
+  assert.equal(firstMonth.apps.length,2);
+  assert.equal(firstMonth.apps[0].pkg,'app.big');
+  assert.equal(firstMonth.apps[0].ms,2700000);
+  assert.equal(firstMonth.apps[1].pkg,'app.edge');
+  assert.equal(firstMonth.apps[1].ms,120000);
+  const secondMonth=await fakeMonthCache.monthlyOverview(mStart,mEnd);
+  assert.equal(dayAppReads,1);
+  assert.deepEqual(secondMonth.apps,firstMonth.apps);
+  globalThis.IDBKeyRange=prevIDB;
 }
 
 async function csvExport(){

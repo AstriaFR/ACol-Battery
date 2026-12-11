@@ -44,7 +44,7 @@ button,button:focus,button:focus-visible,a:focus,a:focus-visible,input[type=chec
 .livegrid strong{display:block;min-width:0;font-size:clamp(19px,6.2vw,25px);line-height:1.2;font-weight:550;letter-spacing:-.7px;color:inherit;white-space:nowrap}
 .live-unit{font-size:10px;font-weight:450;line-height:1;letter-spacing:0;vertical-align:baseline;flex-shrink:0}
 .live-direction[data-flow=charge]{color:#509b80}
-.live-direction[data-flow=discharge]{color:#c06c67}
+.live-direction[data-flow=discharge]{color:var(--discharge)}
 .livegrid small{display:block;color:#64796e;font-size:10px;margin-top:8px;line-height:1.5;white-space:nowrap}
 .live p{color:var(--muted);line-height:1.7;margin:12px 0 0;font-size:12px}
 #warning{color:#915915;white-space:pre-line}
@@ -422,7 +422,7 @@ body:has(main:not([hidden])){overflow:hidden}
 :root[data-theme=dark] .livegrid>div:nth-child(3n+1){border-left-color:transparent}
 :root[data-theme=dark] .livegrid small,:root[data-theme=dark] .small,:root[data-theme=dark] .footnote,:root[data-theme=dark] .record small{color:var(--muted)}
 :root[data-theme=dark] .live-direction[data-flow=charge]{color:#71daa5}
-:root[data-theme=dark] .live-direction[data-flow=discharge]{color:#ff8b84}
+:root[data-theme=dark] .live-direction[data-flow=discharge]{color:var(--discharge)}
 :root[data-theme=dark] #warning{color:#edc77b}
 :root[data-theme=dark] .tabs{background:#08110b}
 :root[data-theme=dark] .tabs button{background:transparent;color:#a5b4aa;border-color:transparent;box-shadow:none}
@@ -697,14 +697,14 @@ main.app-shell{--accent:inherit;--theme-soft:inherit;--theme-line:inherit;displa
 .usage-app-list{padding:0 16px}
 .usage-app-row{display:flex;align-items:center;gap:12px;width:100%;padding:11px 0;border:0;border-radius:0;background:transparent;text-align:left;box-shadow:none}
 .usage-app-row+.usage-app-row{border-top:1px solid var(--line)}
-.usage-app-row:active{background:var(--theme-soft)}
+.usage-app-row:not(.usage-app-row-static):active{background:var(--theme-soft)}
 .usage-app-icon{flex:none;width:40px;height:40px;border-radius:11px;overflow:hidden}
 .usage-app-text{display:flex;flex-direction:column;gap:1px;min-width:0;flex:1}
 .usage-app-text strong{font-size:16px;line-height:1.4;font-weight:550;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .usage-app-text small{font-size:13px;line-height:1.4;color:var(--muted);font-variant-numeric:tabular-nums}
 .usage-app-arrow{flex:none;font-size:26px;line-height:1;color:var(--muted);opacity:.6}
-#usageAppListStatus,#usageWeekAppListStatus{padding:14px 0;margin:0}
-#usageAppListStatus:empty,#usageWeekAppListStatus:empty{display:none}
+#usageAppListStatus,#usageWeekAppListStatus,#usageMonthAppListStatus{padding:14px 0;margin:0}
+#usageAppListStatus:empty,#usageWeekAppListStatus:empty,#usageMonthAppListStatus:empty{display:none}
 .usage-app-summary{display:flex;align-items:center;gap:14px;margin-bottom:14px;padding:18px 16px}
 .usage-app-summary strong{font-size:18px;line-height:1.5;overflow-wrap:anywhere}
 :root[data-theme=dark] .usage-detail{--theme-soft:#0c1b12;--theme-line:#245638}
@@ -717,8 +717,18 @@ main.app-shell{--accent:inherit;--theme-soft:inherit;--theme-line:inherit;displa
 .usage-app-identity strong{line-height:1.4}
 .usage-app-identity small{display:block;font-size:11.5px;line-height:1.35;color:var(--muted);overflow-wrap:anywhere}
 
-.usage-detail .screen-time-head{min-height:34px;margin-bottom:0}
-.usage-detail-summary{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:12px 0 14px;min-width:0}
+.usage-detail .screen-time-panel,.usage-detail .usage-week-card{overflow-x:clip}
+.usage-detail .screen-time-bars,.usage-week-plot .screen-time-bars{overflow:hidden}
+.screen-time-carousel-ghost{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;overflow:visible}
+.usage-detail .screen-time-head{min-height:34px;margin-bottom:0;flex-wrap:nowrap}
+.usage-day-title,.usage-period-title{display:flex;align-items:center;gap:7px;min-width:0;flex:1}
+.usage-day-heading{font-size:15px;font-weight:600;line-height:1.35;color:var(--text);font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.usage-relative-badge{flex:none;display:inline-flex;align-items:center;padding:2px 8px;border-radius:999px;background:var(--theme-soft);border:1px solid var(--theme-line);color:var(--charge);font-size:11px;font-weight:600;line-height:1.35;white-space:nowrap}
+.usage-relative-badge[hidden]{display:none}
+.usage-app-week-title{margin:0 0 12px}
+.usage-app-week-title .usage-week-range{margin:0}
+.usage-detail-summary{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:10px 0 14px;min-width:0}
+#usageDayTotal{font-size:26px}
 .usage-detail .usage-detail-summary .screen-time-total{margin:0;white-space:nowrap}
 .usage-detail-summary .screen-time-nav{flex:none;gap:3px;font-size:13px;font-weight:600}
 .usage-detail-summary .screen-time-nav button{width:28px;min-height:32px;font-size:24px}
@@ -765,7 +775,7 @@ main.app-shell{--accent:inherit;--theme-soft:inherit;--theme-line:inherit;displa
 .usage-week-hint{min-height:22px}
 
 .usage-period-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:12px}
-.usage-period-head .usage-week-range{margin:0;min-width:0}
+.usage-period-head .usage-week-range{margin:0;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .usage-period-head .usage-period-button{flex:none}
 .usage-month-detail .usage-week-axis{height:20px}
 .usage-month-detail .usage-week-axis small{font-size:11px}
@@ -810,6 +820,7 @@ button.page-home{display:inline-flex;align-items:center;justify-content:center;f
 .advanced-info-item{padding-top:10px;border-top:1px solid var(--line)}
 .advanced-info-item:first-child{padding-top:0;border-top:0}
 .advanced-info-item dt{display:flex;flex-wrap:wrap;align-items:center;gap:4px 6px;margin:0 0 4px}
+#openCoolDownDetails{margin-inline-start:auto;padding:3px 8px;white-space:nowrap}
 .advanced-info-name{font-size:13.5px;font-weight:620;color:var(--text);line-height:1.35}
 .advanced-info-tag,.advanced-info-badge{font-size:11px;line-height:1.25;padding:1.5px 5px;border-radius:5px;border:1px solid var(--line);background:var(--bg);color:var(--muted);font-weight:500}
 .advanced-info-tag{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
@@ -824,15 +835,17 @@ button.page-home{display:inline-flex;align-items:center;justify-content:center;f
 .cool-down-table th,.cool-down-table td{padding:4px 3px;border-bottom:1px solid var(--line)}
 .cool-down-table thead{background:var(--card)}
 #coolDownDetailsStatus{margin-top:8px}
-.advanced-readings{margin:0}
+.advanced-readings{margin:0;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:2px 10px}
 .advanced-readings>div,.advanced-field{display:flex;align-items:center;justify-content:space-between}
-.advanced-readings>div{min-height:24.8px;gap:6.4px}
-.advanced-readings>div:not([hidden])~div{border-top:1px solid var(--line)}
-.advanced-readings>div:not([hidden]).advanced-reading-accent{border-top-color:var(--charge)}
-.advanced-readings:not([hidden])+.advanced-readings{border-top:1px solid var(--charge)}
+.advanced-readings>div{min-height:24px;gap:6px;border-bottom:1px solid var(--line)}
+#advancedCapacityReadings{position:relative}
+#advancedCapacityReadings>div:nth-last-child(-n+2){border-bottom:0}
+#advancedCapacityReadings:not([hidden])::after{content:"";position:absolute;inset-block:0 -4px;inset-inline-start:50%;margin-inline-start:-1px;border-inline-start:2px solid var(--charge);pointer-events:none}
+.advanced-readings:not([hidden])+.advanced-readings{margin-top:4px;padding-top:4px;border-top:2px solid var(--charge)}
 .advanced-readings dt{color:var(--muted);font-size:11px;overflow-wrap:anywhere}
 .advanced-readings dd{margin:0;white-space:nowrap;font-size:12px;font-weight:600;font-variant-numeric:tabular-nums}
-.advanced-battery-type dd{min-width:0;white-space:normal;overflow-wrap:anywhere;text-align:end}
+
+.advanced-readings dd.advanced-reading-forced{color:var(--charge)}
 .advanced-field{min-height:43.35px;gap:6.8px}
 .advanced-card .setting-switch{min-height:43.35px}
 .advanced-card .setting-heading{min-height:43.35px;column-gap:6.8px}
@@ -852,8 +865,8 @@ label[for=advancedPd20w]+.advanced-setting-note,label[for=advancedAutoRestore]+.
 .advanced-preset-action{flex:0 0 108px;display:flex;justify-content:center}
 .advanced-preset-action>.settings-button{min-height:34px;padding:4px 10px;font-size:12px}
 .advanced-preset-action>.settings-button.advanced-preset-applied{color:var(--muted);border-color:var(--line)}
-.advanced-note-caution{color:color-mix(in srgb,var(--discharge) 68%,var(--muted))}
-#advancedFloatCorrectionAdviceValue,#advancedDischargeVoltageAdviceValue{color:var(--charge)}
+.advanced-note-caution{color:var(--discharge)}
+#advancedDischargeVoltageAdviceValue{color:var(--charge)}
 #advancedConfirmText{white-space:pre-line}
 #advancedConfirmCancel,#advancedConfirmApply{color:#fff;border-color:transparent}
 #advancedConfirmCancel{background:#078267}
@@ -896,6 +909,11 @@ label[for=advancedPd20w]+.advanced-setting-note,label[for=advancedAutoRestore]+.
 .record-screen-time{--record-chart-color:var(--charge)}
 .record-screen-time[data-view=energy]{--record-chart-color:#efa96b}
 .record-screen-time[data-view=energy] .screen-time-bar{fill:var(--record-chart-color)}
+.record-chart-footer{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:center;min-height:30px;margin-inline:10px}
+.record-chart-footer>.record-chart-pages{grid-column:2}
+.record-chart-footer>.record-app-sort{grid-column:3;justify-self:end;display:inline-flex;align-items:center;gap:4px;min-height:30px;padding:3px 8px;color:var(--muted);background:var(--card);border:1px solid var(--line);border-radius:8px;font-size:12px;line-height:1.2;white-space:nowrap}
+.record-chart-footer>.record-app-sort:not([data-sort="0"]){color:var(--accent);background:var(--theme-soft);border-color:var(--theme-line)}
+.record-app-sort svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
 .record-chart-pages{display:flex;justify-content:center;gap:2px;height:18px;margin-top:2px}
 .record-chart-pages button{display:grid;place-items:center;width:20px;height:18px;min-height:0;padding:0;border:0;border-radius:0;background:none;box-shadow:none}
 .record-chart-pages button span{display:block;width:5px;height:5px;border-radius:50%;background:var(--muted);opacity:.3}
@@ -951,6 +969,7 @@ label[for=advancedPd20w]+.advanced-setting-note,label[for=advancedAutoRestore]+.
 
 .battery-history-button{font-size:13px;min-height:36px;padding:7px 10px;color:var(--charge);background:var(--card);border-color:var(--line)}
 .battery-history-delete{color:var(--discharge)}
+.battery-history-actions{margin:0 0 8.5px}
 .battery-history-rows{display:grid;gap:8.5px}
 .battery-history-row{display:flex;align-items:center;justify-content:space-between;gap:10.2px;width:100%;padding:12.75px 13.6px;background:var(--card);border-color:var(--line);text-align:left}
 .battery-history-row>span:first-child{font-size:15px;font-weight:400;white-space:nowrap}

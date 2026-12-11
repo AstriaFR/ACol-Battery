@@ -23,11 +23,12 @@ final class ChargingThermal {
     static final String PAUSE_KEY="charge_thermal_pause_v1";
     static final String CURRENT_KEY="charge_thermal_current_v1";
     static final String VOLTAGE_PAUSE_KEY="charge_voltage_pause_v1";
-    private static final String RENEGOTIATION_KEY="charge_renegotiation_v1";
     static final int DEFAULT_TARGET=430;
     private static final int MIN_TARGET=380, MAX_TARGET=450, TARGET_STEP=10;
     static final int DEFAULT_MAX_CURRENT=8000, DEFAULT_PPS_MAX_CURRENT=5000;
     private static final int MIN_CONFIGURED_CURRENT=3000, MAX_CONFIGURED_CURRENT=12000, MAX_PPS_CONFIGURED_CURRENT=7000;
+    static final int DEFAULT_MAX_VOLTAGE=4570, DEFAULT_PPS_MAX_VOLTAGE=4500;
+    private static final int MIN_CONFIGURED_VOLTAGE=4470, MAX_CONFIGURED_VOLTAGE=4580, MAX_PPS_CONFIGURED_VOLTAGE=4510, VOLTAGE_STEP=10;
     private static final int PAUSE_TEMP=480;
     private static final int HIGH_SOC_PERCENT=80, SYSTEM_CHARGE_PERCENT=93, STOP_WIRED_PERCENT=90;
     private static final int FIVE_VOLT_INPUT_LIMIT_MV=5400;
@@ -36,9 +37,7 @@ final class ChargingThermal {
     private static final long IDLE_POLL=15_000, STABLE=15_000;
     private static final long COMPATIBILITY_REFRESH_MS=5_000;
     private static final long VOLTAGE_PAUSE_MS=6_000;
-    private static final long RENEGOTIATION_PAUSE_MS=3_000;
     private static final String SYSTEM_CHARGING="已达 "+SYSTEM_CHARGE_PERCENT+"%，系统控流";
-    private static final String RENEGOTIATING="正在重新握手，暂停充电";
     private final SQLiteDatabase db;
     private final String boot;
     private final Runnable wake;
@@ -52,9 +51,10 @@ final class ChargingThermal {
     private volatile boolean wired,enabled;
     private boolean closed;
     private int target=DEFAULT_TARGET,maxCurrent=DEFAULT_MAX_CURRENT,ppsMaxCurrent=DEFAULT_PPS_MAX_CURRENT;
+    private int maxVoltage=DEFAULT_MAX_VOLTAGE,ppsMaxVoltage=DEFAULT_PPS_MAX_VOLTAGE;
     private int current,pendingCurrent,alternatePendingCurrent;
     private int setCurrent=-1;
-    private double batteryCurrent=Double.NaN;
+    private double batteryCurrent=Double.NaN,batteryPower=Double.NaN;
     private Integer batteryTemp,shellTemp,highestCell;
     private Path shellSensor;
     private long nextShellSensorSearch;
@@ -66,7 +66,6 @@ final class ChargingThermal {
     private boolean voltageRestart,voltageNeedsCooling,thermalRestart;
     private boolean acceleratedThisConnection,systemHandoff;
     private volatile boolean wiredClearedThisConnection,clearWiredTargetsPending;
-    private volatile long resumeChargingAt=-1;
     private int protocolType=-1;
     private long pauseCooledAt=-1,lastCoolingSampleAt=-1;
     private String status="";
@@ -92,13 +91,13 @@ final class ChargingThermal {
             voltageRestart=voltageState.length==2&&"restart".equals(voltageState[1]);
             if(!voltageRestart){
                 Integer savedMv=voltageState.length>=2?BatteryService.integer(voltageState[1]):null;
-                voltageResumeMv=savedMv!=null&&Core.cellVoltage(savedMv)&&savedMv<=VoltageLimits.HIGH_SOC_STANDARD.targetMv?
+                voltageResumeMv=savedMv!=null&&Core.cellVoltage(savedMv)&&savedMv<=VoltageLimits.HIGH_SOC_STANDARD.targetMv+VOLTAGE_STEP?
                     savedMv:VoltageLimits.PPS.targetMv;
                 voltageNeedsCooling=voltageState.length==3&&"thermal".equals(voltageState[2]);
             }
         }
         String[] values=settings.split(":",-1);
-        if(values.length>=2&&values.length<=4){
+        if(values.length>=2&&values.length<=6){
             Integer saved=BatteryService.integer(values[1]);
             if(saved!=null&&validTarget(saved))target=saved;
             else if(saved!=null&&saved>=400&&saved<=450&&saved%5==0)
@@ -106,20 +105,16 @@ final class ChargingThermal {
             enabled="1".equals(values[0]);
             Integer limit=values.length>=3?BatteryService.integer(values[2]):null;
             if(limit!=null&&validMaxCurrent(limit))maxCurrent=limit;
-            Integer ppsLimit=values.length==4?BatteryService.integer(values[3]):null;
+            Integer ppsLimit=values.length>=4?BatteryService.integer(values[3]):null;
             if(ppsLimit!=null&&validPpsMaxCurrent(ppsLimit))ppsMaxCurrent=ppsLimit;
+            Integer vLimit=values.length>=5?BatteryService.integer(values[4]):null;
+            if(vLimit!=null&&validMaxVoltage(vLimit))maxVoltage=vLimit;
+            Integer ppsVLimit=values.length==6?BatteryService.integer(values[5]):null;
+            if(ppsVLimit!=null&&validPpsMaxVoltage(ppsVLimit))ppsMaxVoltage=ppsVLimit;
         }
         values=pauseOwner.split(":",-1);
         Boolean manual=values.length==2&&Core.sameBoot(values[0],boot)&&values[1].matches("[01]")?"1".equals(values[1]):null;
         AccelerationVotes.loadThermalPause(manual,value->save(PAUSE_KEY,value==null?"":boot+":"+(value?"1":"0")));
-        values=RecordStore.runtimeValue(db,RENEGOTIATION_KEY).split(":",-1);
-        if(values.length==2&&Core.sameBoot(values[0],boot)){
-            long now=SystemClock.elapsedRealtime();
-            try{resumeChargingAt=Long.parseLong(values[1]);}
-            catch(NumberFormatException invalid){resumeChargingAt=now;}
-            if(resumeChargingAt<0||resumeChargingAt>now+RENEGOTIATION_PAUSE_MS)resumeChargingAt=now;
-            systemHandoff=true;
-        }
         values=currentOwner.split(":",-1);
         if(values.length==4&&Core.sameBoot(values[0],boot)){
             current=savedCurrent(values[1]);pendingCurrent=savedCurrent(values[2]);
@@ -137,10 +132,20 @@ final class ChargingThermal {
     static boolean validPpsMaxCurrent(int value){
         return value>=MIN_CONFIGURED_CURRENT&&value<=MAX_PPS_CONFIGURED_CURRENT&&value%FINE_CURRENT_STEP==0;
     }
+    static boolean validMaxVoltage(int value){
+        return value>=MIN_CONFIGURED_VOLTAGE&&value<=MAX_CONFIGURED_VOLTAGE&&value%VOLTAGE_STEP==0;
+    }
+    static boolean validPpsMaxVoltage(int value){
+        return value>=MIN_CONFIGURED_VOLTAGE&&value<=MAX_PPS_CONFIGURED_VOLTAGE&&value%VOLTAGE_STEP==0;
+    }
+
+    private boolean voltageLocked(){
+        return enabled&&(acceleratedThisConnection||currentOverride.owned()||voltageResumeMv>0||AccelerationVotes.thermalPauseOwned());
+    }
 
     static void discardImported(SQLiteDatabase db){
-        db.delete("runtime","key IN (?,?,?,?,?,?,?)",new String[]{
-            KEY,PAUSE_KEY,VOLTAGE_PAUSE_KEY,RENEGOTIATION_KEY,CURRENT_KEY,ChargingCoolDown.KEY,ChargingCurrentOverride.KEY});
+        db.delete("runtime","key IN (?,?,?,?,?,?)",new String[]{
+            KEY,PAUSE_KEY,VOLTAGE_PAUSE_KEY,CURRENT_KEY,ChargingCoolDown.KEY,ChargingCurrentOverride.KEY});
     }
 
     private static int savedCurrent(String value){
@@ -162,14 +167,8 @@ final class ChargingThermal {
     }
 
     private boolean hasOwnedState(){
-        return current>0||pendingCurrent>0||voltageResumeMv>0||voltageRestart||resumeChargingAt>=0||
+        return current>0||pendingCurrent>0||voltageResumeMv>0||voltageRestart||
             AccelerationVotes.thermalPauseOwned()||coolDown.owned()||currentOverride.owned();
-    }
-
-    private void rememberRenegotiation(long deadline)throws IOException{
-        try{save(RENEGOTIATION_KEY,deadline<0?"":boot+":"+deadline);}
-        catch(RuntimeException failure){throw new IOException("重新握手暂停状态保存失败。",failure);}
-        resumeChargingAt=deadline;
     }
 
     private void rememberVoltageState(int resumeMv,boolean restarting)throws IOException{
@@ -214,12 +213,15 @@ final class ChargingThermal {
             if(enabled&&!wired&&unavailable.isEmpty())readMetrics(now,compatibility(now,false),BatteryService.readBatteryLog());
             return new JSONObject().put("enabled",enabled).put("target",target).put("maxCurrent",maxCurrent)
                 .put("ppsMaxCurrent",ppsMaxCurrent)
-                .put("configured",enabled||target!=DEFAULT_TARGET||maxCurrent!=DEFAULT_MAX_CURRENT||ppsMaxCurrent!=DEFAULT_PPS_MAX_CURRENT)
+                .put("maxVoltage",maxVoltage).put("ppsMaxVoltage",ppsMaxVoltage)
+                .put("voltageLocked",voltageLocked())
+                .put("configured",enabled||target!=DEFAULT_TARGET||maxCurrent!=DEFAULT_MAX_CURRENT||ppsMaxCurrent!=DEFAULT_PPS_MAX_CURRENT||maxVoltage!=DEFAULT_MAX_VOLTAGE||ppsMaxVoltage!=DEFAULT_PPS_MAX_VOLTAGE)
                 .put("available",unavailable.isEmpty()).put("unavailableReason",unavailable)
                 .put("status",status).put("batteryTemperature",batteryTemp).put("shellTemperature",shellTemp)
                 .put("highestCellMv",highestCell)
                 .put("coolDownStatus",coolDown.status())
                 .put("batteryCurrent",Core.finite(batteryCurrent)?batteryCurrent:JSONObject.NULL)
+                .put("batteryPower",Core.finite(batteryPower)?batteryPower:JSONObject.NULL)
                 .put("setCurrent",setCurrent>=0?setCurrent:JSONObject.NULL)
                 .put("recovering",!enabled&&hasOwnedState());
         }
@@ -236,22 +238,33 @@ final class ChargingThermal {
     }
 
     void configure(boolean enable,int requested,Integer requestedMax,Integer requestedPpsMax)throws IOException{
+        configure(enable,requested,requestedMax,requestedPpsMax,null,null);
+    }
+
+    void configure(boolean enable,int requested,Integer requestedMax,Integer requestedPpsMax,Integer requestedMaxVoltage,Integer requestedPpsMaxVoltage)throws IOException{
         synchronized(OplusVotes.class){
             int limit=requestedMax==null?maxCurrent:requestedMax;
             int ppsLimit=requestedPpsMax==null?ppsMaxCurrent:requestedPpsMax;
-            if(closed||!validTarget(requested)||!validMaxCurrent(limit)||!validPpsMaxCurrent(ppsLimit))throw new IOException("充电加速设置无效。");
+            int vLimit=requestedMaxVoltage==null?maxVoltage:requestedMaxVoltage;
+            int ppsVLimit=requestedPpsMaxVoltage==null?ppsMaxVoltage:requestedPpsMaxVoltage;
+            if(closed||!validTarget(requested)||!validMaxCurrent(limit)||!validPpsMaxCurrent(ppsLimit)||
+                !validMaxVoltage(vLimit)||!validPpsMaxVoltage(ppsVLimit))throw new IOException("充电加速设置无效。");
+            if(enable&&voltageLocked()&&(vLimit!=maxVoltage||ppsVLimit!=ppsMaxVoltage))
+                throw new IOException("实际开始加速后不可调整极限电压。");
             long now=SystemClock.elapsedRealtime();
             if(enable){
                 String unavailable=availabilityIssue(now,true);
                 if(!unavailable.isEmpty())throw new IOException(unavailable+"。");
             }
-            if(enable==enabled&&requested==target&&limit==maxCurrent&&ppsLimit==ppsMaxCurrent&&(enable||!hasOwnedState()))return;
+            if(enable==enabled&&requested==target&&limit==maxCurrent&&ppsLimit==ppsMaxCurrent&&
+                vLimit==maxVoltage&&ppsVLimit==ppsMaxVoltage&&(enable||!hasOwnedState()))return;
             boolean starting=enable&&!enabled;
-            save(KEY,(enable?"1":"0")+":"+requested+":"+limit+":"+ppsLimit);
+            save(KEY,(enable?"1":"0")+":"+requested+":"+limit+":"+ppsLimit+":"+vLimit+":"+ppsVLimit);
             if(enable!=enabled||requested!=target){
                 pauseCooledAt=-1;currentControl.reset();
             }
             enabled=enable;ready=enable;target=requested;maxCurrent=limit;ppsMaxCurrent=ppsLimit;
+            maxVoltage=vLimit;ppsMaxVoltage=ppsVLimit;
             next=0;status="";
             try{
                 forceLease.restoreJournal();
@@ -271,13 +284,13 @@ final class ChargingThermal {
 
     void reset()throws IOException{
         synchronized(OplusVotes.class){
-            configure(false,DEFAULT_TARGET,DEFAULT_MAX_CURRENT,DEFAULT_PPS_MAX_CURRENT);
+            configure(false,DEFAULT_TARGET,DEFAULT_MAX_CURRENT,DEFAULT_PPS_MAX_CURRENT,DEFAULT_MAX_VOLTAGE,DEFAULT_PPS_MAX_VOLTAGE);
             if(hasOwnedState())throw new IOException("充电加速的覆盖尚未完全解除。");
         }
     }
 
     long deadline(){return next;}
-    long wakeDeadline(){return wired||currentOverride.owned()||resumeChargingAt>=0?next:Long.MAX_VALUE;}
+    long wakeDeadline(){return wired||currentOverride.owned()?next:Long.MAX_VALUE;}
     boolean watchesPower(){return next!=Long.MAX_VALUE;}
     boolean enabled(){return enabled;}
     boolean wiredCurrentsCleared(){return clearWiredTargetsPending||wiredClearedThisConnection;}
@@ -293,9 +306,7 @@ final class ChargingThermal {
             long now=SystemClock.elapsedRealtime();
             if(closed||!watchesPower()||!powerEvent&&now<next)return;
             try{
-                boolean awaitingRenegotiation=resumeChargingAt>=0&&!resumeRenegotiation(now);
                 forceLease.restoreJournal();
-                if(awaitingRenegotiation){usbCoolDownIssue();return;}
                 if(enabled){
                     ChargingCompatibility profile=compatibility(now,false);
                     String unavailable=ready?profile.issue:availabilityIssue(now,false);
@@ -316,9 +327,16 @@ final class ChargingThermal {
             }
             finally{
                 next=enabled||hasOwnedState()?now+(wired?POLL_MS:IDLE_POLL):Long.MAX_VALUE;
-                if(resumeChargingAt>=0)next=Math.min(next,resumeChargingAt>now?resumeChargingAt:now+POLL_MS);
                 if(voltageResumeAt>now)next=Math.min(next,voltageResumeAt);
-                if(enabled&&wired)batteryCurrent=BatteryService.readChargingCurrent();
+                if(enabled&&wired){
+                    int cells=hardware!=null&&hardware.cells>0?hardware.cells:BatteryService.detectCellCount();
+                    Core.Reading gauge=BatteryService.readChargingGauge(cells);
+                    batteryCurrent=gauge.chargingCurrent();
+                    batteryPower=gauge.power();
+                }else{
+                    batteryCurrent=Double.NaN;
+                    batteryPower=Double.NaN;
+                }
             }
         }
     }
@@ -328,8 +346,8 @@ final class ChargingThermal {
             if(closed)return;
             closed=true;next=Long.MAX_VALUE;
             // Carry a voltage stop through a same-boot daemon handoff.
-            boolean keepPause=resumeChargingAt<0&&(stopReason==null||"framework_restarted".equals(stopReason)||
-                (voltageResumeMv>0||voltageRestart)&&"service_updated".equals(stopReason));
+            boolean keepPause=stopReason==null||"framework_restarted".equals(stopReason)||
+                (voltageResumeMv>0||voltageRestart)&&"service_updated".equals(stopReason);
             try{if(keepPause)releaseCurrents();else clearSessionState();}
             catch(IOException ignored){}
             finally{coolDown.restore();}
@@ -388,26 +406,10 @@ final class ChargingThermal {
         return issue;
     }
 
-    private boolean resumeRenegotiation(long now)throws IOException{
-        if(enabled&&wakeAlarm.getAsBoolean()&&now<resumeChargingAt){
-            Boolean present=PowerInputs.parseOnline(BatteryService.read(ChargingCompatibility.USB+"present"));
-            if(!Boolean.FALSE.equals(present)||
-                Boolean.TRUE.equals(PowerInputs.parseOnline(BatteryService.read(ChargingCompatibility.USB+"online")))||
-                Boolean.TRUE.equals(PowerInputs.parseOnline(BatteryService.readBatteryLog().get("wired_online")))){
-                status=RENEGOTIATING;
-                return false;
-            }
-            resetConnection();
-        }
-        AccelerationVotes.setThermalPause(false);
-        rememberRenegotiation(-1);
-        status=SYSTEM_CHARGING;
-        return true;
-    }
-
     private void control(long now,ChargingCompatibility profile,String usbIssue)throws IOException{
         setCurrent=-1;
         batteryCurrent=Double.NaN;
+        batteryPower=Double.NaN;
         Map<String,String> log=BatteryService.readBatteryLog();
         Boolean usb=PowerInputs.parseOnline(BatteryService.read(ChargingCompatibility.USB+"online"));
         Boolean vendor=PowerInputs.parseOnline(log.get("wired_online"));
@@ -459,7 +461,8 @@ final class ChargingThermal {
         boolean pps=reportedProtocol==OplusVotes.Node.PPS_CURR&&(inputMv>=FIVE_VOLT_INPUT_LIMIT_MV||!Core.finite(inputMv));
         ChargingCurrentControl.Stage stage=Core.validPercentage(percentage)?
             ChargingCurrentControl.Stage.fromPercentage(percentage,HIGH_SOC_PERCENT):ChargingCurrentControl.Stage.PRIMARY;
-        VoltageLimits voltageLimits=profile.limits(pps,stage==ChargingCurrentControl.Stage.HIGH_SOC);
+        int voltageDelta=pps?ppsMaxVoltage-DEFAULT_PPS_MAX_VOLTAGE:maxVoltage-DEFAULT_MAX_VOLTAGE;
+        VoltageLimits voltageLimits=profile.limits(pps,stage==ChargingCurrentControl.Stage.HIGH_SOC).shifted(voltageDelta);
         int observedType=active==null?-1:chargeType;
         boolean protocolChanged=observedType!=protocolType;
         if(protocolChanged)currentControl.reset();
@@ -763,7 +766,6 @@ final class ChargingThermal {
         try{releaseCurrents();}catch(IOException error){failure=error;}
         try{
             AccelerationVotes.setThermalPause(false);
-            if(resumeChargingAt>=0)rememberRenegotiation(-1);
             if(voltageResumeMv>0||voltageRestart&&!keepVoltageRestart)rememberVoltageState(0,false);
         }catch(IOException error){
             if(failure==null)failure=error;

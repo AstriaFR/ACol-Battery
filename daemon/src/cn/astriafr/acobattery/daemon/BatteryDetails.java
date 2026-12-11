@@ -108,8 +108,10 @@ public final class BatteryDetails {
         if(qmax==null||qmax<=0)return null;
         // FCC can fall well below the physical capacity. Prefer design capacity;
         // without it, use a conservative floor rather than shrinking valid Qmax.
-        long reference=design!=null&&design>0?design:Math.max(20000,fcc!=null&&fcc>0?fcc:0);
-        while(qmax>=reference*2)qmax/=10;
+        boolean hasDesign=design!=null&&design>0;
+        long reference=hasDesign?design:Math.max(20000,fcc!=null&&fcc>0?fcc:0);
+        // A dual-capacity report near twice design is still in mAh, not a decimal-scale value.
+        while(qmax>=reference*(hasDesign?3:2))qmax/=10;
         return qmax>0?qmax:null;
     }
 }

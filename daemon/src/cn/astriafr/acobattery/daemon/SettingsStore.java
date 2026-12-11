@@ -12,7 +12,7 @@ final class SettingsStore {
     static final double DEFAULT_GAME_SECONDS = 1;
 
     private static final Number[] SETTING_DEFAULTS = {
-        DEFAULT_DELETE_PCT, DEFAULT_HIDE_PCT, 500, 1, 300, 450, 40, 60, 2, 30,
+        DEFAULT_DELETE_PCT, DEFAULT_HIDE_PCT, 500, 1, 300, 450, 20, 70, 2, 30,
         DEFAULT_GAME_SECONDS, 1, DEFAULT_CHARGE_SECONDS, DEFAULT_GAME_SECONDS, 10001, 0
     };
     private static final int CAPACITY_SETTING = 2, ENERGY_SETTING = 14;

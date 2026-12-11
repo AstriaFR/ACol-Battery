@@ -1,7 +1,6 @@
 package cn.astriafr.acobattery.daemon;
 
 import java.io.IOException;
-import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -16,7 +15,6 @@ final class ChargingCompatibility {
     static final String COMMON="/sys/class/oplus_chg/common/";
     static final String USB=BatteryService.PS+"usb/";
     static final Node[] PROTOCOLS={Node.UFCS_CURR,Node.PPS_CURR,Node.VOOC_CURR};
-    private static final Path COMM_SPEC=Paths.get("/proc/device-tree/soc/oplus,comm");
     private static final Pattern EFFECTIVE=Pattern.compile(
         "^(\\w+): effective=(\\S+) type=(\\w+) v=(-?\\d{1,9})[ \\t]*$",Pattern.MULTILINE);
     static final int MAX_DRIVER_CURRENT=30000;
@@ -26,20 +24,14 @@ final class ChargingCompatibility {
     final String issue;
     final int cells;
     private final EnumSet<Node> protocols;
-    private final ChargingCurrentControl.VoltageLimits standard,pps,highSocStandard,highSocPps;
-
-    private ChargingCompatibility(String issue,int cells,EnumSet<Node> protocols,int ceiling){
+    private ChargingCompatibility(String issue,int cells,EnumSet<Node> protocols){
         this.issue=issue;
         this.cells=cells;
         this.protocols=protocols;
-        standard=ChargingCurrentControl.VoltageLimits.STANDARD.cappedAt(ceiling);
-        pps=ChargingCurrentControl.VoltageLimits.PPS.cappedAt(ceiling);
-        highSocStandard=ChargingCurrentControl.VoltageLimits.HIGH_SOC_STANDARD.cappedAt(ceiling);
-        highSocPps=ChargingCurrentControl.VoltageLimits.HIGH_SOC_PPS.cappedAt(ceiling);
     }
 
     static ChargingCompatibility unavailable(String issue){
-        return new ChargingCompatibility(issue,0,EnumSet.noneOf(Node.class),ChargingCurrentControl.VoltageLimits.STANDARD.pauseMv);
+        return new ChargingCompatibility(issue,0,EnumSet.noneOf(Node.class));
     }
 
     static ChargingCompatibility probe(boolean watched){
@@ -60,14 +52,15 @@ final class ChargingCompatibility {
         if(protocols.isEmpty())return unavailable("未找到兼容的快充协议电流接口");
 
         int cells=BatteryService.detectCellCount();
-        int ceiling=voltageCeiling(cells);
-        return ceiling>0?new ChargingCompatibility("",cells,protocols,ceiling):unavailable("无法确认单芯充电电压规格");
+        return new ChargingCompatibility("",cells,protocols);
     }
 
     boolean supports(Node node){return protocols.contains(node);}
 
     ChargingCurrentControl.VoltageLimits limits(boolean usePps,boolean highSoc){
-        return highSoc?(usePps?highSocPps:highSocStandard):(usePps?pps:standard);
+        return highSoc?
+            (usePps?ChargingCurrentControl.VoltageLimits.HIGH_SOC_PPS:ChargingCurrentControl.VoltageLimits.HIGH_SOC_STANDARD):
+            (usePps?ChargingCurrentControl.VoltageLimits.PPS:ChargingCurrentControl.VoltageLimits.STANDARD);
     }
 
     private static boolean canReadPause(){
@@ -128,40 +121,4 @@ final class ChargingCompatibility {
         return Core.cellVoltage(single)?(int)single:null;
     }
 
-    private static int voltageCeiling(int cells){
-        int design=positiveMin(rating(BatteryService.read(BatteryService.PS+"battery/voltage_max_design"),cells),
-            rating(BatteryService.alternateReading("voltage_max_design"),cells));
-        String type=BatteryService.readBatteryType();
-        Path spec=COMM_SPEC;
-        if(type.matches("[A-Za-z0-9_-]+")&&Files.isDirectory(spec.resolve(type)))spec=spec.resolve(type);
-        int vendor=Math.max(treeRating(spec.resolve("oplus_spec,fv-mv"),cells),
-            treeRating(spec.resolve("oplus_spec,wired-ffc-fv-mv"),cells));
-        int ceiling=positiveMin(design,vendor);
-        int overVoltage=treeRating(spec.resolve("oplus_spec,vbatt-ov-thr-mv"),cells);
-        return ceiling==0||overVoltage==0?ceiling:Math.min(ceiling,overVoltage-20);
-    }
-
-    private static int rating(String microvolts,int cells){
-        Integer value=BatteryService.integer(microvolts);
-        return value==null?0:rating(value/1000,cells);
-    }
-
-    private static int rating(int millivolts,int cells){
-        if(cells==2&&millivolts>=8000&&millivolts<=9600)millivolts/=2;
-        return millivolts>=4000&&millivolts<=4800?millivolts:0;
-    }
-
-    private static int treeRating(Path property,int cells){
-        try{
-            ByteBuffer data=ByteBuffer.wrap(Files.readAllBytes(property));
-            if(data.remaining()%Integer.BYTES!=0||data.remaining()>9*Integer.BYTES)return 0;
-            int value=0;
-            while(data.hasRemaining())value=Math.max(value,rating(data.getInt(),cells));
-            return value;
-        }catch(IOException missing){return 0;}
-    }
-
-    private static int positiveMin(int first,int second){
-        return first==0?second:second==0?first:Math.min(first,second);
-    }
 }

@@ -171,7 +171,6 @@
       <p class="advanced-setting-note">关机/进入超级省电可能取决于电量计截止电压<span id="advancedDischargeVoltageAdvice" hidden><br>稳妥设置值为<span id="advancedDischargeVoltageAdviceValue"></span>以上，过低可能导致跳过超级省电</span></p>
       <div class="advanced-float-correction">
         <div id="advancedFloatCorrection"></div>
-        <p id="advancedFloatCorrectionAdvice" class="advanced-setting-note" hidden>设置为FV_DEC的正数值：<span id="advancedFloatCorrectionAdviceValue"></span></p>
       </div>
       <div id="advancedFloatFields"></div>
     </section>
@@ -183,6 +182,7 @@
         </div>
         <label class="setting-switch advanced-thermal-switch" for="advancedThermalEnable"><input id="advancedThermalEnable" type="checkbox" role="switch" aria-label="启用充电加速" aria-describedby="advancedThermalStatus" disabled></label>
       </div>
+      <dl id="advancedThermalMetrics" class="advanced-thermal-metrics" hidden></dl>
       <div class="advanced-thermal-target">
         <span id="advancedThermalTargetLabel">目标温度</span>
         <div class="advanced-thermal-stepper" role="group" aria-labelledby="advancedThermalTargetLabel">
@@ -199,11 +199,17 @@
         <span id="advancedThermalMaxCurrentLabel">UFCS/SVOOC 最大电流</span>
         <button id="advancedThermalMaxCurrent" class="advanced-thermal-current" type="button" aria-labelledby="advancedThermalMaxCurrentLabel advancedThermalMaxCurrent" aria-haspopup="dialog" disabled>—</button>
       </div>
+      <div class="advanced-thermal-target">
+        <span id="advancedThermalPpsMaxVoltageLabel">PPS 极限电压</span>
+        <button id="advancedThermalPpsMaxVoltage" class="advanced-thermal-current" type="button" aria-labelledby="advancedThermalPpsMaxVoltageLabel advancedThermalPpsMaxVoltage" aria-haspopup="dialog" disabled>—</button>
+      </div>
+      <div class="advanced-thermal-target">
+        <span id="advancedThermalMaxVoltageLabel">UFCS/SVOOC 极限电压</span>
+        <button id="advancedThermalMaxVoltage" class="advanced-thermal-current" type="button" aria-labelledby="advancedThermalMaxVoltageLabel advancedThermalMaxVoltage" aria-haspopup="dialog" disabled>—</button>
+      </div>
       <p id="advancedThermalError" class="advanced-thermal-error" role="alert" hidden></p>
-      <dl id="advancedThermalMetrics" class="advanced-thermal-metrics" hidden></dl>
       <p id="advancedThermalCoolDown" class="advanced-thermal-cool-down" hidden></p>
       <div id="advancedCoolDown"></div>
-      <p class="advanced-setting-note">设置为0可缓解温度和亮屏导致的降流。</p>
       <label class="setting-heading setting-switch" for="advancedPd20w"><span>PD20W</span><input id="advancedPd20w" type="checkbox" role="switch" disabled></label>
       <p class="advanced-setting-note">启用临时9V2.2A快充，90%电量自动关闭。</p>
     </section>
@@ -284,14 +290,14 @@
     </section>
 
     <section class="card advanced-info-card" aria-labelledby="advancedInfoThermal">
-      <header><h2 id="advancedInfoThermal">充电加速</h2><button id="openCoolDownDetails" class="settings-button" type="button">详细档位</button></header>
+      <header><h2 id="advancedInfoThermal">充电加速</h2></header>
       <dl class="advanced-info-list">
         <div class="advanced-info-item">
           <dt><span class="advanced-info-name">启用充电加速</span></dt>
-          <dd>仅在通过接口与读数校验、且输入电压达到 5.4 V 以上的 <strong>UFCS、PPS 或 SUPERVOOC</strong> 快充期间接管调速；普通 VOOC 与 5.4 V 以下有线充电仍由系统控流。开启后，后台结合电池温度、壳温（取较高者）与最高单芯电压动态调流，并在卡片中实时展示温度、单芯电压及「电池电流 / 设定电流」。支持设置<strong>目标温度</strong>（默认 43.0 ℃，38.0–45.0 ℃，步进 1.0 ℃）、<strong>PPS 最大电流</strong>（默认 5.0 A，3.0–7.0 A）与 <strong>UFCS/SVOOC 最大电流</strong>（默认 8.0 A，3.0–12.0 A）；温度达 48.0 ℃ 或单芯接近过压时会暂停充电待回落，电量达 93% 后自动交回系统控流。也可在控制中心磁贴快捷开关。</dd>
+          <dd>仅在通过接口与读数校验、且输入电压达到 5.4 V 以上的 <strong>UFCS、PPS 或 SUPERVOOC</strong> 快充期间接管调速；普通 VOOC 与 5.4 V 以下有线充电仍由系统控流。调节电流时，只写入当前协议的强制电流节点，不修改系统充电内核或温控规则。开启后，后台结合电池温度、壳温（取较高者）与最高单芯电压动态调流，并在卡片中实时展示温度、单芯电压及「电池电流 / 设定电流」。温度达 48.0 ℃ 或单芯接近过压时会暂停充电待回落，电量达 93% 后自动交回系统控流。也可在控制中心磁贴快捷开关。</dd>
         </div>
         <div class="advanced-info-item">
-          <dt><span class="advanced-info-name">温控限流档位</span><code class="advanced-info-tag">COOL_DOWN</code></dt>
+          <dt><span class="advanced-info-name">温控限流档位</span><code class="advanced-info-tag">COOL_DOWN</code><button id="openCoolDownDetails" class="settings-button" type="button">详细档位</button></dt>
           <dd>指定厂商的温控/亮屏降流档位（0–30 档），各档对应的限流值取决于机型与协议，并非固定电流或温度。设为 0 档仍属于手动覆盖，作用是取消常规温控和亮屏降流（普通有线不加本档限流，PPS、UFCS 放开至表内最高档），但过温、过压、USB 接口保护依然有效；点「恢复默认」才会交回系统选档。开启「充电加速」期间由加速功能接管为 0 档。</dd>
         </div>
         <div class="advanced-info-item">
@@ -329,8 +335,12 @@
           <dd>开启后强制禁用 UFCS 融合快充，适合需要让多协议充电器改走 PPS 或普通 PD 时使用；关闭或恢复默认会交回厂商策略。切换后通常需要重新插拔充电线才会重新协商协议。</dd>
         </div>
         <div class="advanced-info-item">
-          <dt><span class="advanced-info-name">电池电芯数量 / 双电芯电流倍增</span></dt>
-          <dd>用于校准当前设备的串联电芯数量（单电芯或双电芯），影响电量计电流、功率与单芯电压计算；选择「双电芯」后可切换「双电芯电流倍增」以匹配驱动上报口径。切换电芯数量会结束当前进行中的记录。</dd>
+          <dt><span class="advanced-info-name">电池电芯数量</span></dt>
+          <dd>用于校准当前设备的串联电芯数量（单电芯或双电芯），影响电量计电流、功率与单芯电压计算；切换电芯数量会结束当前进行中的记录。</dd>
+        </div>
+        <div class="advanced-info-item">
+          <dt><span class="advanced-info-name">双电芯电流倍增</span></dt>
+          <dd>仅影响应用内电流的显示与统计口径，不会实际修改手机或驱动参数；无论开启或关闭，应用内的功率计算都是准确的。</dd>
         </div>
       </dl>
     </section>
@@ -407,7 +417,7 @@
     <div class="screen-time-plot"><div class="screen-time-bars"><svg id="screenTimePlot" viewBox="0 0 288 140" preserveAspectRatio="none" role="group" aria-label="24 小时亮屏时长柱状图"></svg><span id="screenTimeEmpty" class="screen-time-empty" hidden>暂无分时数据</span></div><div id="screenTimeY" class="screen-time-y" aria-hidden="true"><span>60</span><span>40</span><span>20</span><span>0</span></div></div>
     <div class="screen-time-axis" aria-hidden="true"><span>00</span><span>03</span><span>06</span><span>09</span><span>12</span><span>15</span><span>18</span><span>21</span><span>23</span></div>
     <p id="screenTimeHint" class="small screen-time-hint" aria-live="polite">本次记录内的亮屏时长</p>
-    <div class="record-chart-pages" role="group" aria-label="切换分时图表"><button type="button" data-record-chart="energy" aria-label="耗电图表，第 1 张" aria-pressed="true"><span></span></button><button type="button" data-record-chart="time" aria-label="亮屏时长图表，第 2 张" aria-pressed="false"><span></span></button></div>
+    <div class="record-chart-footer"><div class="record-chart-pages" role="group" aria-label="切换分时图表"><button type="button" data-record-chart="energy" aria-label="耗电图表，第 1 张" aria-pressed="true"><span></span></button><button type="button" data-record-chart="time" aria-label="亮屏时长图表，第 2 张" aria-pressed="false"><span></span></button></div><button id="recordAppSort" class="record-app-sort" type="button" aria-label="当前按功耗排序，点击切换到平均功率" data-sort="0" aria-controls="appRows" disabled><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 4v12m-2-2 2 2 2-2M9 5h8M9 10h6M9 15h3"/></svg><span>功耗</span></button></div>
   </section>
     <div id="appRows"></div>
     <p id="appStatsNote" class="small">按使用时段分摊整机耗电，≤1 分钟归入其他。平均功耗仅统计有效数据</p>
@@ -419,12 +429,12 @@
   <header class="subpage-header"><div class="page-heading"><button id="usageBack" class="back" type="button">返回</button><h1>使用时间</h1></div><button class="page-home" type="button" aria-label="返回主页" title="返回主页" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 10 9-7 9 7M5 9v11h5v-7h4v7h5V9"/></svg></button></header>
   <div id="usageDayScroll" class="page-scroll">
   <section id="usageDayPanel" class="card screen-time-panel" aria-label="每日亮屏使用时长">
-    <div class="screen-time-head"><h3>亮屏使用时长</h3><button id="openUsageWeek" class="usage-period-button" type="button">周视图</button></div>
+    <div class="screen-time-head"><div class="usage-day-title"><span id="usageDayHeading" class="usage-day-heading"></span><span id="usageDayBadge" class="usage-relative-badge" hidden></span></div><button id="openUsageWeek" class="usage-period-button" type="button">周视图</button></div>
     <div class="usage-detail-summary"><strong id="usageDayTotal" class="screen-time-total">—</strong><div class="screen-time-nav"><button id="usageDayPrev" class="period-step" type="button" aria-label="前一天" title="前一天"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 6.5 9 12l5.5 5.5"/></svg></button><span id="usageDayDate"></span><button id="usageDayNext" class="period-step" type="button" aria-label="后一天" title="后一天"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9.5 6.5 5.5 5.5-5.5 5.5"/></svg></button></div></div>
     <div class="screen-time-plot"><div class="screen-time-bars"><svg id="usageDayPlot" viewBox="0 0 288 140" preserveAspectRatio="none" role="group" aria-label="24 小时亮屏时长柱状图"></svg><span id="usageDayEmpty" class="screen-time-empty" hidden>暂无分时数据</span></div><div id="usageDayY" class="screen-time-y" aria-hidden="true"><span>60</span><span>40</span><span>20</span><span>0</span></div></div>
     <div class="screen-time-axis" aria-hidden="true"><span>00</span><span>03</span><span>06</span><span>09</span><span>12</span><span>15</span><span>18</span><span>21</span><span>23</span></div>
     <div id="usageDayHourDetails" class="screen-time-popover usage-hour-details" role="status" aria-label="所选小时的应用使用时长" hidden></div>
-    <p id="usageDayHint" class="small screen-time-hint" aria-live="polite">每日亮屏时长 · 长按小时查看应用</p>
+    <p id="usageDayHint" class="small screen-time-hint" aria-live="polite">左右滑动切页 · 长按小时查看应用</p>
   </section>
     <section class="card usage-app-list" aria-label="当天各应用使用时长"><div id="usageAppRows"></div><p id="usageAppListStatus" class="small" role="status"></p></section>
   </div>
@@ -433,11 +443,11 @@
   <header class="subpage-header"><div class="page-heading"><button id="usageWeekBack" class="back" type="button">返回</button><h1>周使用时间</h1></div><button class="page-home" type="button" aria-label="返回主页" title="返回主页" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 10 9-7 9 7M5 9v11h5v-7h4v7h5V9"/></svg></button></header>
   <div id="usageWeekScroll" class="page-scroll">
     <section class="card usage-week-card" aria-label="每周亮屏使用时长">
-      <div class="usage-period-head"><p id="usageWeekRange" class="small usage-week-range"></p><button id="openUsageMonthFromWeek" class="usage-period-button" type="button">月视图</button></div>
+      <div class="usage-period-head"><div class="usage-period-title"><p id="usageWeekRange" class="small usage-week-range"></p><span id="usageWeekBadge" class="usage-relative-badge" hidden></span></div><button id="openUsageMonthFromWeek" class="usage-period-button" type="button">月视图</button></div>
       <div class="usage-week-summary"><div class="usage-week-metrics"><div class="usage-week-average"><strong id="usageWeekAverage">—</strong><small id="usageWeekAverageLabel">日均</small></div><p id="usageWeekTotal">总计 —</p></div><div class="screen-time-nav usage-week-nav"><button id="usageWeekPrev" class="period-step" type="button" aria-label="前一周" title="前一周"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 6.5 9 12l5.5 5.5"/></svg></button><span id="usageWeekDate"></span><button id="usageWeekNext" class="period-step" type="button" aria-label="后一周" title="后一周"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9.5 6.5 5.5 5.5-5.5 5.5"/></svg></button></div></div>
       <div class="usage-week-plot"><div class="screen-time-bars"><svg id="usageWeekPlot" viewBox="0 0 288 140" preserveAspectRatio="none" role="group" aria-label="周一至周日的亮屏使用时长"></svg><span id="usageWeekEmpty" class="screen-time-empty" hidden>暂无已缓存的每日汇总</span></div><div class="screen-time-y" id="usageWeekY" aria-hidden="true"><span>3</span><span>2</span><span>1</span><span>0</span></div><small class="usage-week-unit" aria-hidden="true">时</small></div>
       <div id="usageWeekAxis" class="usage-week-axis" aria-hidden="true"></div>
-      <div class="usage-day-footer"><p id="usageWeekHint" class="small usage-week-hint" aria-live="polite">短按查看时长，长按打开当天</p><button id="usageWeekDelete" class="usage-day-delete" type="button" hidden>删除整周数据</button></div>
+      <div class="usage-day-footer"><p id="usageWeekHint" class="small usage-week-hint" aria-live="polite">左右滑动切页 · 短按查看，长按打开</p><button id="usageWeekDelete" class="usage-day-delete" type="button" hidden>删除整周数据</button></div>
     </section>
     <section class="card usage-app-list usage-week-app-list" aria-label="本周各应用使用时长"><div id="usageWeekAppRows"></div><p id="usageWeekAppListStatus" class="small" role="status"></p></section>
   </div>
@@ -446,13 +456,13 @@
   <header class="subpage-header"><div class="page-heading"><button id="usageMonthBack" class="back" type="button">返回</button><h1>月使用时间</h1></div><button class="page-home" type="button" aria-label="返回主页" title="返回主页" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 10 9-7 9 7M5 9v11h5v-7h4v7h5V9"/></svg></button></header>
   <div id="usageMonthScroll" class="page-scroll">
     <section class="card usage-week-card" aria-label="每月亮屏使用时长">
-      <div class="usage-period-head"><p id="usageMonthRange" class="small usage-week-range"></p><div class="screen-time-nav usage-week-nav"><button id="usageMonthPrev" class="period-step" type="button" aria-label="前一月" title="前一月"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 6.5 9 12l5.5 5.5"/></svg></button><span id="usageMonthDate"></span><button id="usageMonthNext" class="period-step" type="button" aria-label="后一月" title="后一月"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9.5 6.5 5.5 5.5-5.5 5.5"/></svg></button></div></div>
+      <div class="usage-period-head"><div class="usage-period-title"><p id="usageMonthRange" class="small usage-week-range"></p><span id="usageMonthBadge" class="usage-relative-badge" hidden></span></div><div class="screen-time-nav usage-week-nav"><button id="usageMonthPrev" class="period-step" type="button" aria-label="前一月" title="前一月"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 6.5 9 12l5.5 5.5"/></svg></button><span id="usageMonthDate"></span><button id="usageMonthNext" class="period-step" type="button" aria-label="后一月" title="后一月"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9.5 6.5 5.5 5.5-5.5 5.5"/></svg></button></div></div>
       <div class="usage-week-summary"><div class="usage-week-metrics"><div class="usage-week-average"><strong id="usageMonthAverage">—</strong><small id="usageMonthAverageLabel">日均</small></div><p id="usageMonthTotal">总计 —</p></div></div>
       <div class="usage-week-plot"><div class="screen-time-bars"><svg id="usageMonthPlot" viewBox="0 0 288 140" preserveAspectRatio="none" role="group" aria-label="每月每日的亮屏使用时长"></svg><span id="usageMonthEmpty" class="screen-time-empty" hidden>暂无已缓存的每日汇总</span></div><div class="screen-time-y" id="usageMonthY" aria-hidden="true"><span>3</span><span>2</span><span>1</span><span>0</span></div><small class="usage-week-unit" aria-hidden="true">时</small></div>
       <div id="usageMonthAxis" class="usage-week-axis" aria-hidden="true"></div>
-      <p id="usageMonthHint" class="small usage-week-hint" aria-live="polite">短按查看时长，长按打开当天</p>
+      <p id="usageMonthHint" class="small usage-week-hint" aria-live="polite">左右滑动切页 · 短按查看，长按打开</p>
     </section>
-
+    <section class="card usage-app-list usage-week-app-list" aria-label="本月各应用日均使用时长"><div id="usageMonthAppRows"></div><p id="usageMonthAppListStatus" class="small" role="status"></p></section>
   </div>
 </section>
 <section id="usageAppWeekDetail" class="detail usage-detail usage-week-detail" hidden>
@@ -460,11 +470,11 @@
   <div id="usageAppWeekScroll" class="page-scroll">
     <section class="card usage-app-summary"><span id="usageAppWeekIcon" class="app-icon usage-app-icon"></span><div class="usage-app-identity"><strong id="usageAppWeekName"></strong><small id="usageAppWeekPackage"></small></div></section>
     <section class="card usage-week-card" aria-label="每周应用使用时长">
-      <p id="usageAppWeekRange" class="small usage-week-range"></p>
+      <div class="usage-period-title usage-app-week-title"><p id="usageAppWeekRange" class="small usage-week-range"></p><span id="usageAppWeekBadge" class="usage-relative-badge" hidden></span></div>
       <div class="usage-week-summary"><div class="usage-week-metrics"><div class="usage-week-average"><strong id="usageAppWeekAverage">—</strong><small id="usageAppWeekAverageLabel">日均</small></div><p id="usageAppWeekTotal">总计 —</p></div><div class="screen-time-nav usage-week-nav"><button id="usageAppWeekPrev" class="period-step" type="button" aria-label="前一周" title="前一周"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 6.5 9 12l5.5 5.5"/></svg></button><span id="usageAppWeekDate"></span><button id="usageAppWeekNext" class="period-step" type="button" aria-label="后一周" title="后一周"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9.5 6.5 5.5 5.5-5.5 5.5"/></svg></button></div></div>
       <div class="usage-week-plot"><div class="screen-time-bars"><svg id="usageAppWeekPlot" viewBox="0 0 288 140" preserveAspectRatio="none" role="group" aria-label="该应用周一至周日的使用时长"></svg><span id="usageAppWeekEmpty" class="screen-time-empty" hidden>暂无已缓存的每日汇总</span></div><div class="screen-time-y" id="usageAppWeekY" aria-hidden="true"><span>3</span><span>2</span><span>1</span><span>0</span></div><small class="usage-week-unit" aria-hidden="true">时</small></div>
       <div id="usageAppWeekAxis" class="usage-week-axis" aria-hidden="true"></div>
-      <p id="usageAppWeekHint" class="small usage-week-hint" aria-live="polite">短按查看时长，长按打开当天</p>
+      <p id="usageAppWeekHint" class="small usage-week-hint" aria-live="polite">左右滑动切页 · 短按查看，长按打开</p>
     </section>
   </div>
 </section>
@@ -477,7 +487,7 @@
     <div class="usage-detail-summary"><strong id="usageAppTotal" class="screen-time-total">—</strong><div class="screen-time-nav"><button id="usageAppPrev" class="period-step" type="button" aria-label="前一天" title="前一天"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 6.5 9 12l5.5 5.5"/></svg></button><span id="usageAppDate"></span><button id="usageAppNext" class="period-step" type="button" aria-label="后一天" title="后一天"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9.5 6.5 5.5 5.5-5.5 5.5"/></svg></button></div></div>
     <div class="screen-time-plot"><div class="screen-time-bars"><svg id="usageAppPlot" viewBox="0 0 288 140" preserveAspectRatio="none" role="group" aria-label="24 小时亮屏时长柱状图"></svg><span id="usageAppEmpty" class="screen-time-empty" hidden>暂无分时数据</span></div><div id="usageAppY" class="screen-time-y" aria-hidden="true"><span>60</span><span>40</span><span>20</span><span>0</span></div></div>
     <div class="screen-time-axis" aria-hidden="true"><span>00</span><span>03</span><span>06</span><span>09</span><span>12</span><span>15</span><span>18</span><span>21</span><span>23</span></div>
-    <p id="usageAppHint" class="small screen-time-hint" aria-live="polite">当天的应用使用时长</p>
+    <p id="usageAppHint" class="small screen-time-hint" aria-live="polite">左右滑动切页 · 当天应用时长</p>
   </section>
   </div>
 </section>
@@ -525,8 +535,10 @@
   </div>
 </section>
 <section id="batteryHistoryPanel" class="detail battery-info-panel settings-width" hidden>
-  <header class="subpage-header"><div class="page-heading"><button id="batteryHistoryBack" class="back" type="button">返回</button><h1>历史记录</h1></div><div class="settings-header-actions"><button id="batteryHistoryTrend" class="battery-history-button" type="button">趋势</button><button id="batteryHistoryRecord" class="battery-history-button" type="button">记录</button><button class="page-home" type="button" aria-label="返回主页" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 10 9-7 9 7M5 9v11h5v-7h4v7h5V9"/></svg></button></div></header>
-  <div id="batteryHistoryScroll" class="page-scroll"><div id="batteryHistoryRows" class="battery-history-rows"></div><p id="batteryHistoryStatus" class="small"></p><button id="batteryHistoryMore" class="wide" type="button" hidden>加载更多</button></div>
+  <header class="subpage-header"><div class="page-heading"><button id="batteryHistoryBack" class="back" type="button">返回</button><h1>历史记录</h1></div><div class="settings-header-actions"><button class="page-home" type="button" aria-label="返回主页" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 10 9-7 9 7M5 9v11h5v-7h4v7h5V9"/></svg></button></div></header>
+  <div id="batteryHistoryScroll" class="page-scroll">
+    <div class="settings-maintenance battery-history-actions"><button id="batteryHistoryTrend" type="button">历史趋势</button><button id="batteryHistoryRecord" type="button">手动记录</button></div>
+    <div id="batteryHistoryRows" class="battery-history-rows"></div><p id="batteryHistoryStatus" class="small"></p><button id="batteryHistoryMore" class="wide" type="button" hidden>加载更多</button></div>
 </section>
 <section id="batteryTrendPanel" class="detail battery-info-panel" hidden>
   <header class="subpage-header"><div class="page-heading"><button id="batteryTrendBack" class="back" type="button">返回</button><h1>电池健康趋势</h1></div><button class="page-home" type="button" aria-label="返回主页" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 10 9-7 9 7M5 9v11h5v-7h4v7h5V9"/></svg></button></header>

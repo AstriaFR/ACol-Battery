@@ -4,14 +4,14 @@ package cn.astriafr.acobattery.daemon;
 final class ChargingCurrentControl {
     static final int MIN_CURRENT=1000, MAX_CURRENT=15000, FINE_CURRENT_STEP=100;
     static final long POLL_MS=1000;
-    private static final long MAX_GAP_MS=3*POLL_MS;
-    private static final int COLD_START_RISE=1500, HIGH_SOC_RISE=200, FAST_RISE=1000, RISE=400;
+    private static final long MAX_GAP_MS=3*POLL_MS, COLD_START_HOLD_MS=5*POLL_MS;
+    private static final int COLD_START_MIN_CURRENT=2000, COLD_START_RISE=500, HIGH_SOC_RISE=200, FAST_RISE=1000, RISE=400;
     private static final int THERMAL_FAST_RISE=400, THERMAL_RISE=200, THERMAL_STEP=100, THERMAL_RAPID_DROP=-400;
     private static final int TEMPERATURE_BAND=10;
 
     private final Signal battery=new Signal(30,10),shell=new Signal(30,10),voltage=new Signal(5,20);
     private VoltageLimits voltageLimits=VoltageLimits.STANDARD;
-    private long observedAt=-1,lastStepAt=-1,roomSince=-1;
+    private long observedAt=-1,lastStepAt=-1,roomSince=-1,coldStartHoldUntil=-1;
     private int lastDemand,lastOutput;
     private boolean coldStarting,limitedRise;
 
@@ -31,14 +31,13 @@ final class ChargingCurrentControl {
 
         boolean shouldPause(Integer cellMv){return cellMv!=null&&cellMv>=pauseMv;}
 
-        VoltageLimits cappedAt(int ceiling){
-            int shift=pauseMv-ceiling;
-            return shift>0?new VoltageLimits(targetMv-shift,rapidMv-shift,ceiling):this;
+        VoltageLimits shifted(int deltaMv){
+            return deltaMv==0?this:new VoltageLimits(targetMv+deltaMv,rapidMv+deltaMv,pauseMv+deltaMv);
         }
     }
 
     void reset(){
-        observedAt=lastStepAt=roomSince=-1;
+        observedAt=lastStepAt=roomSince=coldStartHoldUntil=-1;
         lastDemand=lastOutput=0;
         coldStarting=false;
         battery.clear();
@@ -118,18 +117,28 @@ final class ChargingCurrentControl {
         int riseStep=change>0&&limitRise?Math.min(change,HIGH_SOC_RISE):change;
         int reference=Math.max(MIN_CURRENT,roundDown(Math.min(effective,maximum)));
         if(restarting||limitRise&&!owned)reference=MIN_CURRENT;
-        int demand=!restarting&&owned&&lastDemand>0?Math.min(maximum,lastDemand):reference;
         boolean coolRoom=thermal==THERMAL_FAST_RISE&&cell==FAST_RISE;
+        boolean startingCold=!owned&&!restarting&&!limitRise&&coolRoom;
+        if(startingCold&&reference<COLD_START_MIN_CURRENT){
+            reference=Math.min(maximum,COLD_START_MIN_CURRENT);
+            coldStartHoldUntil=now+COLD_START_HOLD_MS;
+        }
+        int demand=!restarting&&owned&&lastDemand>0?Math.min(maximum,lastDemand):reference;
         if((restarting||!owned)&&coolRoom)coldStarting=true;
-        if(!coolRoom)coldStarting=false;
+        if(!coolRoom){
+            coldStarting=false;
+            coldStartHoldUntil=-1;
+        }
+        boolean holdingColdStart=coldStarting&&!limitRise&&coldStartHoldUntil>=0&&now<coldStartHoldUntil;
+        if(!holdingColdStart)coldStartHoldUntil=-1;
         if(change<=0)roomSince=-1;
         else if(restarting||roomSince<0)roomSince=now;
-        long interval=coldStarting||(limitRise&&coolRoom)?2*POLL_MS:coolRoom||thermal<THERMAL_RAPID_DROP||cell<=-600?POLL_MS:6*POLL_MS;
+        long interval=limitRise&&coolRoom?2*POLL_MS:coldStarting||coolRoom||thermal<THERMAL_RAPID_DROP||cell<=-600?POLL_MS:6*POLL_MS;
         boolean due=restarting||lastStepAt<0||now-lastStepAt>=interval;
         boolean canRise=!restarting&&change>0&&due&&now-roomSince>=3*POLL_MS;
+        boolean coldStepDue=due&&!holdingColdStart&&(!limitRise||!restarting&&owned);
 
         if(coldStarting){
-            boolean coldStepDue=due&&(!limitRise||!restarting&&owned);
             demand=coldStepDue?Math.min(maximum,reference+riseLimit):Math.min(maximum,Math.max(demand,reference));
         }else if(change<0){
             // A low adapter or protection vote can keep actual protocol current below our request.
@@ -140,8 +149,8 @@ final class ChargingCurrentControl {
         else if(canRise)demand=Math.min(maximum,Math.max(demand,reference+riseStep));
 
         int output=demand;
-        if(output>reference){
-            if(coldStarting)output=due&&(!limitRise||!restarting&&owned)?Math.min(output,reference+riseLimit):reference;
+        if(output>reference&&!holdingColdStart){
+            if(coldStarting)output=coldStepDue?Math.min(output,reference+riseLimit):reference;
             else output=canRise?Math.min(output,reference+riseStep):reference;
         }
         if(output>=maximum){coldStarting=false;limitedRise=false;}

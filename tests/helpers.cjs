@@ -42,5 +42,6 @@ exports.recordDom=()=>{
   const nodes=new Map(),get=id=>{if(!nodes.has(id))nodes.set(id,new Node());return nodes.get(id);};
   const kinds=['all','charge','discharge','game'].map(kind=>{const node=new Node('button');node.dataset.kind=kind;return node;});
   const scroller=new Node();scroller.className='record-scroll';get('recordsPage').append(scroller);
+  get('recordAppSort').append(new Node('span'));
   return{nodes,get,document:{hidden:false,getElementById:get,createElement:tag=>new Node(tag),createElementNS:(ns,tag)=>new Node(tag),createTextNode:text=>new Node('#text',text),addEventListener(){},querySelectorAll:selector=>selector==='[data-kind]'?kinds:[]}};
 };

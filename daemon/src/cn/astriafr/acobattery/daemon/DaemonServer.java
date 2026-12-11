@@ -306,13 +306,17 @@ final class DaemonServer {
         if (action.equals(ChargingThermal.ACTION)) {
             int count=p.length();
             String enabled=p.optString(0),target=p.optString(1),maxCurrent=p.optString(2),ppsMaxCurrent=p.optString(3);
-            if(host.stopping||count<1||count>4||!enabled.matches("[01]")||count>=2&&!target.matches("[0-9]{3}")||
-                count>=3&&!maxCurrent.matches("[0-9]{4,5}")||count==4&&!ppsMaxCurrent.matches("[0-9]{4,5}"))throw new IOException("充电加速设置无效。");
+            String maxVoltage=p.optString(4),ppsMaxVoltage=p.optString(5);
+            if(host.stopping||count<1||count>6||!enabled.matches("[01]")||count>=2&&!target.matches("[0-9]{3}")||
+                count>=3&&!maxCurrent.matches("[0-9]{4,5}")||count>=4&&!ppsMaxCurrent.matches("[0-9]{4,5}")||
+                count>=5&&!maxVoltage.matches("[0-9]{4}")||count==6&&!ppsMaxVoltage.matches("[0-9]{4}"))throw new IOException("充电加速设置无效。");
             boolean wasEnabled=host.chargingAcceleration.enabled();
             try{
                 boolean enable=enabled.equals("1");
                 if(count==1)host.chargingAcceleration.setEnabled(enable);
-                else host.chargingAcceleration.configure(enable,Integer.parseInt(target),count>=3?Integer.valueOf(maxCurrent):null,count==4?Integer.valueOf(ppsMaxCurrent):null);
+                else host.chargingAcceleration.configure(enable,Integer.parseInt(target),
+                    count>=3?Integer.valueOf(maxCurrent):null,count>=4?Integer.valueOf(ppsMaxCurrent):null,
+                    count>=5?Integer.valueOf(maxVoltage):null,count==6?Integer.valueOf(ppsMaxVoltage):null);
             }finally{
                 if(wasEnabled&&!host.chargingAcceleration.enabled())host.advancedRestore.accelerationDisabled();
             }
@@ -566,7 +570,7 @@ final class DaemonServer {
     }
 
     private JSONObject status(boolean includeReading) throws Exception {
-        JSONObject o = new JSONObject().put("ok", true).put("recorderReady", host.recorderReady && !host.stopping).put("version", "3.0-beta5").put("resumeProtocol", 1).put("fastEnabled", host.fastEnabled)
+        JSONObject o = new JSONObject().put("ok", true).put("recorderReady", host.recorderReady && !host.stopping).put("version", "3.0").put("resumeProtocol", 1).put("fastEnabled", host.fastEnabled)
             .put("androidSdk", Build.VERSION.SDK_INT).put("androidVersion", Build.VERSION.RELEASE).put("screenEventApi", host.screenEventApi)
             .put("highDesignCapacity", host.battery.usesLowVoltageProfile());
         o.put("powerDisplayEnabled", host.powerIndicator.state.enabled).put("powerDisplayError", host.powerIndicator.error());

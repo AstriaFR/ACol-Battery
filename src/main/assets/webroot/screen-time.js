@@ -173,8 +173,9 @@ export class ScreenTimePanel{
   chartScale(hours){return{maximum:Math.max(60,Math.ceil(Math.max(0,...hours)/3600000)*60),divisor:60000,formatAxis:value=>String(Math.round(value))};}
   hourAt(x){const bounds=this.plot.getBoundingClientRect();return bounds.width>0?Math.max(0,Math.min(23,Math.floor((x-bounds.left)/bounds.width*24))):0;}
   startPress(id,x,y,hour){
-    if(!this.inspectionEnabled)return;
+    if(!this.inspectionEnabled&&!this.onSwipe)return;
     this.cancelPress();if(!this.tipHost)this.hideTip();const press={id,x,y,currentX:x,currentY:y,hour,active:false,horizontal:false};this.press=press;
+    if(!this.inspectionEnabled)return;
     this.hold=setTimeout(()=>{
       if(this.press!==press)return;this.hold=null;
       if(!this.record&&!(this.entry?.through>this.entry?.dayStart))return;
@@ -183,25 +184,114 @@ export class ScreenTimePanel{
       this.requestHourDetails(press.hour);
     },350);
   }
+  canSwipe(){return true;}
+  plotWidth(){return this.plot?.getBoundingClientRect?.().width||288;}
+  clearPeek(){this.peekEl?.remove?.();this.peekEl=null;this.peekDir=0;}
+  clearOutgoing(){this.outgoingEl?.remove?.();this.outgoingEl=null;}
+  ensurePeek(direction){
+    if(this.peekDir===direction&&this.peekEl)return this.peekEl;
+    this.clearPeek();
+    const host=this.plot?.parentElement;if(!host||!this.buildPeekPlot)return null;
+    const svgEl=this.buildPeekPlot(direction);if(!svgEl)return null;
+    svgEl.classList.add('screen-time-carousel-ghost');
+    host.append(svgEl);this.peekEl=svgEl;this.peekDir=direction;
+    return svgEl;
+  }
+  fadeSummary(progress){
+    for(const id of ['screenTimeHeading','screenTimeBadge','screenTimeTotal','screenTimeDate']){
+      const el=this.node?.(id);if(el?.style&&!el.hidden)el.style.opacity=progress>0?String(Math.max(.35,1-progress*.65)):'';
+    }
+  }
+  setDragOffset(offset,direction=0,allowed=true){
+    const width=this.plotWidth();
+    if(this.plot?.style)this.plot.style.transform=offset?`translateX(${offset}px)`:'';
+    if(allowed&&direction){
+      const peek=this.ensurePeek(direction);
+      if(peek?.style)peek.style.transform=`translateX(${offset+direction*width}px)`;
+      this.fadeSummary(Math.min(1,Math.abs(offset)/(width*.45)));
+    }else{
+      this.clearPeek();this.fadeSummary(0);
+    }
+  }
+  snapBackDrag(){
+    const width=this.plotWidth(),reduced=globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    const ease='cubic-bezier(.22,1,.36,1)';
+    if(this.plot?.style){
+      const fromT=this.plot.style.transform;this.plot.style.transform='';
+      if(!reduced&&fromT&&this.plot.animate){try{this.plot.animate([{transform:fromT},{transform:'translateX(0)'}],{duration:220,easing:ease});}catch{}}
+    }
+    if(this.peekEl){
+      const peek=this.peekEl,dir=this.peekDir,fromT=peek.style.transform;this.peekEl=null;this.peekDir=0;
+      if(!reduced&&fromT&&peek.animate){
+        try{
+          const anim=peek.animate([{transform:fromT},{transform:`translateX(${dir*width}px)`}],{duration:220,easing:ease});
+          anim.finished.then(()=>peek.remove(),()=>peek.remove());
+        }catch{peek.remove();}
+      }else peek.remove();
+    }
+    for(const id of ['screenTimeHeading','screenTimeBadge','screenTimeTotal','screenTimeDate']){
+      const el=this.node?.(id);
+      if(el?.style){const fromO=el.style.opacity;el.style.opacity='';if(!reduced&&fromO&&el.animate){try{el.animate([{opacity:Number(fromO)},{opacity:1}],{duration:200,easing:ease});}catch{}}}
+    }
+  }
+  commitSlide(direction,fromOffset=0){
+    const width=this.plotWidth(),reduced=globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    const ease='cubic-bezier(.22,1,.36,1)';
+    this.clearPeek();this.clearOutgoing();
+    if(this.plot?.style)this.plot.style.transform='';
+    for(const id of ['screenTimeHeading','screenTimeBadge','screenTimeTotal','screenTimeDate']){const el=this.node?.(id);if(el?.style)el.style.opacity='';}
+    this.pendingTransition={dir:direction,fromOffset:fromOffset+direction*width};
+    const host=this.plot?.parentElement;
+    if(!reduced&&host&&this.plot?.cloneNode){
+      const ghost=this.plot.cloneNode(true);
+      ghost.removeAttribute('id');ghost.classList.add('screen-time-carousel-ghost');
+      host.append(ghost);this.outgoingEl=ghost;
+      if(ghost.animate){
+        try{
+          const anim=ghost.animate([{transform:`translateX(${fromOffset}px)`},{transform:`translateX(${-direction*width}px)`}],{duration:260,easing:ease});
+          const done=()=>{if(this.outgoingEl===ghost)this.outgoingEl=null;ghost.remove();};
+          anim.finished.then(done,done);
+        }catch{ghost.remove();this.outgoingEl=null;}
+      }else{ghost.remove();this.outgoingEl=null;}
+    }
+  }
   movePress(x,y){
-    const press=this.press;if(!press)return false;press.currentX=x;press.currentY=y;
+    const press=this.press;if(!press)return false;
+    const now=Date.now(),dt=now-(press.lastTime??now);
+    if(press.lastX===undefined){press.lastX=x;press.lastTime=now;press.vx=0;}
+    else if(x!==press.lastX||dt>=40){press.vx=(x-press.lastX)/Math.max(1,dt);press.lastX=x;press.lastTime=now;}
+    press.currentX=x;press.currentY=y;
     if(!press.active){
-      const dx=Math.abs(x-press.x),dy=Math.abs(y-press.y);
-      if(!press.horizontal&&dy>14&&dy>dx*1.1){this.cancelPress();return false;}
-      if(this.onSwipe&&dx>=42&&dx>=dy*1.5){
-        const direction=x<press.x?1:-1;this.cancelPress();this.suppressClickUntil=Date.now()+800;this.onSwipe(direction);return true;
+      const rawDx=x-press.x,dx=Math.abs(rawDx),dy=Math.abs(y-press.y);
+      if(!press.horizontal&&dy>18&&dy>dx*1.35){this.cancelPress();return false;}
+      if(this.onSwipe&&(press.horizontal||dx>=6&&dx>=dy)){
+        clearTimeout(this.hold);this.hold=null;press.horizontal=true;
+        const direction=rawDx<0?1:-1,allowed=this.canSwipe(direction),width=this.plotWidth();
+        const offset=allowed?Math.max(-width*.92,Math.min(width*.92,rawDx)):Math.max(-28,Math.min(28,rawDx*.22));
+        press.dragOffset=offset;press.dragDir=direction;press.dragAllowed=allowed;
+        this.setDragOffset(offset,direction,allowed);
+        return true;
       }
-      // Reserve a clear horizontal drag while the hold timer runs. Small finger
-      // jitter no longer cancels the timer; an ordinary vertical swipe still does.
-      if(dx>=10&&dx>=dy*1.3)press.horizontal=true;
       return press.horizontal;
     }
     this.suppressClickUntil=Date.now()+800;const hour=this.hourAt(x);
     if(hour!==press.hour){press.hour=hour;this.requestHourDetails(hour,true);}
     return true;
   }
-  cancelPress(){
+  cancelPress(skipSnap=false){
     clearTimeout(this.hold);this.hold=null;const press=this.press;this.press=null;
+    if(press?.horizontal&&!skipSnap){
+      const width=this.plotWidth(),dx=Math.abs(press.dragOffset??0),vx=Date.now()-(press.lastTime??0)<=100?Math.abs(press.vx??0):0;
+      const flick=vx>=0.22&&Math.abs((press.currentX??press.x)-press.x)>=20;
+      if(this.onSwipe&&press.dragAllowed&&(dx>=width*.16||flick)){
+        this.suppressClickUntil=Date.now()+800;
+        this.commitSlide(press.dragDir,press.dragOffset??0);
+        this.onSwipe(press.dragDir);
+        try{if(press.id!==null&&this.plot.hasPointerCapture(press.id))this.plot.releasePointerCapture(press.id)}catch{}
+        return;
+      }
+      this.snapBackDrag();
+    }else if(!skipSnap){this.setDragOffset(0,0,false);}
     if(press?.active)this.suppressClickUntil=Date.now()+800;
     try{if(press&&press.id!==null&&this.plot.hasPointerCapture(press.id))this.plot.releasePointerCapture(press.id)}catch{}
   }
