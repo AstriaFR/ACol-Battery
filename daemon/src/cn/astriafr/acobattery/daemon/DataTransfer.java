@@ -105,13 +105,7 @@ final class DataTransfer {
         File roots=new File(snapshot,"root"),apps=new File(snapshot,"app");Files.createDirectories(roots.toPath());Files.createDirectories(apps.toPath());
         File[] files=Owner.BASE.listFiles();if(files==null)throw new IOException("无法读取后台数据。");
         for(File file:files)if(!DataArchive.keepRootEntry(file.getName()))DataArchive.copyTree(file,new File(roots,file.getName()),()->{});
-        for(String name:DataArchive.APP_DIRS){
-            File source=new File(app,name),target=new File(apps,name);if(!source.exists())continue;
-            if(name.equals("shared_prefs")){
-                Files.createDirectories(target.toPath());File[] prefs=source.listFiles();if(prefs==null)throw new IOException("无法读取设置文件。");
-                for(File pref:prefs)if(!pref.getName().startsWith("startup.xml")&&!pref.getName().startsWith("maintenance.xml"))DataArchive.copyTree(pref,new File(target,pref.getName()),()->{});
-            }else DataArchive.copyTree(source,target,()->{});
-        }
+        DataArchive.snapshotApp(app,apps,()->{});
     }
     static void settleUsageBeforeBackup(Context ctx,File base)throws Exception{
         File file=new File(base,"records.db");

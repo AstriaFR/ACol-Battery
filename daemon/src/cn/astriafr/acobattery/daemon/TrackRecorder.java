@@ -22,7 +22,7 @@ final class TrackRecorder {
         Main.requirePower(r);
         t.clearSession();
         JSONObject progress = null;
-        boolean rebooted = false;
+        boolean rebooted = false, finalized = false;
         try {
             String value = host.runtimeValue(t.progressKey());
             if (t.game && value.isEmpty()) value = host.runtimeValue("session_progress_v1");
@@ -90,8 +90,9 @@ final class TrackRecorder {
                     if (!game && (r.online ? "discharge" : "charge").equals(kind)) reason = r.online ? "plugged" : "unplugged";
                     if (differentCells) reason = "cell_count_changed";
                     host.db.execSQL("UPDATE sessions SET active=0,reason=? WHERE id=?", new Object[]{reason, id});
-                    host.db.delete("sessions", "id=? AND " + SettingsStore.smallRecordWhere(host.settings), new String[]{"" + id});
+                    host.store.retention.finishSmall(id, SettingsStore.smallRecordWhere(host.settings));
                     host.settingsVersion++;
+                    finalized = true;
                 }
             }
             if (t.session >= 0) {
@@ -104,6 +105,7 @@ final class TrackRecorder {
         } finally {
             host.db.endTransaction();
         }
+        if (finalized) pruneCompletedRecords();
         if (t.session >= 0) return;
         try (Cursor c = host.db.rawQuery("SELECT value FROM runtime WHERE key='full_tail_boot'", null)) {
             if (!t.game && r.online && c.moveToFirst() && Core.sameBoot(c.getString(0), host.boot)) {
@@ -249,18 +251,36 @@ final class TrackRecorder {
                 // Keep the existing column so historical FV_MAX readings share the same field as FV_MIN.
                 host.db.execSQL("UPDATE sessions SET active=0,reason=?,tail_cycles=?,tail_float_voltage_max_mv=? WHERE id=?",
                     new Object[]{reason, cycles, tailFloatVoltage, t.session});
-                host.db.delete("sessions", "id=? AND " + SettingsStore.smallRecordWhere(host.settings), new String[]{"" + t.session});
+                host.store.retention.finishSmall(t.session, SettingsStore.smallRecordWhere(host.settings));
             }
             host.db.setTransactionSuccessful();
         } finally {
             host.db.endTransaction();
         }
         if (tail) host.batteryCompensationFloor = nextCompensationFloor;
-        if (t.session >= 0) host.settingsVersion++;
+        if (t.session >= 0) {
+            host.settingsVersion++;
+            pruneCompletedRecords();
+        }
         host.deferred.requestCapture();
         host.store.rangeId = -1;
         host.store.rangeValues = null;
         t.clearSession();
+    }
+
+    void invalidatePrunedRecords() {
+        host.settingsVersion++;
+        host.store.rangeId = -1;
+        host.store.rangeValues = null;
+        host.usageSettlement.snapshots.clear();
+    }
+
+    private void pruneCompletedRecords() {
+        try {
+            if (host.store.retention.prune() > 0) invalidatePrunedRecords();
+        } catch (RuntimeException error) {
+            FallbackDiagnostics.record("记录上限清理", error);
+        }
     }
 
     void append(RecordTrack t, Core.Reading r) throws Exception {
@@ -423,8 +443,8 @@ final class TrackRecorder {
             // hourly usage charts must not use instantaneous power samples.
             host.db.execSQL("INSERT OR IGNORE INTO game_rm_intervals(session,x,start_x,energy_mwh) VALUES(?,?,?,?)",
                 new Object[]{t.session, r.elapsed - t.startElapsed, a.elapsed - t.startElapsed, delayed ? null : nullable(energy)});
-            host.db.execSQL("UPDATE sessions SET end_elapsed=?,pct_end=?,rm_end=? WHERE id=? AND end_elapsed<=?",
-                new Object[]{r.elapsed, nullable(r.pct), nullable(r.rm), t.session, r.elapsed});
+            host.db.execSQL("UPDATE sessions SET end_elapsed=?,pct_end=COALESCE(?,pct_end),rm_end=COALESCE(?,rm_end) WHERE id=? AND end_elapsed<=?",
+                new Object[]{r.elapsed, nullable(Core.validPercentage(r.pct) ? r.pct : Double.NaN), nullable(r.rm), t.session, r.elapsed});
             t.fastStatsPrevious = r;
             while (t.fastStatsNext <= r.elapsed) t.fastStatsNext += 60000;
             checkpoint(t, t.previous);

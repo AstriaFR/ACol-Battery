@@ -99,25 +99,69 @@ public final class DataSafetyTest {
             }
         }
     }
+    static final String OLD_DAY="app_webview/Default/IndexedDB/day.bin";
     static void legacyArchive(File from,File to)throws Exception{
         try(ZipFile source=new ZipFile(from);ZipOutputStream out=new ZipOutputStream(new FileOutputStream(to))){
             JSONObject meta;try(InputStream in=source.getInputStream(source.getEntry("manifest.json"))){ByteArrayOutputStream b=new ByteArrayOutputStream();byte[] buffer=new byte[8192];int n;while((n=in.read(buffer))!=-1)b.write(buffer,0,n);meta=new JSONObject(b.toString("UTF-8"));}
             Enumeration<? extends ZipEntry> files=source.entries();
             while(files.hasMoreElements()){
                 ZipEntry file=files.nextElement();if(file.getName().equals("manifest.json"))continue;
+                if(file.getName().startsWith("app/databases/acol-front.db")){
+                    meta.getJSONObject("entries").remove(file.getName());
+                    meta.put("bytes",meta.getLong("bytes")-file.getSize());
+                    continue;
+                }
                 out.putNextEntry(new ZipEntry(file.getName()));try(InputStream in=source.getInputStream(file)){byte[] b=new byte[8192];int n;while((n=in.read(b))!=-1)out.write(b,0,n);}out.closeEntry();
             }
             byte[] log="old diagnostic".getBytes(StandardCharsets.UTF_8);String hash=DataArchive.hex(java.security.MessageDigest.getInstance("SHA-256").digest(log));
             for(String name:RETIRED){out.putNextEntry(new ZipEntry(name));out.write(log);out.closeEntry();meta.getJSONObject("entries").put(name,new JSONObject().put("size",log.length).put("sha256",hash));meta.put("bytes",meta.getLong("bytes")+log.length);}
+            byte[] day="逐小时使用时间".getBytes(StandardCharsets.UTF_8);
+            out.putNextEntry(new ZipEntry("app/"+OLD_DAY));out.write(day);out.closeEntry();
+            meta.getJSONObject("entries").put("app/"+OLD_DAY,new JSONObject().put("size",day.length)
+                .put("sha256",DataArchive.hex(java.security.MessageDigest.getInstance("SHA-256").digest(day))));
+            meta.put("bytes",meta.getLong("bytes")+day.length);
             out.putNextEntry(new ZipEntry("manifest.json"));out.write(meta.toString().getBytes(StandardCharsets.UTF_8));out.closeEntry();
         }
     }
 
+    static void webViewRetirement(Path test)throws Exception{
+        Path live=test.resolve("live"),copy=test.resolve("copy");
+        check(!WebViewProfile.needsImport(live.toFile())&&!Files.exists(live),"Created blank WebView profile");
+        put(live.resolve("app_webview/BrowserMetrics-spare.pma"),"spare");
+        check(!WebViewProfile.needsImport(live.toFile()),"Opened Chromium for an empty profile");
+        String[] old={OLD_DAY,"app_webview/Default/Local Storage/log","no_backup/.webview/spare",
+            "cache/WebView/cache","shared_prefs/WebViewChromiumPrefs.xml","databases/webview.db-wal"};
+        String[] keep={"databases/acol-front.db","databases/acol-front.db-wal","databases/acol-front.db-shm",
+            "shared_prefs/display.xml","files/error-logs/report.txt","files/app_webview/note"};
+        for(String name:old)put(live.resolve(name),"old");
+        check(WebViewProfile.needsImport(live.toFile()),"Ignored old browser data");
+        for(String name:keep)put(live.resolve(name),"keep");
+        put(live.resolve("no_backup/acol-transfer.pending"),"pending");
+        DataArchive.snapshotApp(live.toFile(),copy.toFile(),()->{});
+        for(String name:old)check(!Files.exists(copy.resolve(name)),"Copied legacy state: "+name);
+        for(String name:keep)check(text(copy.resolve(name)).equals("keep"),"Missing native data: "+name);
+        try{WebViewProfile.retire(live.toFile(),()->{throw new IOException("verification failed");});
+            throw new AssertionError("Bypassed migration verification");}catch(IOException expected){}
+        for(String name:old)check(Files.exists(live.resolve(name)),"Deleted unverified data: "+name);
+        WebViewProfile.retire(live.toFile(),()->{});
+        WebViewProfile.retire(live.toFile(),()->{throw new AssertionError("Repeated cleanup");});
+        check(!Files.exists(live.resolve("app_webview")),"Profile directory remains");
+        for(String name:old)check(!Files.exists(live.resolve(name)),"Legacy file remains: "+name);
+        for(String name:keep)check(text(live.resolve(name)).equals("keep"),"Removed unrelated data: "+name);
+        check(text(live.resolve("no_backup/acol-transfer.pending")).equals("pending"),"Lost transfer marker");
+    }
+
     static void dataTransfer(Path test,String[] args)throws Exception{
         Path snap=test.resolve("snapshot");put(snap.resolve("root/records.db"),"backup-records");put(snap.resolve("root/error-logs/log.txt"),"后台错误");put(snap.resolve("app/files/error-logs/example.txt"),"完整报告");put(snap.resolve("app/app_webview/Default/IndexedDB/day.bin"),"逐小时使用时间");put(snap.resolve("app/shared_prefs/user.xml"),"theme and choices");
+        put(snap.resolve("app/shared_prefs/WebViewChromiumPrefs.xml"),"prefs");
+        put(snap.resolve("app/databases/acol-front.db"),"native");
+        put(snap.resolve("app/databases/acol-front.db-wal"),"native-wal");
         for(String name:RETIRED)put(snap.resolve(name),"obsolete diagnostic");
         File archive=test.resolve("backup.acoldata").toFile();JSONObject manifest=DataArchive.pack(snap.toFile(),archive,"test",()->{});
         check(DataArchive.inspect(archive,null,()->{}).getLong("bytes")==manifest.getLong("bytes"),"Archive round trip failed");
+        JSONObject entries=manifest.getJSONObject("entries");
+        check(!entries.has("app/"+OLD_DAY)&&!entries.has("app/shared_prefs/WebViewChromiumPrefs.xml"),"WebView leaked into backup");
+        check(entries.has("app/databases/acol-front.db")&&entries.has("app/databases/acol-front.db-wal"),"Native data missing");
         for(String name:RETIRED)check(!manifest.getJSONObject("entries").has(name),"Excluded state included in backup: "+name);
 
         File legacy=test.resolve("legacy.acoldata").toFile();legacyArchive(archive,legacy);Path legacyOut=test.resolve("legacy-output");DataArchive.inspect(legacy,legacyOut.toFile(),()->{});
@@ -143,8 +187,10 @@ public final class DataSafetyTest {
         // Failed trial rollback removes trial WAL/SHM and preserves original pause state, without touching post-rollback WAL.
         String trialToken=UUID.randomUUID().toString();Path trialJob=root.resolve("transfer/"+trialToken);Files.createDirectories(trialJob);DataArchive.inspect(archive,trialJob.resolve("incoming").toFile(),()->{});
         DataRestore trial=new DataRestore(root.toFile(),app.toFile(),trialJob.toFile(),trialToken);trial.prepare(()->{});trial.apply(()->{});
+        check(!Files.exists(app.resolve("app_webview")),"Native restore recreated app_webview");
         put(root.resolve("records.db-wal"),"trial WAL");put(root.resolve("records.db-shm"),"trial shared memory");RecordingGate.pause(root.toFile(),"simulated unavailable battery read");
         trial.recover();
+        check(text(app.resolve("app_webview/old.bin")).equals("original-hours"),"Rollback lost profile");
         check(text(root.resolve("records.db")).equals("original-records")&&!Files.exists(root.resolve("records.db-wal"))&&!Files.exists(root.resolve("records.db-shm")),"Trial sidecars remained after rollback");
         check(text(root.resolve(RecordingGate.DISABLED)).equals("old setting")&&!Files.exists(root.resolve(RecordingGate.PROBLEM)),"Previous pause state lost");
         put(root.resolve("records.db-wal"),"WAL after original recorder restarted");trial.recover();trial.clean();
@@ -153,6 +199,8 @@ public final class DataSafetyTest {
         // Committed restore replaces user data while protecting runtime and driver recovery state.
         String token2=UUID.randomUUID().toString();Path job2=root.resolve("transfer/"+token2);Files.createDirectories(job2);DataArchive.inspect(legacy,job2.resolve("incoming").toFile(),()->{});
         DataRestore success=new DataRestore(root.toFile(),app.toFile(),job2.toFile(),token2);success.prepare(()->{});success.apply(()->{});success.commit();success.recover();success.clean();
+        check(text(app.resolve(OLD_DAY)).equals("逐小时使用时间"),"Legacy profile unavailable for import");
+        check(!Files.exists(app.resolve("databases/acol-front.db"))&&WebViewProfile.needsImport(app.toFile()),"Old backup skipped import");
         check(text(root.resolve("gauge-update.state")).equals("current boot interruption")&&!Files.exists(root.resolve("gauge-update.state.next")),"Restore overwrote current driver recovery state");
         check(text(root.resolve("records.db")).equals("backup-records")&&!Files.exists(root.resolve("recording.disabled"))&&!Files.exists(app.resolve("files/old.txt"))&&text(root.resolve("runtime/program")).equals("protected-program"),"Committed replacement mismatch");
 
@@ -168,6 +216,7 @@ public final class DataSafetyTest {
             maintenance(task.resolve("maint"));
             File rebuildDir=task.resolve("rebuild").toFile();check(rebuildDir.mkdir(),"Cannot create rebuild dir");
             databaseRebuild(rebuildDir);
+            webViewRetirement(task.resolve("profile"));
             dataTransfer(task.resolve("transfer"),args);
             System.out.println("DataSafety: maintenance/reset, database rebuild and backup/restore transfer passed");
         }finally{

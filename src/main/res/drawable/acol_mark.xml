@@ -1,0 +1,26 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <!-- 72-unit design with a one-unit optical lift. The bolt is negative space. -->
+    <group android:translateX="18" android:translateY="17">
+        <path android:pathData="M10.9 50.2 L28.9 17.7 C32.4 11.2 41.6 11.2 44.8 18.2 L60.9 51.4 C62.1 54 60.8 56 58 56 H50 Q47 56 45.5 53 L40.7 43 L48.8 33 H36.8 L40.7 20.5 L22.7 40.5 H34.4 L24.0 53.34 Q21.85 56 18.9 56 H14.3 C10.8 56 9.3 53.3 10.9 50.2 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient android:startX="13" android:startY="56" android:endX="46" android:endY="12">
+                    <item android:offset="0" android:color="#007D5C" />
+                    <item android:offset="0.54" android:color="#00B370" />
+                    <item android:offset="1" android:color="#33D977" />
+                </gradient>
+            </aapt:attr>
+        </path>
+        <path android:pathData="M50.777 30.56 L60.9 51.4 C62.1 54 60.8 56 58 56 H50 Q47 56 45.5 53 L40.7 43 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient android:startX="45" android:startY="35" android:endX="58" android:endY="57">
+                    <item android:offset="0" android:color="#00634D" />
+                    <item android:offset="0.56" android:color="#008960" />
+                    <item android:offset="1" android:color="#08BD73" />
+                </gradient>
+            </aapt:attr>
+        </path>
+    </group>
+</vector>

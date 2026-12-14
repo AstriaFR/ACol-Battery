@@ -43,7 +43,7 @@ final class RecordNotification {
         +" AND ABS(ending.wall-starting.wall-s.interval_ms)<=2000";
     private static final String LAST_SAMPLE=" ORDER BY s.x DESC LIMIT 1";
     private static final String DISCHARGE_SAMPLE=
-        "SELECT s.x,s.rm,s.voltage,s.temp,s.wall,s.pct-(SELECT pct_start FROM sessions WHERE id=s.session)"
+        "SELECT s.x,s.rm,s.voltage,s.temp,s.wall,s.pct-(SELECT pct_start FROM sessions WHERE id=s.session),s.pct"
         +" FROM samples s WHERE s.session=?1 AND s.x=COALESCE("
         +"(SELECT s.x"+ELIGIBLE+LAST_SAMPLE+"),"
         +"(SELECT s.x"+SCREEN_SAMPLE+SCREEN_DISCHARGE+" AND (s.quality&"+INVALID_READING+")=0"+LAST_SAMPLE+"))";
@@ -202,7 +202,7 @@ final class RecordNotification {
         try{
             if(request.charging){publishCharge(request,restore);return;}
             long x,wall;
-            double rm,voltage,temp,percentChange;
+            double rm,voltage,temp,percentChange,pct;
             try(Cursor row=db.rawQuery(DISCHARGE_SAMPLE,
                     new String[]{Long.toString(request.session),Long.toString(request.x)})){
                 if(!row.moveToFirst()){
@@ -211,6 +211,7 @@ final class RecordNotification {
                 }
                 x=row.getLong(0);rm=row.getDouble(1);voltage=reading(row,2);
                 temp=reading(row,3);wall=row.getLong(4);percentChange=reading(row,5);
+                pct=reading(row,6);
             }
             if(!restore&&shownSession==request.session&&shownX==x)return;
             double watts=recentPower(request.session,x);
@@ -221,7 +222,8 @@ final class RecordNotification {
                 "--es","rm",Double.toString(rm),"--es","wh",Double.toString(wh),
                 "--es","voltage",Double.toString(voltage/1000),"--es","temp",Double.toString(temp),
                 "--es","watts",Double.toString(watts),"--el","minutes",Long.toString(minutes),
-                "--es","percentChange",Double.toString(percentChange),"--el","elapsed",Long.toString(x)))return;
+                "--es","pct",Double.toString(pct),"--es","percentChange",Double.toString(percentChange),
+                "--el","elapsed",Long.toString(x)))return;
             shownSession=request.session;shownX=x;
         }catch(Exception failure){
             android.util.Log.w("AColBattery","Record notification update failed",failure);
@@ -230,8 +232,8 @@ final class RecordNotification {
 
     private void publishCharge(Request request,boolean restore)throws Exception{
         long wall;
-        double rm,current,watts,voltage,temp;
-        try(Cursor row=db.rawQuery("SELECT s.wall,s.rm,s.current,s.power,s.voltage,s.temp,t.cell_count,s.quality FROM samples s"
+        double rm,current,watts,voltage,temp,percentChange,pct;
+        try(Cursor row=db.rawQuery("SELECT s.wall,s.rm,s.current,s.power,s.voltage,s.temp,t.cell_count,s.quality,s.pct-t.pct_start,s.pct FROM samples s"
                 +" JOIN sessions t ON t.id=s.session WHERE s.session=? AND s.x=? AND s.online=1 AND (s.quality&?)=0",
                 new String[]{Long.toString(request.session),Long.toString(request.x),Integer.toString(invalidChargeQuality(request.x))})){
             if(!row.moveToFirst()){
@@ -241,10 +243,12 @@ final class RecordNotification {
             wall=row.getLong(0);rm=reading(row,1);
             current=Core.sampleCurrent(reading(row,2),row.getInt(6),row.getInt(7));
             watts=reading(row,3);voltage=reading(row,4);temp=reading(row,5);
+            percentChange=reading(row,8);pct=reading(row,9);
         }
         if(!beginPublish(request))return;
         if(!deliver("--ez","visible","true","--ez","charging","true","--ez","onlyIfMissing",Boolean.toString(restore),
                 "--el","wall",Long.toString(wall),"--el","elapsed",Long.toString(request.x),
+                "--es","pct",Double.toString(pct),"--es","percentChange",Double.toString(percentChange),
                 "--es","rm",Double.toString(rm),"--es","current",Double.toString(current),
                 "--es","watts",Double.toString(watts),"--es","voltage",Double.toString(voltage/1000),"--es","temp",Double.toString(temp)))return;
         shownSession=request.session;shownX=request.x;

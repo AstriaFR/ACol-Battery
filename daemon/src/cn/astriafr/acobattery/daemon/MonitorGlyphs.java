@@ -8,7 +8,7 @@ import android.graphics.Path;
  * Roboto outlines (wght=700, wdth=75), scaled to 8.25 dp for the performance monitor.
  * Source: google/fonts, ofl/roboto/Roboto[wdth,wght].ttf, blob 5522a368d9072fd88c299916e61fcff369949061.
  * Glyph outlines: Copyright 2011 The Roboto Project Authors, SIL OFL 1.1.
- * License: src/main/assets/webroot/assets/acol-monitor-OFL.txt.
+ * License: src/main/assets/branding/acol-monitor-OFL.txt.
  */
 final class MonitorGlyphs {
     static final float CAP_HEIGHT = 5.8652f;

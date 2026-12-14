@@ -5,7 +5,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.animation.PathInterpolator;
 
-/** Native overlays follow the same short navigation rhythm as WebView pages. */
+/** Short transitions for startup and diagnostic overlays. */
 final class PageMotion {
     private static final PathInterpolator EASE=new PathInterpolator(.2f,.75f,.25f,1);
     private PageMotion(){}

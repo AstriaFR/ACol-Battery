@@ -1,0 +1,483 @@
+package cn.astriafr.acobattery
+
+import android.graphics.drawable.ColorDrawable
+import android.os.Handler
+import android.os.Looper
+import android.view.*
+import android.widget.*
+import org.json.JSONObject
+import java.util.UUID
+import java.util.concurrent.*
+import java.time.*
+
+internal enum class Page(val title:String) {
+    HOME("ACol 电池"), RECORDS("记录"), USAGE("使用时间"), SETTINGS("设置"),
+    DETAIL("记录详情"), BATTERY("电池信息"), HISTORY("历史记录"), SNAPSHOT("电池快照"),
+    TREND("电池健康趋势"), METRICS("游戏记录自定义"), MONITOR("监视器自定义"), ADVANCED("参数设置"),
+    COOL("详细档位"), HELP("参数说明"), LOGS("错误日志"), REPORT("错误日志详情")
+}
+internal data class Route(val page:Page,val id:Long=0,var scroll:Int=0,var usage:UsageRoute?=null,val report:LogReport?=null){
+    var archive:LogArchive?=null
+}
+internal data class UsageRoute(var date:LocalDate,val period:Int,val pkg:String?,val label:String,var follow:Boolean)
+// Measure the graph against the actual space left by the overview and the record tile.
+internal class HomeScroll(app:MainActivity):ScrollView(app){
+    var graph:Bars?=null
+    init{overScrollMode=OVER_SCROLL_NEVER;isSmoothScrollingEnabled=false}
+    override fun onMeasure(widthMeasureSpec:Int,heightMeasureSpec:Int){
+        super.onMeasure(widthMeasureSpec,heightMeasureSpec)
+        val bars=graph?:return
+        val room=measuredHeight-getChildAt(0).measuredHeight+bars.measuredHeight
+        val height=maxOf(bars.ui.dp(88),room)
+        if(height!=bars.measuredHeight){
+            bars.layoutParams.height=height
+            bars.forceLayout()
+            var parent=bars.parent
+            while(parent is View && parent!==this){parent.forceLayout();parent=parent.parent}
+            super.onMeasure(widthMeasureSpec,heightMeasureSpec)
+        }
+    }
+}
+internal class Front(app:MainActivity):Design(app) {
+    val store=FrontStore(app)
+    val retention=RecordRetentionClient(store,::api)
+    private val migration=LegacyImport(app)
+    private val io=Executors.newSingleThreadExecutor()
+    private val calls=Executors.newFixedThreadPool(3)
+    private val main=Handler(Looper.getMainLooper())
+    @Volatile var closed=false
+    @Volatile var generation=0
+    @Volatile var foreground=false
+    private var ready=false
+    private val stack=mutableListOf(Route(Page.HOME))
+    val route get()=stack.last()
+    var inspectedChart:Curve?=null
+    private val root=object:LinearLayout(app){
+        init { orientation=VERTICAL }
+        override fun dispatchTouchEvent(event:MotionEvent):Boolean{
+            if(event.actionMasked==MotionEvent.ACTION_DOWN)inspectedChart?.let{chart->
+                val bounds=android.graphics.Rect()
+                if(!chart.getGlobalVisibleRect(bounds)||!bounds.contains(event.rawX.toInt(),event.rawY.toInt()))chart.clearPoint()
+            }
+            return super.dispatchTouchEvent(event)
+        }
+    }
+    private val stage=FrameLayout(app)
+    lateinit var scroll:ScrollView
+    private lateinit var pagePanel:LinearLayout
+    fun fixed(v:View,height:Int){pagePanel.addView(v,pagePanel.indexOfChild(scroll),LinearLayout.LayoutParams(-1,dp(height)))}
+    var reveal:RecordTile?=null
+    private lateinit var statusText:TextView
+    private lateinit var nav:LinearLayout
+    lateinit var body:LinearLayout
+    private var manual:Boolean?=null
+    private var themeStep="auto"
+    var live:((JSONObject)->Unit)?=null
+    var refresh:(()->Unit)?=null
+    var usageRefresh:((LocalDate)->Unit)?=null
+    var mode=-1
+    var after=-1L
+    private var stream=""
+    private var pid=0
+    private var busy=false
+    val filter=Filter()
+    fun usageTitle():String {
+        val u=route.usage?:return "使用时间"
+        return (if(u.pkg!=null)"应用" else "")+when(u.period){1->"周使用时间";2->"月使用时间";else->"使用时间"}
+    }
+    fun openUsage(date:LocalDate,period:Int=0,pkg:String?=null,label:String=""){
+        route.scroll=scroll.scrollY
+        val u=UsageRoute(date,period,pkg,label,date==LocalDate.now())
+        stack.add(Route(Page.USAGE,usage=u));render(1)
+    }
+    fun start(active:Boolean) {
+        foreground=active
+        root.setBackgroundColor(paper)
+        root.gravity=Gravity.CENTER
+        root.put(ProgressBar(app),36,36)
+        val title=root.put(text("正在加载…",15,muted),-2,-2,gap=14)
+        app.mount(root)
+        io.execute {
+            try {
+                migration.run(store)
+                val pref=store.pref("acol.theme.preference")?.let { runCatching{JSONObject(it)}.getOrNull() }
+                main.post {
+                    if(closed)return@post
+                    manual=if(pref==null)app.getSharedPreferences("display",0).all["manualDark"] as? Boolean
+                           else if(pref.optString("step") in listOf("same","reverse"))pref.optBoolean("dark") else null
+                    themeStep=pref?.optString("step")?:when(manual){null->"auto";app.systemDark()->"same";else->"reverse"}
+                    if(app.browser.tileSettingsPending){stack[0]=Route(Page.SETTINGS);app.browser.tileSettingsPending=false}
+                    ready=true;app.browser.pageLoaded=true
+                    if(app.startup.rootReady)syncRecords()
+                    compose();app.startup.showStartupNotice();scheduleSync()
+                }
+            } catch(e:Exception){
+                main.post {
+                    if(!closed){
+                        title.text="前台数据初始化失败\n"+e.message.orEmpty()
+                        root.put(action("重试"){app.browser.showNative()},-2,-2,gap=16)
+                    }
+                }
+            }
+        }
+    }
+    var expanded=false
+    fun configuration(){if(ready&&!expanded)compose()}
+    fun theme(choice:Boolean?){
+        manual=choice
+        themeStep=when(choice){null->"auto";app.systemDark()->"same";else->"reverse"}
+        val step=themeStep
+        val prefs=app.getSharedPreferences("display",0).edit()
+        if(choice==null)prefs.remove("manualDark") else prefs.putBoolean("manualDark",choice)
+        prefs.apply()
+        database({store.save("acol.theme.preference",JSONObject().put("step",step).put("dark",choice==true).toString())}){}
+        compose()
+    }
+    private fun compose(){
+        measureWindow()
+        dark=manual?:app.systemDark()
+        app.browser.activeDarkTheme=dark
+        app.window.setBackgroundDrawable(ColorDrawable(paper));app.applySystemBarAppearance(dark)
+        app.contentFrame.setBackgroundColor(paper)
+        root.removeAllViews();stage.removeAllViews();root.gravity=Gravity.TOP;root.setBackgroundColor(paper)
+        root.put(stage,0,-1,1f)
+        nav=box(true)
+        val rail=FrameLayout(app).apply {
+            background=outline(surface,18,hair)
+            setPadding(dp(6),dp(6),dp(6),dp(6))
+            clipToPadding=false
+            clipChildren=false
+        }
+        indicator=View(app).apply{background=round(tint,13)}
+        rail.addView(indicator,FrameLayout.LayoutParams(1,-1,Gravity.LEFT))
+        rail.addView(nav)
+        nav.addOnLayoutChangeListener{_,_,_,_,_,_,_,_,_->moveIndicator(false)}
+        for(i in listOf(0,1,3)){
+            val col=box().apply {gravity=Gravity.CENTER;press {if(route.page.ordinal!=i)tab(i) else if(i==0)scroll.scrollTo(0,0) else scroll.smoothScrollTo(0,0)}}
+            col.put(NavMark(app,i),21,21)
+            col.put(text(listOf("首页","记录","","设置")[i],10,muted,true).apply { gravity=Gravity.CENTER },15,-1,gap=2)
+            nav.addView(col,LinearLayout.LayoutParams(0,-1,1f).apply{if(i!=0)marginStart=dp(4)})
+        }
+        footer=object:LinearLayout(app){
+            private val shadow=android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+            override fun onDraw(canvas:android.graphics.Canvas){
+                super.onDraw(canvas)
+                if(dark)return
+                // Keep the falloff inside the footer instead of clipping a platform shadow.
+                for(i in 1..5){
+                    val spread=unit*.5f*i
+                    shadow.color=0x02203A5C
+                    val r=unit*18+spread
+                    canvas.drawRoundRect(rail.left-spread,rail.top-spread,rail.right+spread,rail.bottom+spread,r,r,shadow)
+                }
+            }
+        }.apply{
+            orientation=LinearLayout.VERTICAL
+            setWillNotDraw(false);clipToPadding=false
+            setPadding(gutter+dp(10),dp(3),gutter+dp(10),dp(8))
+            put(rail,60)
+        }
+        root.put(footer)
+        render()
+    }
+    private lateinit var indicator:View
+    private lateinit var footer:LinearLayout
+    lateinit var header:LinearLayout
+    private fun moveIndicator(animate:Boolean){
+        val target=nav.getChildAt(when(route.page){Page.RECORDS->1;Page.SETTINGS->2;else->0})?:return
+        if(target.width<=0)return
+        if(indicator.layoutParams.width!=target.width)
+            indicator.layoutParams=indicator.layoutParams.apply{width=target.width}
+        val offset=target.left.toFloat()
+        indicator.animate().cancel()
+        if(animate)indicator.animate().translationX(offset).setDuration(180).setInterpolator(ease).start()
+        else indicator.translationX=offset
+    }
+    fun tab(i:Int){
+        if(i==2){openUsage(LocalDate.now());return}
+        val direction=i.compareTo(stack.first().page.ordinal)
+        stack.clear();stack.add(Route(Page.entries[i]));render(direction)
+    }
+    fun open(page:Page,id:Long=0,report:LogReport?=null){
+        route.scroll=scroll.scrollY;stack.add(Route(page,id,report=report));render(1)
+    }
+    fun back():Boolean{
+        if(!ready)return false
+        if(hourDetails!=null){dismissUsage();return true}
+        reveal?.let{it.hideDelete();return true}
+        if(stack.size>1){stack.removeAt(stack.lastIndex);render(-1);return true}
+        if(route.page!=Page.HOME){tab(0);return true}
+        return false
+    }
+    fun reload(top:Boolean=false){route.scroll=if(top)0 else scroll.scrollY;render()}
+    private fun render(direction:Int=0){
+        dismissUsage()
+        reveal=null;generation++;stopWatch();live=null;refresh=null;usageRefresh=null;busy=false;mode=-1;after=-1
+        val current=route
+        val page=current.page
+        val footerWasVisible=footer.visibility==View.VISIBLE
+        footer.visibility=if(stack.size==1)View.VISIBLE else View.GONE
+        for(i in 0..2){
+            val col=nav.getChildAt(i) as LinearLayout
+            val icon=col.getChildAt(0) as NavMark
+            val marked=icon.idInBar==page.ordinal
+            val tone=if(marked)mint else muted
+            icon.tone=tone
+            (col.getChildAt(1) as TextView).setTextColor(tone)
+            col.isSelected=marked
+        }
+        moveIndicator(direction!=0)
+        reveal=null
+        val panel=box();pagePanel=panel
+        panel.setBackgroundColor(if(page==Page.DETAIL)surface else paper)
+        header=box(true)
+        val bar=header
+        bar.setPadding(gutter+dp(16),dp(8),gutter+dp(16),0)
+        if(page==Page.SETTINGS){
+            bar.setPadding(gutter+dp(16),dp(5),gutter+dp(16),0)
+            bar.put(text("设置",27,ink,true).apply{setPadding(0,dp(6),0,0)},-1,0,1f)
+            val themeIcon=FrameLayout(app).apply{translationX=-dp(4).toFloat()}
+            val green=color("168255")
+            themeIcon.addView(NavMark(app,if(dark)8 else 2).apply{tone=if(dark)mint else green},
+                FrameLayout.LayoutParams(dp(23),dp(23),Gravity.CENTER))
+            if(manual==null)themeIcon.addView(text("A",8,android.graphics.Color.WHITE,true).apply{
+                background=round(green);gravity=Gravity.CENTER
+            },FrameLayout.LayoutParams(dp(13),dp(13),Gravity.RIGHT or Gravity.BOTTOM))
+            themeIcon.contentDescription=if(manual==null)"主题：跟随系统" else if(dark)"主题：手动暗色" else "主题：手动亮色"
+            themeIcon.press { theme(when(themeStep){"auto"->!app.systemDark();"reverse"->app.systemDark();else->null}) }
+            bar.put(themeIcon,38,38);bar.put(Space(app),1,9)
+            bar.put(action("参数设置"){open(Page.ADVANCED)},38,82)
+            panel.put(bar,57)
+        } else if(page==Page.RECORDS){
+            bar.setPadding(gutter+dp(16),dp(12),gutter+dp(16),0)
+            panel.put(bar,82)
+        } else if(page!=Page.HOME&&page!=Page.DETAIL){
+            val edge=dp(when(page){Page.MONITOR,Page.METRICS,Page.COOL->20;Page.ADVANCED->16;else->14})+gutter
+            bar.setPadding(edge,dp(11),edge,dp(10))
+            bar.put(action("返回"){back()}.apply{background=outline(surface,10,hair)},37,55)
+            bar.put(Space(app),1,8)
+            val title=if(page==Page.USAGE)usageTitle() else page.title
+            bar.put(text(title,22,ink,true),-1,0,1f)
+            when(page){
+                Page.ADVANCED->bar.put(action("恢复默认"){resetVotes()},37,82)
+                Page.MONITOR->bar.put(action("恢复默认"){confirm("恢复默认？"){write("reset_monitor_appearance")}},37,82)
+                Page.BATTERY->bar.put(action("历史记录"){open(Page.HISTORY)}.apply {background=outline(surface,10,hair);cssSize(13f)},36,74)
+                Page.SNAPSHOT->bar.put(dangerButton("删除"){deleteSnapshot(route.id)},36,58)
+                Page.USAGE->if((route.usage?.period?:0)!=0||route.usage?.pkg!=null)bar.put(app.homeIconButton{tab(0)},38,38)
+                else->Unit
+            }
+            if(page in listOf(Page.HISTORY,Page.SNAPSHOT,Page.TREND))bar.put(app.homeIconButton{tab(0)},37,37)
+            panel.put(bar,58)
+        }
+        statusText=text("",13,danger).apply {setPadding(dp(20),dp(4),dp(20),dp(6));visibility=View.GONE}
+        panel.put(statusText)
+        scroll=if(page==Page.HOME)HomeScroll(app) else ScrollView(app).apply { isVerticalScrollBarEnabled=true;isScrollbarFadingEnabled=false;scrollBarSize=dp(3);verticalScrollbarThumbDrawable=round(if(dark)color("556558") else color("B4BFCA"),2);verticalScrollbarTrackDrawable=ColorDrawable(0);overScrollMode=View.OVER_SCROLL_IF_CONTENT_SCROLLS }
+        body=box()
+        val inset=gutter+dp(when(page){Page.HOME,Page.USAGE->14;Page.METRICS,Page.MONITOR,Page.COOL->20;Page.DETAIL,Page.TREND->0;else->16})
+        body.setPadding(inset,0,inset,dp(when(page){Page.HOME->8;Page.DETAIL->12;Page.SETTINGS->7;Page.BATTERY->13;Page.COOL->6;else->18}))
+        scroll.addView(body)
+        panel.put(scroll,0,-1,1f)
+        panel.setBackgroundColor(if(page==Page.DETAIL)surface else paper)
+        stage.swap(panel,direction,stack.size==1&&footerWasVisible,unit)
+        when(page){
+            Page.LOGS->logList()
+            Page.REPORT->logReport(requireNotNull(current.report))
+            Page.HOME->homePage()
+            Page.RECORDS->records()
+            Page.DETAIL->detail()
+            Page.USAGE->usagePage()
+            Page.BATTERY,Page.HISTORY,Page.TREND,Page.SNAPSHOT->battery()
+            else->settings()
+        }
+        if(current.scroll>0){
+            val target=scroll
+            val listener=View.OnLayoutChangeListener { _,_,_,_,_,_,_,_,_->target.scrollTo(0,current.scroll) }
+            body.addOnLayoutChangeListener(listener)
+            val content=body
+            main.postDelayed({content.removeOnLayoutChangeListener(listener)},420)
+        }
+        if(!app.startup.rootReady)phase(app.startup.connectionStatus)
+        else watch()
+    }
+    fun phase(s:String){
+        if(!ready||closed)return
+        statusText.update(s);statusText.visibility=if(s.isBlank())View.GONE else View.VISIBLE
+        if(app.startup.rootReady && s.isEmpty()){
+            syncRecords()
+            watch()
+            if(mode<0||mode==6)reload()
+        }
+    }
+    private fun syncRecords(){
+        // Bind the database generation before any page queues a read of stars.
+        database({retention.sync()}){}
+        sweepRecords()
+    }
+    private var sweepToken=0L
+    private var lastList:Long?=null
+    fun sweepRecords(){
+        if(closed||!ready||!app.startup.rootReady)return
+        val ticket=++sweepToken
+        fun batch(after:Long){
+            if(closed||ticket!=sweepToken)return
+            io.execute {
+                val next=runCatching{retention.sweepBatch(after)}.getOrElse {
+                    if(!closed)android.util.Log.w("ACol","记录缓存清理稍后重试",it)
+                    return@execute
+                }
+                if(next>0)main.post {batch(next)}
+            }
+        }
+        batch(0L)
+    }
+    fun fail(error:Throwable){
+        if(closed)return
+        statusText.text=error.message?:"操作未能完成，请重试。";statusText.visibility=View.VISIBLE
+        statusText.press { if(app.startup.rootReady)reload() else {app.browser.destroy();app.startup.showInitialization();app.startup.initialize()} }
+    }
+    var usagePopup:PopupWindow?=null
+    var hourDetails:HourDetails?=null
+    var detailEpoch=0
+        private set
+    fun dismissUsage(){
+        detailEpoch++
+        usagePopup?.dismiss()
+        hourDetails?.let{
+            hourDetails=null
+            it.graph.detailOpen=false
+            (it.parent as? ViewGroup)?.removeView(it)
+            val stamp=generation
+            val bars=it.graph
+            bars.post{if(foreground&&stamp==generation&&bars.isAttachedToWindow&&!bars.interacting)bars.idle()}
+        }
+    }
+    var explanationChanged:((JSONObject)->Unit)?=null
+    private val icons=android.util.LruCache<String,android.graphics.Bitmap>(80)
+    fun appIcon(pkg:String,target:ImageView,label:String){
+        fun fallback(){target.setImageBitmap(iconFallback(pkg,label))}
+        if(pkg.startsWith("__")){fallback();return}
+        val size=128
+        icons.get(pkg)?.let{target.setImageBitmap(it);return}
+        read({
+            runCatching{
+                val icon=app.packageManager.getApplicationIcon(pkg)
+                val bitmap=android.graphics.Bitmap.createBitmap(size,size,android.graphics.Bitmap.Config.ARGB_8888)
+                icon.setBounds(0,0,size,size);icon.draw(android.graphics.Canvas(bitmap));bitmap
+            }.getOrNull()
+        }){bitmap->if(bitmap!=null){icons.put(pkg,bitmap);target.setImageBitmap(bitmap)}else fallback()}
+    }
+    fun api(command:String):JSONObject {
+        check(!closed && app.startup.rootReady) { app.startup.connectionStatus.ifBlank{"正在连接后台…"} }
+        return checkNotNull(app.startup.root).api(command)
+    }
+    private fun <T> task(pool:ExecutorService,work:()->T,done:(T)->Unit){
+        val ticket=generation
+        if(closed)return
+        pool.execute {
+            val result=runCatching { work() }
+            main.post {
+                if(!closed&&ticket==generation)result.mapCatching(done).onFailure { busy=false;fail(it) }
+            }
+        }
+    }
+    fun <T> database(work:()->T,done:(T)->Unit)=task(io,work,done)
+    fun <T> changeSettings(work:()->T,done:(T)->Unit){
+        if(busy)return
+        busy=true
+        database(work){busy=false;done(it)}
+    }
+    fun <T> read(work:()->T,done:(T)->Unit)=task(calls,work,done)
+    fun request(command:String,done:(JSONObject)->Unit)=read({api(command)},done)
+    fun write(command:String,done:(JSONObject)->Unit={reload()}){
+        if(busy)return
+        busy=true
+        request(command){busy=false;if(it.optInt("removed")>0)sweepRecords();done(it)}
+    }
+    fun later(delay:Long,action:()->Unit){
+        val ticket=generation
+        main.postDelayed({if(!closed&&generation==ticket&&foreground)action()},delay)
+    }
+    fun startDetail()=watch()
+    private fun watch(){
+        if(mode<0||!foreground||!ready||closed||stream.isNotEmpty()||!app.startup.rootReady)return
+        val session=app.startup.root?:return
+        app.startup.takeInitialStatus().takeIf { it.isNotBlank() && mode==5 }?.let { live?.invoke(JSONObject().put("status",JSONObject(it))) }
+        val id=UUID.randomUUID().toString();stream=id
+        val args=if(mode==6)"0 -1 6 1 1 1" else if(mode==0)"${route.id} $after 0 1 1 0 1" else "0 -1 $mode 1 0 0"
+        calls.execute {
+            try {
+                session.request(JSONObject().put("id",id).put("stream",true).put("command","/data/adb/aco_battery_app/runtime/bin/curve-client watch $args"))
+            }catch(e:Exception){main.post {if(stream==id){stream="";fail(e)}}}
+        }
+    }
+    private fun stopPid(value:Int){
+        val session=app.startup.root?:return
+        if(value>1&&!calls.isShutdown)calls.execute {runCatching {session.api("stop_watch $value")}}
+    }
+    private fun stopWatch(){stream="";stopPid(pid);pid=0}
+    fun event(msg:JSONObject){
+        if(closed)return
+        val id=msg.optString("id")
+        when(msg.optString("event")){
+            "stdout" -> runCatching {
+                val data=JSONObject(msg.getString("data"))
+                val token=data.optInt("streamPid")
+                if(token>1){if(id==stream)pid=token else stopPid(token)}
+                else if(id==stream&&foreground){
+                    if(!data.optBoolean("ok"))error(data.optString("error"))
+                    val version=data.optJSONObject("status")?.optLong("listVersion",-1L)?:data.optLong("listVersion",-1L)
+                    if(version>=0 && lastList!=version){
+                        if(lastList!=null)sweepRecords()
+                        lastList=version
+                    }
+                    live?.invoke(data)
+                }
+            }.onFailure {if(id==stream)fail(it)}
+            "exit","error" -> if(stream==id) {stopWatch();later(800){watch()}}
+            "disconnected" -> {stream="";pid=0}
+        }
+    }
+    private var syncGeneration=0
+    private val sync=Runnable { syncDate(0,syncGeneration) }
+    private fun scheduleSync(){
+        main.removeCallbacks(sync)
+        if(ready&&foreground&&!closed)main.postDelayed(sync,600)
+    }
+    private var syncing=false
+    private fun syncDate(index:Int,ticket:Int){
+        if(ticket!=syncGeneration||closed||!foreground)return
+        if(syncing){scheduleSync();return}
+        if(!app.startup.rootReady){scheduleSync();return}
+        val zone=ZoneId.systemDefault()
+        val today=LocalDate.now(zone)
+        syncing=true
+        io.execute {
+            val changed=runCatching { store.collect(zone,today.minusDays(index.toLong()),::api) }
+            main.post {
+                syncing=false
+                if(ticket!=syncGeneration||closed||!foreground)return@post
+                if(changed.getOrNull()==true){
+                    usageRefresh?.invoke(today.minusDays(index.toLong()))
+                }
+                if(index==0&&changed.isFailure&&route.page==Page.USAGE)fail(changed.exceptionOrNull()!!)
+                if(index<9)main.postDelayed({syncDate(index+1,ticket)},110)
+                else main.postDelayed(sync,30000)
+            }
+        }
+    }
+    fun active(value:Boolean){
+        foreground=value
+        if(!ready)return
+        if(value){watch();scheduleSync();sweepRecords();refresh?.invoke()}
+        else {syncGeneration++;stopWatch();main.removeCallbacks(sync);dismissUsage()}
+    }
+    fun close():CountDownLatch {
+        dismissUsage()
+        closed=true;generation++;migration.close();main.removeCallbacksAndMessages(null)
+        stopWatch();calls.shutdownNow()
+        val latch=CountDownLatch(1)
+        io.execute {try{store.close()}finally{latch.countDown()}}
+        io.shutdown()
+        return latch
+    }
+}

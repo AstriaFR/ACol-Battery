@@ -7,7 +7,7 @@ from fontTools.ttLib import TTFont
 parser=argparse.ArgumentParser(description=__doc__)
 parser.add_argument('source',type=Path,help='源泉圆体原始粗体文件')
 args=parser.parse_args()
-assets=Path(__file__).resolve().parents[1]/'src/main/assets/webroot/assets'
+assets=Path(__file__).resolve().parents[1]/'src/main/assets/branding'
 if not (assets/'acol-cjk-OFL.txt').is_file():raise SystemExit('缺少源泉圆体原版权及 OFL 文件。')
 font=TTFont(args.source)
 copyrights=[entry.toUnicode() for entry in font['name'].names if entry.nameID==0]

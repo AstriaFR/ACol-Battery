@@ -3,7 +3,6 @@ package cn.astriafr.acobattery.daemon;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.Locale;
 import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -29,10 +28,6 @@ final class AccelerationVotes {
             this.effectiveVoter=effectiveVoter;this.forced="DEBUG_FORCE_CLIENT".equals(effectiveVoter);
         }
 
-        String limitStatus(int powerLimit,int cap){
-            String source=cap==powerLimit?"协商功率":"协议电流上限";
-            return String.format(Locale.ROOT,"%.2f A · %s",cap/1000.0,source);
-        }
     }
 
     static CurrentVotes readCurrentVotes(Node node)throws IOException {

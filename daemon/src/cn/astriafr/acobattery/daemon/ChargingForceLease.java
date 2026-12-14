@@ -14,6 +14,7 @@ final class ChargingForceLease {
     private final String boot;
     private final boolean watched;
     private String current;
+    private String floatRecord="";
     private boolean coolDown,tracking,initialized;
     private long renewedAt;
 
@@ -42,13 +43,21 @@ final class ChargingForceLease {
 
     private void persist(String nextCurrent,boolean nextCoolDown,long now)throws IOException{
         if(!watched)return;
-        if(nextCoolDown||!NO_CURRENT.equals(nextCurrent)){
-            Owner.write(file,boot+" "+deadline(nextCurrent,now)+" "+(nextCoolDown?1:0)+" "+nextCurrent+"\n");
+        if(nextCoolDown||!NO_CURRENT.equals(nextCurrent)||!floatRecord.isEmpty()){
+            Owner.write(file,boot+" "+deadline(nextCurrent,now)+" "+(nextCoolDown?1:0)+" "+nextCurrent+floatRecord+"\n");
             tracking=true;
         }else if(tracking){
             Files.deleteIfExists(file.toPath());
             tracking=false;
         }
+    }
+
+    void recordFloat(OplusVotes.ForceState saved,int applied,int pending)throws IOException{
+        if(!watched||!initialized)throw new IOException("充电接管监护尚未就绪。");
+        String previous=floatRecord;
+        floatRecord=saved==null?"":" "+(saved.active?1:0)+" "+saved.value+" "+applied+" "+pending;
+        try{persist(current,coolDown,renewedAt);}
+        catch(IOException|RuntimeException failure){floatRecord=previous;throw failure;}
     }
 
     void restoreJournal()throws IOException{

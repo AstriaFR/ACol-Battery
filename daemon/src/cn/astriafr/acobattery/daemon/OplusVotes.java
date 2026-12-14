@@ -129,7 +129,7 @@ final class OplusVotes {
         }
         if(node==Node.FV_DEC){
             if(Files.notExists(DEC_CV))return result.put("missing",true);
-            return result.put("effective",readNumber(DEC_CV,FV_DEC_VALUE));
+            return result.put("effective",floatDecrement());
         }
         if(node==Node.DEC_DELTA){
             if(Files.notExists(DEC_DELTA))return result.put("missing",true);
@@ -188,10 +188,18 @@ final class OplusVotes {
     }
 
     static void writeForceState(Node node,ForceState target)throws IOException {
+        writeForceState(node,target,null);
+    }
+
+    static void writeForceState(Node node,ForceState target,ForceState expected)throws IOException {
         Path active=node.directory.resolve("force_active"),value=node.directory.resolve("force_val");
         ForceState before=forceState(node,false);
+        if(expected!=null&&!before.matches(expected))throw new IOException(node.name()+" 强制状态已变化。");
         if(before.active&&!target.active)writeForce(node,active,"0");
         if(before.value!=target.value)writeForce(node,value,Integer.toString(target.value));
+        if(expected!=null&&target.active&&before.value!=target.value&&
+            !forceState(node,false).matches(new ForceState(before.active,target.value)))
+            throw new IOException(node.name()+" 强制状态已变化。");
         if(target.active||!before.active&&!target.matches(before))writeForce(node,active,target.active?"1":"0");
         if(!target.matches(forceState(node,false)))throw new IOException(node.name()+" 写入读回不一致。");
         verifyForce(node,target.active,Integer.toString(target.value));
@@ -500,6 +508,8 @@ final class OplusVotes {
             throw new IOException(enable?"未能开启旁路充电。":"未能关闭旁路充电。",e);
         }
     }
+
+    static int floatDecrement()throws IOException{return readNumber(DEC_CV,FV_DEC_VALUE);}
 
     private static int readNumber(Path path,Pattern pattern)throws IOException {
         Matcher match=pattern.matcher(read(path));

@@ -8,7 +8,7 @@ from fontTools.varLib.instancer import instantiateVariableFont
 parser=argparse.ArgumentParser(description=__doc__)
 parser.add_argument('source',type=Path,help='Nunito 原始字体文件')
 args=parser.parse_args()
-assets=Path(__file__).resolve().parents[1]/'src/main/assets/webroot/assets'
+assets=Path(__file__).resolve().parents[1]/'src/main/assets/branding'
 if not (assets/'acol-brand-OFL.txt').is_file():raise SystemExit('缺少 Nunito 的版权与 OFL 许可文件。')
 font=TTFont(args.source)
 if 'fvar' in font:font=instantiateVariableFont(font,{'wght':700},inplace=True)

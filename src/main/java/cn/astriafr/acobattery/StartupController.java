@@ -35,7 +35,6 @@ import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.Locale;
 import java.util.List;
-import java.util.ArrayDeque;
 
 /** Initialization, root deployment, recovery and startup reports. */
 final class StartupController {
@@ -52,15 +51,6 @@ final class StartupController {
     volatile boolean initialized,rootReady;
     volatile String connectionStatus="";
     final Object channelLock=new Object();
-    private static final class QueuedRequest {
-        final JSONObject request;
-        final long pageGeneration,deadline;
-        QueuedRequest(JSONObject request,long pageGeneration,long deadline){
-            this.request=request;this.pageGeneration=pageGeneration;this.deadline=deadline;
-        }
-        boolean stale(long generation,long now){return pageGeneration!=generation||deadline>0&&now>=deadline;}
-    }
-    private final ArrayDeque<QueuedRequest> waitingRequests=new ArrayDeque<>();
     private String initialStatus="";
     boolean channelLost;
     FrameLayout errorPage;Boolean errorPageDark;String currentPhase="初始化";
@@ -99,7 +89,7 @@ final class StartupController {
     }
     void disconnect(){
         RootSession previous;
-        synchronized(channelLock){previous=root;root=null;rootReady=false;channelLost=true;waitingRequests.clear();initialStatus="";}
+        synchronized(channelLock){previous=root;root=null;rootReady=false;channelLost=true;initialStatus="";}
         if(previous!=null)previous.close();
     }
     void close(){
@@ -123,60 +113,25 @@ final class StartupController {
         }catch(Exception failure){archiveError("startup","应用升级恢复参数失败",failure.toString());}
         connected(session,status);return status;
     }
-    void post(String text,long pageGeneration){
-        if(!initialized||app.destroyed||text==null||text.length()>8192)return;
-        JSONObject request=null;
-        try{
-            request=new JSONObject(text);
-            if(!request.optString("id").matches("[a-f0-9-]{12,48}"))return;
-            request.remove("action");request.remove("commit");request.remove("timeoutMs");
-            request.remove(OperationTimeout.START_BEFORE);
-            long deadline=0;
-            if(!request.optBoolean("stream")){
-                long now=System.currentTimeMillis(),expiresAt=request.optLong("expiresAt",now+OperationTimeout.MAX_MS);
-                if(expiresAt<=now)throw new java.net.SocketTimeoutException("操作超时，请重试。");
-                deadline=SystemClock.elapsedRealtime()+Math.min(OperationTimeout.MAX_MS,expiresAt-now);
-                request.put(OperationTimeout.START_BEFORE,deadline);
-            }
-            request.remove("expiresAt");
-            synchronized(channelLock){
-                if(app.destroyed||app.browser.pageGeneration!=pageGeneration)return;
-                long now=SystemClock.elapsedRealtime();
-                OperationTimeout.requireStartBefore(deadline,now);
-                if(!rootReady){
-                    if(channelLost)throw new IOException("root 连接已断开。");
-                    waitingRequests.removeIf(queued->queued.stale(pageGeneration,now));
-                    if(waitingRequests.size()>=32)throw new IOException("正在连接后台，请稍候。");
-                    waitingRequests.add(new QueuedRequest(request,pageGeneration,deadline));return;
-                }
-                root.request(request);
-            }
-        }catch(Exception error){
-            if(request==null||pageGeneration!=app.browser.pageGeneration)return;
-            String message=error instanceof java.net.SocketTimeoutException||(error instanceof IOException&&"正在连接后台，请稍候。".equals(error.getMessage()))?error.getMessage():"root 连接已断开，请重新打开 App。";
-            try{app.browser.deliver(new JSONObject().put("id",request.optString("id")).put("event","error").put("message",message));}
-            catch(JSONException ignored){}
-        }
-    }
     void showInitialization(){
         if(app.destroyed)return;
         boolean dark=app.launchDark();
         initialized=false;errorPage=null;errorPageDark=null;errorText=null;errorScroll=null;errorTitle=null;errorCopy=null;errorRebuild=null;canRebuild=false;showingFallbackReport=false;openedReport="";
         LinearLayout layout=new LinearLayout(app);initializationContent=layout;layout.setOrientation(LinearLayout.VERTICAL);layout.setGravity(Gravity.CENTER_VERTICAL);layout.setPadding(app.dp(28),app.dp(32),app.dp(28),app.dp(32));layout.setBackgroundColor(MainActivity.surface(dark));
         LinearLayout title=new LinearLayout(app);title.setGravity(Gravity.CENTER_VERTICAL);
-        ImageView icon=new ImageView(app);try(InputStream in=app.getAssets().open("webroot/assets/acol-icon.png")){icon.setImageBitmap(BitmapFactory.decodeStream(in));}catch(IOException ignored){}
+        ImageView icon=new ImageView(app);try(InputStream in=app.getAssets().open("branding/acol-icon.png")){icon.setImageBitmap(BitmapFactory.decodeStream(in));}catch(IOException ignored){}
         title.addView(icon,new LinearLayout.LayoutParams(app.dp(58),app.dp(58)));
         LinearLayout names=new LinearLayout(app);names.setOrientation(LinearLayout.VERTICAL);names.setPadding(app.dp(14),0,0,0);
         TextView name=new TextView(app);name.setText("ACol 电池");name.setTextSize(32);
         try{
-            Font latin=new Font.Builder(app.getAssets(),"webroot/assets/acol-brand.ttf").setWeight(700).build();
-            Font chinese=new Font.Builder(app.getAssets(),"webroot/assets/acol-cjk.otf").setWeight(700).build();
+            Font latin=new Font.Builder(app.getAssets(),"branding/acol-brand.ttf").setWeight(700).build();
+            Font chinese=new Font.Builder(app.getAssets(),"branding/acol-cjk.otf").setWeight(700).build();
             name.setTypeface(new Typeface.CustomFallbackBuilder(new FontFamily.Builder(latin).build())
                 .addCustomFallback(new FontFamily.Builder(chinese).build())
                 .setStyle(new FontStyle(700,FontStyle.FONT_SLANT_UPRIGHT)).build());
         }catch(Exception ignored){name.setTypeface(null,Typeface.BOLD);}
         name.setTextColor(dark?Color.rgb(230,237,232):Color.rgb(24,38,56));names.addView(name);
-        TextView version=new TextView(app);try{version.setText(app.getPackageManager().getPackageInfo(app.getPackageName(),0).versionName+" · AstriaFR");}catch(Exception ignored){version.setText("3.0 · AstriaFR");}version.setTextColor(dark?Color.rgb(165,183,172):Color.rgb(96,113,133));version.setTextSize(13);names.addView(version);title.addView(names);layout.addView(title);
+        TextView version=new TextView(app);try{version.setText(app.getPackageManager().getPackageInfo(app.getPackageName(),0).versionName+" · AstriaFR");}catch(Exception ignored){version.setText("3.1 · AstriaFR");}version.setTextColor(dark?Color.rgb(165,183,172):Color.rgb(96,113,133));version.setTextSize(13);names.addView(version);title.addView(names);layout.addView(title);
         stage=new TextView(app);stage.setTextSize(20);stage.setMinLines(1);stage.setIncludeFontPadding(false);stage.setTypeface(null,Typeface.BOLD);stage.setTextColor(dark?Color.rgb(117,223,164):Color.rgb(7,130,103));stage.setPadding(0,app.dp(32),0,app.dp(12));layout.addView(stage);
         detail=new TextView(app);detail.setTextSize(14);detail.setIncludeFontPadding(false);detail.setMinLines(2);detail.setMinHeight(app.dp(48));detail.setGravity(Gravity.TOP);detail.setTextColor(dark?Color.rgb(165,183,172):Color.rgb(96,113,133));detail.setLineSpacing(app.dp(5),1);layout.addView(detail);
         progress=new ProgressBar(app,null,android.R.attr.progressBarStyleHorizontal);progress.setIndeterminate(true);LinearLayout.LayoutParams line=new LinearLayout.LayoutParams(-1,app.dp(4));line.topMargin=app.dp(24);layout.addView(progress,line);
@@ -193,16 +148,12 @@ final class StartupController {
     void phase(String name,String text){currentPhase=name;if(app.destroyed)return;app.runOnUiThread(()->{if(!app.destroyed&&stage!=null&&detail!=null){stage.setText(name);detail.setText(text);}});}
     void connectionPhase(String text){
         connectionStatus=text;
-        app.runOnUiThread(()->{if(!app.destroyed&&app.browser.web!=null)app.browser.web.evaluateJavascript("window.dispatchEvent(new CustomEvent('aco-connection',{detail:"+JSONObject.quote(text)+"}))",null);});
+        app.runOnUiThread(()->{if(!app.destroyed)app.browser.phase(text);});
     }
     void connected(RootSession session,JSONObject status)throws Exception{
         synchronized(channelLock){
             if(app.destroyed||root!=session||channelLost)throw new IOException("前台连接已关闭。");rootReady=true;
             initialStatus=status.toString();
-            QueuedRequest queued;
-            while((queued=waitingRequests.poll())!=null){
-                if(!queued.stale(app.browser.pageGeneration,SystemClock.elapsedRealtime()))root.request(queued.request);
-            }
         }
         connectionPhase("");
     }
@@ -251,7 +202,7 @@ final class StartupController {
         openedReport=report;
         errorTitle.setText(fallback?"初始化降级报告":"初始化问题");errorText.setText(ErrorReport.concise(report));
         errorScroll.scrollTo(0,0);
-        reportHome.setVisibility(rootReady&&app.browser.web!=null?View.VISIBLE:View.GONE);
+        reportHome.setVisibility(rootReady&&app.browser.pageLoaded?View.VISIBLE:View.GONE);
         errorRebuild.setVisibility(!fallback&&canRebuild&&!rebuilding?View.VISIBLE:View.GONE);
         boolean newErrorParent=errorPage.getParent()!=app.contentFrame;
         if(newErrorParent){if(errorPage.getParent() instanceof android.view.ViewGroup)((android.view.ViewGroup)errorPage.getParent()).removeView(errorPage);app.contentFrame.addView(errorPage,new FrameLayout.LayoutParams(-1,-1));}
@@ -432,7 +383,7 @@ final class StartupController {
     void initialize(RootSession authorized){
         if(app.destroyed||awaitingDatabaseBackup){if(authorized!=null)authorized.close();return;}
         if(app.getSharedPreferences("maintenance",Context.MODE_PRIVATE).getBoolean("clearPending",false)){if(authorized!=null)authorized.close();app.clearAllData();return;}
-        synchronized(channelLock){rootReady=false;waitingRequests.clear();initialStatus="";}
+        synchronized(channelLock){rootReady=false;initialStatus="";}
         canRebuild=false;if(rebuild!=null)rebuild.setVisibility(View.GONE);
         probeReport=null;downgradeReport="";pendingNotices=java.util.Collections.emptyList();
         if(startupNotice!=null){startupNotice.dismiss();startupNotice=null;}
@@ -488,7 +439,7 @@ final class StartupController {
                 app.getSharedPreferences("startup",Context.MODE_PRIVATE).edit().putBoolean("initialized",true).putInt("androidSdk",Build.VERSION.SDK_INT).commit();
                 archive.delete();
                 phase("初始化完成","正在打开电池记录。");
-                app.runOnUiThread(()->{if(!app.destroyed){pendingNotices=notices;downgradeReport=report;app.browser.showWeb();}});
+                app.runOnUiThread(()->{if(!app.destroyed){pendingNotices=notices;downgradeReport=report;app.browser.showNative();}});
             }catch(Exception e){
                 disconnect();
                 if(app.clearingData||app.transferringData)return;

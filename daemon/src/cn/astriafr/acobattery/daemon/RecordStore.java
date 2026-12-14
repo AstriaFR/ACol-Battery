@@ -12,19 +12,21 @@ final class RecordStore {
     private static final int RECORD_PAGE_SIZE=30;
     static final String SAMPLING_DEFAULTS_MIGRATION="sampling_defaults_14184";
     final SQLiteDatabase db;
+    final RecordRetention retention;
     long rangeId=-1,rangeEnd=-1,rangeCount;
     JSONObject rangeValues;
     RecordStore(File data)throws Exception{
         DatabaseRebuild.checkPending(data);
         db=SafeDatabase.openRecords(new File(data,"records.db"));
         db.execSQL("PRAGMA foreign_keys=ON");
+        RecordRetention.initRuntime(db);
         db.execSQL("CREATE TABLE IF NOT EXISTS sessions(id INTEGER PRIMARY KEY AUTOINCREMENT,kind TEXT NOT NULL,start_wall INTEGER,start_elapsed INTEGER,boot TEXT,end_elapsed INTEGER,pct_start REAL,pct_end REAL,rm_start REAL,rm_end REAL,active INTEGER NOT NULL,reason TEXT,missed INTEGER DEFAULT 0,anomalies INTEGER DEFAULT 0)");
         db.execSQL("CREATE TABLE IF NOT EXISTS samples(session INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,x INTEGER NOT NULL,rm REAL,pct REAL,current REAL,voltage REAL,power REAL,quality INTEGER NOT NULL,interval_ms INTEGER,PRIMARY KEY(session,x)) WITHOUT ROWID");
         db.execSQL("CREATE TABLE IF NOT EXISTS apps(session INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,pkg TEXT NOT NULL,ms INTEGER NOT NULL,mah REAL NOT NULL,energy_mwh REAL NOT NULL DEFAULT 0,energy_ms INTEGER NOT NULL DEFAULT 0,mah_ms INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(session,pkg)) WITHOUT ROWID");
         db.execSQL("CREATE TABLE IF NOT EXISTS screen_spans(session INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,start_wall INTEGER NOT NULL,end_wall INTEGER NOT NULL,screen_on INTEGER NOT NULL,PRIMARY KEY(session,start_wall,end_wall)) WITHOUT ROWID");
         db.execSQL("CREATE TABLE IF NOT EXISTS screen_app_spans(session INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,start_wall INTEGER NOT NULL,end_wall INTEGER NOT NULL,pkg TEXT NOT NULL,PRIMARY KEY(session,start_wall,end_wall)) WITHOUT ROWID");
         db.execSQL("CREATE TABLE IF NOT EXISTS game_rm_intervals(session INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,x INTEGER NOT NULL,start_x INTEGER NOT NULL,energy_mwh REAL,PRIMARY KEY(session,x)) WITHOUT ROWID");
-        db.execSQL("CREATE TABLE IF NOT EXISTS runtime(key TEXT PRIMARY KEY,value TEXT NOT NULL) WITHOUT ROWID");
+        retention=new RecordRetention(db);
         db.execSQL("CREATE TABLE IF NOT EXISTS performance_samples(session INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,x INTEGER NOT NULL,data TEXT NOT NULL,PRIMARY KEY(session,x)) WITHOUT ROWID");
         db.execSQL("CREATE TABLE IF NOT EXISTS performance_profiles(session INTEGER PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,meta TEXT NOT NULL)");
         db.execSQL("CREATE TABLE IF NOT EXISTS battery_history(id INTEGER PRIMARY KEY AUTOINCREMENT,source_session INTEGER UNIQUE NOT NULL,completed_wall INTEGER NOT NULL,cycles INTEGER,snapshot TEXT)");
@@ -126,7 +128,10 @@ final class RecordStore {
             +"(SELECT MAX(x) FROM performance_samples WHERE session=s.id) "
             +"FROM sessions s LEFT JOIN performance_profiles p ON p.session=s.id WHERE s.id=?",new String[]{""+id})){
             if(!c.moveToFirst())throw new IOException("记录不存在或已删除");
-            end=c.getLong(0);through=c.isNull(4)?-1:c.getLong(4);
+            through=c.isNull(4)?-1:c.getLong(4);
+            // The battery clock can lead or lag performance. Keep the session duration
+            // but give paginated exports the last performance point of this snapshot.
+            end=Math.max(c.getLong(0),through);
             out.put("active",c.getInt(1)!=0).put("intervalMs",Math.round(c.getDouble(2)*1000))
                 .put("meta",c.isNull(3)?JSONObject.NULL:new JSONObject(c.getString(3)));
         }
@@ -136,11 +141,12 @@ final class RecordStore {
             new String[]{""+id,""+after,""+through,""+(limit+1)})){
             while(c.moveToNext()){
                 if(points.length()==limit){more=true;break;}
-                end=Math.max(end,c.getLong(0));points.put(new JSONArray(c.getString(1)));after=c.getLong(0);
+                points.put(new JSONArray(c.getString(1)));after=c.getLong(0);
                 if(!c.isNull(2))walls.put(new JSONArray().put(after).put(c.getLong(2)));
             }
         }
-        return out.put("points",points).put("wallTimes",walls).put("end",end).put("cursor",after+1).put("more",more);
+        return out.put("points",points).put("wallTimes",walls).put("end",end).put("performanceThrough",through)
+            .put("cursor",after+1).put("more",more);
     }
     JSONObject chargeIntegral(long id,long startWall,long duration)throws Exception{
         int cells;
@@ -272,7 +278,7 @@ final class RecordStore {
         String[] ids=new String[p.length()];StringJoiner placeholders=new StringJoiner(",");
         for(int i=0;i<ids.length;i++){long id=p.getLong(i);if(id<1)throw new IOException("缓存记录无效");ids[i]=""+id;placeholders.add("?");}
         JSONArray existing=new JSONArray(),identities=new JSONArray();try(Cursor c=db.rawQuery("SELECT id,start_wall FROM sessions WHERE id IN ("+placeholders+")",ids)){while(c.moveToNext()){existing.put(c.getLong(0));identities.put(new JSONArray().put(c.getLong(0)).put(c.isNull(1)?JSONObject.NULL:c.getLong(1)));}}
-        return o.put("ids",existing).put("records",identities);
+        return o.put("ids",existing).put("records",identities).put("generation",retention.generation());
     }
     JSONObject list(JSONArray p,int hidePct,long settingsVersion)throws Exception{JSONObject o=new JSONObject().put("ok",true);
         boolean all=p.optString(0,"0").equals("1"),favorites=p.length()==8;

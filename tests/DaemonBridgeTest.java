@@ -55,6 +55,13 @@ public final class DaemonBridgeTest {
         check(Arrays.equals(AppBridge.parse(client+"set_charge_thermal 1"),new String[]{"api","set_charge_thermal","1"}));
         check(Arrays.equals(AppBridge.parse(client+"set_charge_thermal 0"),new String[]{"api","set_charge_thermal","0"}));
         check(AppBridge.parse(client+"set_charge_thermal 1 420 8500").length==5);
+        check(AppBridge.parse(client+"oplus_votes").length==2);
+        check(AppBridge.parse(client+"oplus_votes 1")[2].equals("1"));
+        rejected(client+"oplus_votes 2");
+        check(AppBridge.parse(client+"set_charge_thermal 1 430 8000 5000 4570 4500").length==8);
+        check(AppBridge.parse(client+"set_charge_thermal 1 430 8000 5000 keep 4400")[6].equals("keep"));
+        rejected(client+"set_charge_thermal 1 430 8000 5000 keep");
+        rejected(client+"set_charge_thermal 1 430 8000 5000 4500 keep");
         rejected(client+"set_charge_thermal");
         rejected(client+"set_charge_thermal 2");
         rejected(client+"set_charge_thermal 1 8500");

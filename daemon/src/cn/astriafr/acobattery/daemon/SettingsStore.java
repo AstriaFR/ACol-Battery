@@ -65,7 +65,7 @@ final class SettingsStore {
 
     static String smallRecordWhere(JSONObject value) {
         // Require measured start and end percentages for threshold deletion.
-        return "active=0 AND fast_seconds=0 AND (reason IS NULL OR reason<>'full_tail_confirmed')"
+        return "active=0 AND fast_seconds=0 AND (reason IS NULL OR reason<>'full_tail_confirmed') AND " + RecordRetention.NOT_FAVORITE
             + " AND pct_start IS NOT NULL AND pct_end IS NOT NULL AND ABS(pct_end-pct_start)<=" + value.optInt("deletePct", DEFAULT_DELETE_PCT)
             + " AND EXISTS(SELECT 1 FROM samples WHERE session=sessions.id AND x=0 AND pct BETWEEN 0 AND 100)"
             + " AND EXISTS(SELECT 1 FROM samples WHERE session=sessions.id AND x=sessions.end_elapsed-sessions.start_elapsed AND pct BETWEEN 0 AND 100)";
@@ -203,13 +203,17 @@ final class SettingsStore {
     }
 
     private JSONObject saveValues(JSONArray nextValues, boolean prune, boolean reset, int manual) throws Exception {
+        if (prune && !host.store.retention.ready()) throw new IOException("收藏同步尚未完成，请稍后重试。");
         JSONObject next = decode(nextValues);
         int removed = 0;
         next.put("manualChartRanges", manual).put(RecordNotification.SETTING, !reset && host.settings.optBoolean(RecordNotification.SETTING));
         host.db.beginTransaction();
         try {
             persistValues(nextValues, manual);
-            if (reset) host.db.delete("runtime", "key=?", new String[]{RecordNotification.RUNTIME_KEY});
+            if (reset) {
+                host.db.delete("runtime", "key=?", new String[]{RecordNotification.RUNTIME_KEY});
+                host.store.retention.resetLimit();
+            }
             if (prune) removed = host.db.delete("sessions", smallRecordWhere(next), null);
             host.db.setTransactionSuccessful();
         } finally {

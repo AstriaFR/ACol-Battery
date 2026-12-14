@@ -1,0 +1,5 @@
+-keep class cn.astriafr.acobattery.** { *; }
+-keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod,SourceFile,LineNumberTable,Exceptions
+-dontoptimize
+-dontobfuscate
+-dontwarn org.jetbrains.annotations.**

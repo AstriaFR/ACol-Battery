@@ -1,0 +1,6 @@
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@android:color/white" />
+    <foreground android:drawable="@drawable/acol_mark" />
+    <!-- The themed icon uses the same silhouette as an alpha mask. -->
+    <monochrome android:drawable="@drawable/acol_mark" />
+</adaptive-icon>

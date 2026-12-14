@@ -22,7 +22,12 @@ parser.add_argument('--keystore',default=os.environ.get('ACO_KEYSTORE'),help='Si
 parser.add_argument('--password-file',default=os.environ.get('ACO_KEYSTORE_PASSWORD_FILE'),help='UTF-8 file containing the keystore password')
 parser.add_argument('--key-alias',default=os.environ.get('ACO_KEY_ALIAS','aco'),help='Signing key alias')
 parser.add_argument('--check',action='store_true',help='Check configuration without building or writing project files')
+parser.add_argument('--kotlin-lib',default=os.environ.get('KOTLIN_LIB'),help='Kotlin 2.3.21 compiler and stdlib directory')
 args=parser.parse_args()
+lib=Path(args.kotlin_lib).resolve() if args.kotlin_lib else next((p.parent for p in (app.parent/'.android-toolchain-locationspoofer/gradle-cache/wrapper').rglob('kotlin-compiler-embeddable-2.3.21.jar')),None)
+if not lib:parser.error('Set --kotlin-lib to kotlinc/lib or a Gradle distribution lib directory')
+stdlib=next((p for p in (lib/'kotlin-stdlib-2.3.21.jar',lib/'kotlin-stdlib.jar') if p.is_file()),None)
+if not stdlib:parser.error('Kotlin stdlib not found')
 exe='.exe' if os.name=='nt' else ''
 if args.java_home:
     jdk=Path(args.java_home).expanduser().resolve()/'bin'
@@ -53,7 +58,7 @@ try:
     if not re.fullmatch(r'[0-9A-Za-z][0-9A-Za-z._-]*',version):raise ValueError('Invalid manifest versionName')
     signing_password=password.read_text(encoding='utf-8-sig').strip()
     if not signing_password:raise ValueError('Signing password file is empty')
-    validate_home_fonts(app/'src/main/assets/webroot/assets')
+    validate_home_fonts(app/'src/main/assets/branding')
 except (OSError,ValueError,ET.ParseError) as error:parser.error(str(error))
 if args.check:
     print('Configuration check passed; manifest version: '+version)
@@ -64,7 +69,7 @@ for name in ['daemon-classes','daemon-dex','classes','dex','generated','res','pa
     target.resolve().relative_to(build.resolve())
     if target.is_symlink():raise SystemExit(f'Build output must not be a symbolic link: {target}')
     if target.exists():shutil.rmtree(target)
-for name in ['tmp','daemon-classes','daemon-dex','classes','dex','generated','res/drawable','payload/bin']:(build/name).mkdir(parents=True,exist_ok=True)
+for name in ['tmp','daemon-classes','daemon-dex','classes','dex','generated','res/compiled','payload/bin']:(build/name).mkdir(parents=True,exist_ok=True)
 (app/'dist').mkdir(exist_ok=True)
 env=os.environ.copy();env.update(TEMP=str(build/'tmp'),TMP=str(build/'tmp'),TMPDIR=str(build/'tmp'),ACO_SIGNING_PASSWORD=signing_password)
 def run(*args):subprocess.run([str(arg) for arg in args],check=True,env=env)
@@ -96,20 +101,25 @@ with zipfile.ZipFile(payload,'w') as archive:
     for path in sorted((build/'payload').rglob('*')):
         if path.is_file():write_zip_entry(archive,path,path.relative_to(build/'payload').as_posix())
 (app/'src/main/assets/payload.sha256').write_text(hashlib.sha256(payload.read_bytes()).hexdigest(),encoding='ascii')
-shutil.copyfile(app/'src/main/assets/webroot/assets/acol-icon.png',build/'res/drawable/acol_icon.png')
 compiled=build/'res/compiled'
-compiled.mkdir(exist_ok=True)
-resource_inputs=[build/'res/drawable/acol_icon.png',*sorted((app/'src/main/res').rglob('*.xml'))]
+resource_inputs=sorted((app/'src/main/res').rglob('*.xml'))
 for resource in resource_inputs:run(tools/('aapt2'+exe),'compile','--no-crunch',resource,'-o',compiled)
 run(tools/('aapt2'+exe),'link','--manifest',app/'src/main/AndroidManifest.xml','-I',android,'--java',build/'generated','-o',build/'resources.apk',*sorted(compiled.glob('*.flat')))
-run(jdk/('javac'+exe),'--release','8','-encoding','UTF-8','-cp',android,'-d',build/'classes',*sorted((app/'src/main/java').rglob('*.java')),*sorted((app/'common/src').rglob('*.java')),*sorted((build/'generated').rglob('*.java')))
-jar_classes(build/'classes',build/'app.jar')
-run(jdk/('java'+exe),'-cp',tools/'lib/d8.jar','com.android.tools.r8.D8','--min-api',min_api,'--lib',android,'--output',build/'dex',build/'app.jar')
+# Only the Activity process depends on Kotlin. Keep JNI and daemon packaging unchanged.
+classes=build/'classes'
+java_sources=[p for root in (app/'src/main/java',app/'common/src',build/'generated') for p in sorted(root.rglob('*.java'))]
+kotlin_sources=sorted((app/'src/main/kotlin').rglob('*.kt'))
+run(jdk/('java'+exe),'-cp',lib/'*','org.jetbrains.kotlin.cli.jvm.K2JVMCompiler','-no-reflect','-no-stdlib',
+    '-cp',os.pathsep.join(map(str,(android,stdlib))),'-jdk-home',jdk.parent,'-jvm-target','1.8','-d',classes,*kotlin_sources,*java_sources)
+run(jdk/('javac'+exe),'--release','8','-encoding','UTF-8','-cp',os.pathsep.join(map(str,(android,classes,stdlib))),'-d',classes,*java_sources)
+jar_classes(classes,build/'app.jar')
+run(jdk/('java'+exe),'-cp',tools/'lib/d8.jar','com.android.tools.r8.R8','--min-api',min_api,'--lib',android,'--pg-conf',app/'src/main/frontend.pro','--output',build/'dex',build/'app.jar',stdlib)
 shutil.copyfile(build/'resources.apk',build/'unsigned.apk')
 with zipfile.ZipFile(build/'unsigned.apk','a',zipfile.ZIP_DEFLATED) as archive:
     archive.write(build/'dex/classes.dex','classes.dex')
     for path in sorted((app/'src/main/assets').rglob('*')):
-        if path.is_file():archive.write(path,'assets/'+path.relative_to(app/'src/main/assets').as_posix())
+        relative=path.relative_to(app/'src/main/assets').as_posix()
+        if path.is_file():archive.write(path,'assets/'+relative)
 run(tools/('zipalign'+exe),'-f','-p','4',build/'unsigned.apk',build/'aligned.apk')
 output=app/f'dist/ACol-Battery-v{version}.apk'
 run(jdk/('java'+exe),'-jar',tools/'lib/apksigner.jar','sign','--v4-signing-enabled','false','--ks',key,'--ks-key-alias',key_alias,'--ks-pass','env:ACO_SIGNING_PASSWORD','--out',output,build/'aligned.apk')

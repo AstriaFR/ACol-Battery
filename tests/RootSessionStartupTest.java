@@ -61,7 +61,7 @@ public final class RootSessionStartupTest {
             root.installBootEntry(status);
             check(status.optBoolean("ok")&&status.has("bootEntryError"),"Boot entry failure must retain recorder readiness");
             root.request(new JSONObject().put("id","regular"));check(delivered.await(2,TimeUnit.SECONDS),"Frontend messages not delivered after startup");
-            check(root.api("settings").getBoolean("ok"),"Native API response lost to WebView callback");
+            check(root.api("settings").getBoolean("ok"),"Native API response lost to event callback");
         }
         try(RootSession root=new RootSession(new Shell(true))){
             try{root.connect(message->{},text->{},false);throw new AssertionError("Failure accepted as ready");}
@@ -72,12 +72,12 @@ public final class RootSessionStartupTest {
             catch(IOException failure){check(failure.getMessage().contains("断开"),"Broker EOF must complete handshake with direct cause");}
         }
         int exported=0;
-        for(java.lang.reflect.Method method:WebViewHost.Bridge.class.getDeclaredMethods())
+        for(java.lang.reflect.Method method:LegacyImport.class.getDeclaredMethods())
             if(method.isAnnotationPresent(android.webkit.JavascriptInterface.class)){
                 check(java.lang.reflect.Modifier.isPublic(method.getModifiers()),"Native bridge method is not public: "+method.getName());
-                exported++;
+                check(java.util.Arrays.asList("part","finish","fail").contains(method.getName()),"Unexpected migration API");exported++;
             }
-        check(exported>0,"No @JavascriptInterface methods found on WebViewHost.Bridge");
-        System.out.println("Root startup: handshake, phase feedback, native/WebView routing, failure diagnostics and bridge visibility passed");
+        check(exported==3,"No @JavascriptInterface methods found on LegacyImport");
+        System.out.println("Root startup: handshake, phase feedback, response/event routing, failure diagnostics and bridge visibility passed");
     }
 }

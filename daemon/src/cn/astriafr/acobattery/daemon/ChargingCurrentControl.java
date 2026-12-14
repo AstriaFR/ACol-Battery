@@ -3,6 +3,7 @@ package cn.astriafr.acobattery.daemon;
 /** Current regulation in protocol mA. Temperature is in tenths of a degree, voltage in cell mV. */
 final class ChargingCurrentControl {
     static final int MIN_CURRENT=1000, MAX_CURRENT=15000, FINE_CURRENT_STEP=100;
+    static final int SYSTEM_CHARGE_PERCENT=96, VOLTAGE_HANDOFF_MA=2000;
     static final long POLL_MS=1000;
     private static final long MAX_GAP_MS=3*POLL_MS, COLD_START_HOLD_MS=5*POLL_MS;
     private static final int COLD_START_MIN_CURRENT=2000, COLD_START_RISE=500, HIGH_SOC_RISE=200, FAST_RISE=1000, RISE=400;
@@ -10,34 +11,25 @@ final class ChargingCurrentControl {
     private static final int TEMPERATURE_BAND=10;
 
     private final Signal battery=new Signal(30,10),shell=new Signal(30,10),voltage=new Signal(5,20);
-    private VoltageLimits voltageLimits=VoltageLimits.STANDARD;
-    private long observedAt=-1,lastStepAt=-1,roomSince=-1,coldStartHoldUntil=-1;
+    private VoltageLimits voltageLimits;
+    private long observedAt=-1,lastStepAt=-1,roomSince=-1,coldStartHoldUntil=-1,highSocHoldUntil=-1;
     private int lastDemand,lastOutput;
     private boolean coldStarting,limitedRise;
 
     static final class VoltageLimits {
-        static final VoltageLimits STANDARD=new VoltageLimits(4530,4545,4560);
-        static final VoltageLimits PPS=new VoltageLimits(4460,4475,4490);
-        static final VoltageLimits HIGH_SOC_STANDARD=new VoltageLimits(4540,4555,4570);
-        static final VoltageLimits HIGH_SOC_PPS=new VoltageLimits(4470,4485,4500);
-
         final int targetMv,rapidMv,pauseMv;
 
-        VoltageLimits(int targetMv,int rapidMv,int pauseMv){
-            this.targetMv=targetMv;
-            this.rapidMv=rapidMv;
-            this.pauseMv=pauseMv;
+        VoltageLimits(int limitMv,Stage stage){
+            pauseMv=limitMv-(stage==Stage.HIGH_SOC?0:10);
+            rapidMv=pauseMv-15;
+            targetMv=pauseMv-30;
         }
 
         boolean shouldPause(Integer cellMv){return cellMv!=null&&cellMv>=pauseMv;}
-
-        VoltageLimits shifted(int deltaMv){
-            return deltaMv==0?this:new VoltageLimits(targetMv+deltaMv,rapidMv+deltaMv,pauseMv+deltaMv);
-        }
     }
 
     void reset(){
-        observedAt=lastStepAt=roomSince=coldStartHoldUntil=-1;
+        observedAt=lastStepAt=roomSince=coldStartHoldUntil=highSocHoldUntil=-1;
         lastDemand=lastOutput=0;
         coldStarting=false;
         battery.clear();
@@ -87,6 +79,10 @@ final class ChargingCurrentControl {
 
     boolean voltageNeedsReduction(){return voltageChange()<0;}
 
+    static boolean socRequiresHandoff(boolean connected,double percentage){
+        return connected && percentage>=SYSTEM_CHARGE_PERCENT && percentage<=100;
+    }
+
     enum Stage {
         PRIMARY, HIGH_SOC;
 
@@ -98,17 +94,22 @@ final class ChargingCurrentControl {
     static final class Decision {
         final int demand,output;
         final String status;
+        final boolean voltageHandoff;
 
-        Decision(int demand,int output,String status){
+        Decision(int demand,int output,String status,boolean voltageHandoff){
             this.demand=demand;
             this.output=output;
             this.status=status;
+            this.voltageHandoff=voltageHandoff;
         }
     }
 
     /** Computes the current from the selected ceiling and the temperature/voltage feedback. */
     Decision decide(long now,int target,int maximum,int effective,boolean owned,boolean restarting,Stage stage){
         boolean highSoc=stage==Stage.HIGH_SOC;
+        if(!highSoc)highSocHoldUntil=-1;
+        else if(restarting||!owned)highSocHoldUntil=now+COLD_START_HOLD_MS;
+        boolean holdingHighSoc=now<highSocHoldUntil;
         if(restarting)limitedRise=true;
         boolean limitRise=highSoc||limitedRise;
         int thermal=thermalChange(target),cell=voltageChange();
@@ -133,12 +134,16 @@ final class ChargingCurrentControl {
         if(!holdingColdStart)coldStartHoldUntil=-1;
         if(change<=0)roomSince=-1;
         else if(restarting||roomSince<0)roomSince=now;
-        long interval=limitRise&&coolRoom?2*POLL_MS:coldStarting||coolRoom||thermal<THERMAL_RAPID_DROP||cell<=-600?POLL_MS:6*POLL_MS;
+        boolean highSocRamp=highSocHoldUntil>=0&&change>0;
+        long interval=highSocRamp?POLL_MS:limitRise&&coolRoom?2*POLL_MS:
+            coldStarting||coolRoom||thermal<THERMAL_RAPID_DROP||cell<=-600?POLL_MS:6*POLL_MS;
         boolean due=restarting||lastStepAt<0||now-lastStepAt>=interval;
         boolean canRise=!restarting&&change>0&&due&&now-roomSince>=3*POLL_MS;
         boolean coldStepDue=due&&!holdingColdStart&&(!limitRise||!restarting&&owned);
 
-        if(coldStarting){
+        if(holdingHighSoc){
+            demand=MIN_CURRENT;
+        }else if(coldStarting){
             demand=coldStepDue?Math.min(maximum,reference+riseLimit):Math.min(maximum,Math.max(demand,reference));
         }else if(change<0){
             // A low adapter or protection vote can keep actual protocol current below our request.
@@ -154,14 +159,18 @@ final class ChargingCurrentControl {
             else output=canRise?Math.min(output,reference+riseStep):reference;
         }
         if(output>=maximum){coldStarting=false;limitedRise=false;}
+        if(!holdingHighSoc&&(change<=0||output>=maximum))highSocHoldUntil=-1;
         if(output!=lastOutput)lastStepAt=now;
         lastDemand=demand;
         lastOutput=output;
         String status;
-        if(change<=0)status=cell<thermal?"电压限流":"温控限流";
+        boolean voltageLimited=change<=0&&cell<thermal;
+        if(change<=0)status=voltageLimited?"电压限流":"温控限流";
         else if(output<maximum)status="逐步回升";
         else status="快充接管";
-        return new Decision(demand,output,status);
+        // A high-SOC start or restart begins at MIN_CURRENT regardless of voltage.
+        boolean handoff=highSoc&&owned&&!holdingHighSoc&&voltageLimited&&output<=VOLTAGE_HANDOFF_MA;
+        return new Decision(demand,output,status,handoff);
     }
 
     static int roundDown(int current){return current/FINE_CURRENT_STEP*FINE_CURRENT_STEP;}

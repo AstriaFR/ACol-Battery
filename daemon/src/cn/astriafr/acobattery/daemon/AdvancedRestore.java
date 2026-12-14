@@ -166,12 +166,14 @@ final class AdvancedRestore {
     synchronized void apply(OplusVotes.Node node,Integer value)throws IOException,JSONException{
         ensureOpen();
         if(node==OplusVotes.Node.UFCS_DISABLE&&Integer.valueOf(0).equals(value))value=null;
-        if(value==null&&(node.dischargeVoltage()||node==OplusVotes.Node.UFCS_DISABLE||node.floatingVoltage())){
-            // Persist the manual release before the driver write or its fallible readback.
-            targets.remove(node);
-            targetsChanged();
-        }
         synchronized(OplusVotes.class){
+            if(node==OplusVotes.Node.FV_MAX&&chargingAcceleration.ownsFloatVoltage())
+                throw new IOException("充电期间浮充电压上限由充电加速管理。");
+            if(value==null&&(node.dischargeVoltage()||node==OplusVotes.Node.UFCS_DISABLE||node.floatingVoltage())){
+                // Persist the manual release before the driver write or its fallible readback.
+                targets.remove(node);
+                targetsChanged();
+            }
             if(Pd20W.uses(node))pd20w.disable();
             chargingAcceleration.beforeManualOverride(node);
             OplusVotes.apply(node,value,gaugeUpdate);
@@ -268,6 +270,7 @@ final class AdvancedRestore {
                     if(failed.length()>0)failed.append("、");
                     failed.append("充电加速");
                     skip.addAll(ACCELERATION_CONFLICTS);
+                    if(chargingAcceleration.ownsFloatVoltage())skip.add(OplusVotes.Node.FV_MAX);
                 }
             }
             String votes=OplusVotes.restoreAll(gaugeUpdate,skip);
@@ -323,6 +326,7 @@ final class AdvancedRestore {
                 try{
                     synchronized(OplusVotes.class){
                         if(Pd20W.uses(node)&&(pd20w.ownsWiredVotes()||chargingAcceleration.wiredCurrentsCleared()))continue;
+                        if(node==OplusVotes.Node.FV_MAX&&chargingAcceleration.ownsFloatVoltage())continue;
                         if(chargingAcceleration.enabled()&&ACCELERATION_CONFLICTS.contains(node))continue;
                         chargingAcceleration.beforeManualOverride(node);
                         OplusVotes.restoreIfUnforced(node,value,gaugeUpdate);

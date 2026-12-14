@@ -1,6 +1,6 @@
 package cn.astriafr.acobattery.daemon;
 
-/** Same cell-mean voltage estimate used by webroot/estimate.js. */
+/** Same cell-mean voltage estimate used by ReadingRules.kt. */
 final class RemainingEnergy {
     // 4.45 V to 3.00 V, in 50 mV steps.
     private static final int[] MEAN_MV={

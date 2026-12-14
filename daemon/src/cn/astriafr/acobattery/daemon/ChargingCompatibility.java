@@ -18,7 +18,6 @@ final class ChargingCompatibility {
     private static final Pattern EFFECTIVE=Pattern.compile(
         "^(\\w+): effective=(\\S+) type=(\\w+) v=(-?\\d{1,9})[ \\t]*$",Pattern.MULTILINE);
     static final int MAX_DRIVER_CURRENT=30000;
-    private static final int MAX_POWER_MW=300000;
     private static final int MAX_VBUS_MV=50000;
 
     final String issue;
@@ -57,12 +56,6 @@ final class ChargingCompatibility {
 
     boolean supports(Node node){return protocols.contains(node);}
 
-    ChargingCurrentControl.VoltageLimits limits(boolean usePps,boolean highSoc){
-        return highSoc?
-            (usePps?ChargingCurrentControl.VoltageLimits.HIGH_SOC_PPS:ChargingCurrentControl.VoltageLimits.HIGH_SOC_STANDARD):
-            (usePps?ChargingCurrentControl.VoltageLimits.PPS:ChargingCurrentControl.VoltageLimits.STANDARD);
-    }
-
     private static boolean canReadPause(){
         try{OplusVotes.readSwitch(OplusVotes.CHARGING_ENABLE);return true;}
         catch(IOException unreadable){return false;}
@@ -90,11 +83,6 @@ final class ChargingCompatibility {
     static Path protocolVote(Node node,String suffix){
         String name=node.name();
         return node.directory.resolveSibling(name.substring(0,name.length()-5)+suffix);
-    }
-
-    static Integer power(String name){
-        Integer value=BatteryService.integer(BatteryService.read(COMMON+name));
-        return value!=null&&(value==-22||value>=0&&value<=MAX_POWER_MW)?value:null;
     }
 
     static double inputMv(Map<String,String> log){

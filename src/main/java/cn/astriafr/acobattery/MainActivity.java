@@ -32,8 +32,8 @@ public final class MainActivity extends Activity {
     private static final int REQUEST_DISCHARGE_NOTIFICATION=410;
     private java.util.function.Consumer<Boolean> dischargeNotificationPermission;
     final ExecutorService worker=Executors.newSingleThreadExecutor();
-    StartupController startup;WebViewHost browser;ChartExport chartExport;RecordListCache recordListCache;
-    FrameLayout contentFrame;ErrorLogPages errorLogs;DataTransferUi dataTransfer;
+    StartupController startup;NativeHost browser;ChartExport chartExport;RecordListCache recordListCache;
+    FrameLayout contentFrame;DataTransferUi dataTransfer;
     AlertDialog clearDataDialog;boolean clearingData,transferringData;
     volatile boolean destroyed;
     final OnBackInvokedCallback backCallback=this::back;
@@ -46,10 +46,7 @@ public final class MainActivity extends Activity {
     @Override public void onConfigurationChanged(Configuration configuration){
         super.onConfigurationChanged(configuration);
         updateWindowRefreshRate();
-        if(browser!=null&&browser.web!=null){
-            browser.web.getSettings().setTextZoom(100);
-            browser.web.evaluateJavascript("window.dispatchEvent(new CustomEvent('aco-system-theme',{detail:"+systemDark()+"}))",null);
-        }
+        if(browser!=null)browser.configuration();
     }
     boolean systemDark(){return (getResources().getConfiguration().uiMode&Configuration.UI_MODE_NIGHT_MASK)==Configuration.UI_MODE_NIGHT_YES;}
     boolean launchDark(){return getSharedPreferences("display",MODE_PRIVATE).getBoolean("manualDark",systemDark());}
@@ -99,13 +96,13 @@ public final class MainActivity extends Activity {
         getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(background));
         applySystemBarAppearance(dark);
         recordListCache=new RecordListCache(getCacheDir());
-        startup=new StartupController(this,state);browser=new WebViewHost(this);chartExport=new ChartExport(this,state);browser.tileSettingsPending=isTileSettingsIntent(getIntent());
+        startup=new StartupController(this,state);browser=new NativeHost(this);chartExport=new ChartExport(this,state);browser.tileSettingsPending=isTileSettingsIntent(getIntent());
         dataTransfer=new DataTransferUi(this);if(dataTransfer.resume())return;
         if(getSharedPreferences("maintenance",MODE_PRIVATE).getBoolean("clearPending",false)){clearAllData();return;}
         if(startup.resumeDatabaseBackupPicker())return;
         if(getSharedPreferences("startup",MODE_PRIVATE).getBoolean("initialized",false)&&getSharedPreferences("startup",MODE_PRIVATE).getInt("androidSdk",0)==Build.VERSION.SDK_INT){
             startup.connectExisting();
-            browser.showWeb();
+            browser.showNative();
         }
         else{startup.showInitialization();startup.initialize();}
     }
@@ -123,7 +120,8 @@ public final class MainActivity extends Activity {
         dispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_OVERLAY,backCallback);
     }
     @Override public void onAttachedToWindow(){super.onAttachedToWindow();registerBack();}
-    @Override protected void onResume(){super.onResume();updateWindowRefreshRate();getWindow().getDecorView().post(this::registerBack);}
+    @Override protected void onResume(){super.onResume();browser.active(true);updateWindowRefreshRate();getWindow().getDecorView().post(this::registerBack);}
+    @Override protected void onPause(){browser.active(false);super.onPause();}
     @Override public void onWindowFocusChanged(boolean focused){super.onWindowFocusChanged(focused);if(focused)registerBack();}
     @Override public void onBackPressed(){back();}
     @Override public boolean dispatchKeyEvent(KeyEvent event){
@@ -172,8 +170,8 @@ public final class MainActivity extends Activity {
             public void setAlpha(int alpha){paint.setAlpha(alpha);}public void setColorFilter(android.graphics.ColorFilter filter){paint.setColorFilter(filter);}public int getOpacity(){return android.graphics.PixelFormat.TRANSLUCENT;}
         });button.setOnClickListener(v->action.run());return button;
     }
-    void goHomeFromNative(){startup.closeErrorPage();if(errorLogs!=null)errorLogs.close();if(browser.web!=null)browser.web.evaluateJavascript("window.__acoGoHome&&window.__acoGoHome()",null);}
-    void openErrorLogs(){if(!startup.initialized||clearingData)return;if(errorLogs==null)errorLogs=new ErrorLogPages(this);errorLogs.open();}
+    void goHomeFromNative(){startup.closeErrorPage();browser.home();}
+
     void askClearAllData(int step){
         if(!startup.initialized||clearingData||clearDataDialog!=null)return;
         boolean dark=browser.activeDarkTheme==null?systemDark():browser.activeDarkTheme;int textColor=dark?Color.rgb(230,237,232):Color.rgb(24,38,56),muted=dark?Color.rgb(170,185,176):Color.rgb(96,113,103);
@@ -206,7 +204,7 @@ public final class MainActivity extends Activity {
         if(!resuming&&!maintenance.edit().putBoolean("clearPending",true).putString("clearToken",token).remove("clearRootDone").commit()){
             Toast.makeText(this,"无法保存清除状态，未开始清除。",Toast.LENGTH_LONG).show();return;
         }
-        clearingData=true;if(errorLogs!=null)errorLogs.close();startup.closeErrorPage();
+        clearingData=true;startup.closeErrorPage();
         startup.disconnect();browser.destroy();
         startup.showInitialization();startup.retry.setVisibility(View.GONE);if(startup.errorActions!=null)startup.errorActions.setVisibility(View.GONE);startup.phase("清除所有数据","正在停止独立后台并清除记录、设置和日志。");
         worker.execute(()->{
@@ -266,14 +264,13 @@ public final class MainActivity extends Activity {
         if(clearDataDialog!=null){clearDataDialog.dismiss();return;}
         if(startup.errorPage!=null&&startup.errorPage.getVisibility()==View.VISIBLE){startup.closeErrorPage();return;}
         if(dataTransfer!=null&&dataTransfer.back())return;
-        if(errorLogs!=null&&errorLogs.visible()){errorLogs.close();return;}
         browser.back();
     }
     @Override protected void onDestroy(){
         destroyed=true;
-        if(dataTransfer!=null)dataTransfer.close();if(clearDataDialog!=null)clearDataDialog.dismiss();if(errorLogs!=null)errorLogs.close();
+        if(dataTransfer!=null)dataTransfer.close();if(clearDataDialog!=null)clearDataDialog.dismiss();
         if(backDispatcher!=null)backDispatcher.unregisterOnBackInvokedCallback(backCallback);
-        if(chartExport!=null)chartExport.close();if(startup!=null)startup.close();if(browser!=null){browser.destroy();browser.shutdown();}
+        if(chartExport!=null)chartExport.close();if(startup!=null)startup.close();if(browser!=null){browser.destroy();}
         worker.shutdownNow();super.onDestroy();
     }
 }

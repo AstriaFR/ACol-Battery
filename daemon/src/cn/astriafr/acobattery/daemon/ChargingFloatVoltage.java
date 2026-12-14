@@ -1,0 +1,246 @@
+package cn.astriafr.acobattery.daemon;
+
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.file.DirectoryStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.util.Map;
+import java.util.regex.Matcher;
+import static cn.astriafr.acobattery.daemon.OplusVotes.ForceState;
+import static cn.astriafr.acobattery.daemon.OplusVotes.Node.FV_MAX;
+
+/** Temporary FV_MAX ownership follows charging, independently of protocol current ownership. */
+final class ChargingFloatVoltage {
+    static final long INTERVAL=10_000;
+
+    static final class Table {
+        final int[] thresholds,fv,increase;
+
+        private static int[] cells(Path directory,String name)throws IOException{
+            ByteBuffer bytes=ByteBuffer.wrap(Files.readAllBytes(directory.resolve("oplus_spec,"+name)));
+            if(bytes.remaining()==0||bytes.remaining()%4!=0)throw new IOException("Invalid "+name);
+            int[] values=new int[bytes.remaining()/4];
+            bytes.asIntBuffer().get(values);
+            return values;
+        }
+
+        private static Path directory(Path node,String batteryType)throws IOException{
+            if(!batteryType.matches("[a-zA-Z0-9_-]+"))throw new IOException("Unknown battery type");
+            Path specific=node.resolve(batteryType);
+            return Files.notExists(specific)?node:specific;
+        }
+
+        Table(Path node,String batteryType)throws IOException{
+            Path directory=directory(node,batteryType);
+            thresholds=cells(directory,"batt-them-thr");
+            fv=cells(directory,"fv-mv");
+            increase=cells(directory,"hw-fv-inc-mv");
+            if(fv.length!=thresholds.length+1||fv.length!=increase.length)throw new IOException("Inconsistent FV tables");
+            for(int i=0;i<thresholds.length;i++){
+                if(thresholds[i]<-400||thresholds[i]>1250||i>0&&thresholds[i]<=thresholds[i-1])
+                    throw new IOException("Invalid temperature regions");
+            }
+        }
+
+        int region(int temperature){
+            int index=0;
+            while(index<thresholds.length&&temperature>=thresholds[index])index++;
+            return index;
+        }
+
+        // The driver maps NORMAL to index 5 before V3P7.1 and 6 after adding LITTLE_COLD_HIGH.
+        // A recommendation uses the normal region even when the live SPEC_VOTER is in another region.
+        static Integer normalRecommendation(Path node,String type,Integer dec)throws IOException{
+            Path directory=directory(node,type);
+            int[] fv=cells(directory,"fv-mv");
+            int normal;
+            switch(fv.length){
+                case 8:case 9:normal=5;break;
+                case 10:normal=6;break;
+                default:return null;
+            }
+            int base=fv[normal];
+            if(base<3500||base>4800)return null;
+            if(dec!=null&&dec>=0){
+                try{
+                    int[] inc=cells(directory,"hw-fv-inc-mv");
+                    if(inc.length==fv.length&&inc[normal]>=0&&base-dec>=3500){
+                        long mv=(long)base-dec+inc[normal];
+                        if(mv<=4800)return (int)mv;
+                    }
+                }catch(IOException|SecurityException unavailable){/* Use only the manufacturer's FV below. */}
+            }
+            return base+18;
+        }
+
+        int target(int region,int dec,int spec)throws IOException{
+            // SPEC_VOTER reflects the driver's active region even while DEBUG_FORCE_CLIENT wins.
+            long base=(long)fv[region]-dec;
+            long result=base+increase[region];
+            if(dec<0||base!=spec||increase[region]<0||base<3500||result>4800)
+                throw new IOException("Unconfirmed hardware FV");
+            return (int)result;
+        }
+    }
+
+    interface Driver {
+        Table table()throws IOException;
+        int decrement()throws IOException;
+        int spec()throws IOException;
+        ForceState read(boolean preflight)throws IOException;
+        void write(ForceState expected,ForceState state)throws IOException;
+        void journal(ForceState original,int applied,int pending)throws IOException;
+    }
+
+    private static boolean compatible(Path node)throws IOException{
+        if(!Files.isRegularFile(node.resolve("compatible")))return false;
+        for(String name:OplusVotes.read(node.resolve("compatible")).split("\\x00"))
+            if("oplus,common-charge".equals(name))return true;
+        return false;
+    }
+
+    static Path findNode(Path driver,Path base)throws IOException{
+        Path selected=null;
+        if(Files.isDirectory(driver)){
+            try(DirectoryStream<Path> entries=Files.newDirectoryStream(driver)){
+                for(Path entry:entries){
+                    Path node=entry.resolve("of_node");
+                    if(!compatible(node))continue;
+                    if(selected!=null)throw new IOException("Ambiguous charger nodes");
+                    selected=node;
+                }
+            }
+        }
+        if(selected!=null)return selected;
+        for(String path:new String[]{"soc/oplus,comm","oplus,comm"}){
+            Path node=base.resolve(path);
+            if(compatible(node))return node;
+        }
+        throw new IOException("No charger node");
+    }
+
+    private static Path deviceNode()throws IOException{
+        return findNode(Paths.get("/sys/bus/platform/drivers/oplus_chg_comm"),
+            Paths.get("/sys/firmware/devicetree/base"));
+    }
+
+    static Integer recommendation(String batteryType,Integer decrement){
+        try{return Table.normalRecommendation(deviceNode(),batteryType,decrement);}
+        catch(IOException|SecurityException unavailable){return null;}
+    }
+
+    ChargingFloatVoltage(ChargingForceLease lease){
+        this(new Driver(){
+            public Table table()throws IOException{
+                return new Table(deviceNode(),BatteryService.readBatteryType());
+            }
+            public int decrement()throws IOException{return OplusVotes.floatDecrement();}
+            public int spec()throws IOException{
+                Matcher voter=OplusVotes.CURRENT_CLIENT.matcher(OplusVotes.read(FV_MAX.directory.resolve("status")));
+                while(voter.find()){
+                    if("SPEC_VOTER".equals(voter.group(1))&&"1".equals(voter.group(2)))return Integer.parseInt(voter.group(3));
+                }
+                throw new IOException("No active FV spec");
+            }
+            public ForceState read(boolean preflight)throws IOException{return OplusVotes.forceState(FV_MAX,preflight);}
+            public void write(ForceState expected,ForceState state)throws IOException{OplusVotes.writeForceState(FV_MAX,state,expected);}
+            public void journal(ForceState original,int applied,int pending)throws IOException{
+                lease.recordFloat(original,applied,pending);
+            }
+        });
+    }
+
+    private final Driver driver;
+    private Table table;
+    private ForceState original;
+    private int applied,pending,failures,dec=-1;
+    private long next;
+    private boolean stopped,restoring;
+
+    ChargingFloatVoltage(Driver driver){this.driver=driver;}
+    boolean owned(){return original!=null;}
+
+    void observe(long now,Map<String,String> log){
+        String status=log.get("prop_status");
+        if(!"1".equals(status)&&!"2".equals(status)&&!"3".equals(status)&&!"4".equals(status)){
+            String supply=BatteryService.read(BatteryService.PS+"battery/status");
+            if("Charging".equals(supply))status="1";
+            else if("Full".equals(supply))status="4";
+            else if("Discharging".equals(supply))status="2";
+            else if("Not charging".equals(supply))status="3";
+        }
+        boolean ended="1".equals(log.get("batt_full"))||"4".equals(status)||"2".equals(status)||"3".equals(status);
+        if(ended){reset();return;}
+        if(stopped||restoring){if(owned())restore();return;}
+        if(now<next||!"1".equals(status)&&!owned())return;
+        sample(now,"1".equals(status)?BatteryService.readChargingBatteryTemperature(log):null);
+    }
+
+    private void sample(long now,Integer temperature){
+        next=now+INTERVAL;
+        try{
+            if(temperature==null)throw new IOException("No battery temperature");
+            if(table==null)table=driver.table();
+            int region=table.region(temperature);
+            int spec=driver.spec();
+            if(dec<0||(long)table.fv[region]-dec!=spec)dec=driver.decrement();
+            int target=table.target(region,dec,spec);
+            apply(target);
+            failures=0;
+        }catch(IOException|RuntimeException failure){
+            // Do not leave a previous region's voltage in force while a reading is uncertain.
+            if(pending!=0||++failures>=2)stopped=true;
+            restore();
+        }
+    }
+
+    private void apply(int target)throws IOException{
+        ForceState before=driver.read(true);
+        // Check the effective vote even in a stable region. A cleared force can
+        // be reasserted, but another active value belongs to an external writer.
+        if(owned()&&before.active&&before.value!=applied){
+            stopped=true;
+            restore();
+            return;
+        }
+        if(owned()&&before.active&&applied==target)return;
+        ForceState saved=owned()?original:before;
+        if(saved.value<0||saved.value>4800||saved.active&&saved.value<3500)throw new IOException("Invalid prior FV");
+        driver.journal(saved,applied,target);
+        original=saved;
+        pending=target;
+        ForceState desired=new ForceState(true,target);
+        if(!before.matches(desired))driver.write(before,desired);
+        driver.journal(saved,target,0);
+        applied=target;
+        pending=0;
+    }
+
+    void reset(){
+        restore();
+        table=null;dec=-1;failures=0;next=0;stopped=false;
+    }
+
+    private void restore(){
+        if(!owned())return;
+        restoring=true;
+        try{
+            ForceState current=driver.read(false);
+            boolean ours=applied!=0&&current.value==applied||pending!=0&&current.value==pending;
+            // A confirmed override may be reset to (off,0) between polls. Never infer
+            // ownership from a pending first write or a different nonzero setting.
+            boolean cleared=original.active&&applied!=0&&!current.active&&current.value==0&&
+                (pending==0||pending==original.value);
+            if(cleared&&pending==0){
+                // Retain the restore target if writing its value succeeds but enabling fails.
+                driver.journal(original,applied,original.value);
+                pending=original.value;
+            }
+            if((ours||cleared)&&!current.matches(original))driver.write(current,original);
+            driver.journal(null,0,0);
+            original=null;applied=pending=0;restoring=false;
+        }catch(IOException|RuntimeException retry){/* Keep ownership and retry only restoration. */}
+    }
+}

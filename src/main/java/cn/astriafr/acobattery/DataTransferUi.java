@@ -70,9 +70,9 @@ final class DataTransferUi {
             File next=new File(marker.getPath()+".next");try(FileOutputStream out=new FileOutputStream(next)){out.write(new JSONObject().put("token",token).put("mode",mode).toString().getBytes(StandardCharsets.UTF_8));out.getFD().sync();}
             Files.move(next.toPath(),marker.toPath(),java.nio.file.StandardCopyOption.REPLACE_EXISTING,java.nio.file.StandardCopyOption.ATOMIC_MOVE);
         }catch(Exception error){active=false;Toast.makeText(app,"无法保存任务状态，未开始操作。",Toast.LENGTH_LONG).show();return;}
-        active=true;app.transferringData=true;generation++;if(app.errorLogs!=null)app.errorLogs.close();app.startup.closeErrorPage();app.startup.disconnect();app.browser.destroy();
+        active=true;app.transferringData=true;generation++;app.startup.closeErrorPage();app.startup.disconnect();app.browser.destroy();
         page(mode.equals("backup")?"准备备份":"准备恢复","应用会短暂重启，以保证记录与使用时间数据完整。");
-        app.worker.execute(()->{try{if(mode.equals("restore"))app.recordListCache.clear();connect();shell.command(app.startup.admin("transfer-start "+mode+" "+token),10);app.runOnUiThread(this::poll);}catch(Exception error){app.runOnUiThread(()->problem(error));}});
+        app.worker.execute(()->{try{app.browser.awaitClosed();if(mode.equals("restore"))app.recordListCache.clear();connect();shell.command(app.startup.admin("transfer-start "+mode+" "+token),10);app.runOnUiThread(this::poll);}catch(Exception error){app.runOnUiThread(()->problem(error));}});
     }
     void connect()throws Exception{if(shell!=null)return;shell=new RootSession();if(!"0".equals(shell.command("id -u",10)))throw new IOException("未获得 root 权限。");}
     void poll(){
@@ -124,7 +124,7 @@ final class DataTransferUi {
             if(shell!=null)shell.close();shell=null;input().delete();output().delete();new File(app.getNoBackupFilesDir(),"acol-transfer.ready").delete();boolean removed=!marker.exists()||marker.delete();
             app.runOnUiThread(()->{
                 if(app.destroyed)return;if(!removed){problem(new IOException("任务已完成，但无法移除任务标记。"));return;}
-                active=false;app.transferringData=false;((BatteryApplication)app.getApplication()).resumeMetricsCleanup();app.startup.errorReport="";app.startup.showInitialization();if(!message.isEmpty())Toast.makeText(app,message,Toast.LENGTH_LONG).show();app.startup.initialize();
+                active=false;app.transferringData=false;app.startup.errorReport="";app.startup.showInitialization();if(!message.isEmpty())Toast.makeText(app,message,Toast.LENGTH_LONG).show();app.startup.initialize();
             });
         });
     }

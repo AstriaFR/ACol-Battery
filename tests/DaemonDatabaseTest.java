@@ -239,6 +239,19 @@ public final class DaemonDatabaseTest {
             check(second.length()==16);for(int i=0;i<second.length();i++)check(second.getJSONObject(i).getInt("id")==18-i);
             args.put(1,1).put(6,0);
             check(store.list(args,0,1).getJSONArray("records").getJSONObject(0).getInt("id")==2);
+            // The battery clock lags the independent performance stream. A CSV reader freezes
+            // its boundary on page one, before another performance point arrives.
+            db.execSQL("UPDATE sessions SET start_elapsed=0,end_elapsed=500 WHERE id=1");
+            for(long x:new long[]{0,500,1000,1500})
+                db.execSQL("INSERT INTO performance_samples(session,x,data) VALUES(1,?,?)",new Object[]{x,"["+x+"]"});
+            JSONObject page=store.performancePoints(1,0,2);
+            long end=page.getLong("performanceThrough");
+            check(page.getBoolean("more")&&end==1500&&page.getLong("end")==end);
+            db.execSQL("UPDATE sessions SET end_elapsed=2500 WHERE id=1");
+            check(store.performancePoints(1,0,2).getLong("performanceThrough")==end);
+            db.execSQL("INSERT INTO performance_samples(session,x,data) VALUES(1,2000,'[2000]')");
+            JSONArray tail=store.performancePoints(1,page.getLong("cursor"),8000).getJSONArray("points");
+            check(tail.length()==3&&tail.getJSONArray(1).getLong(0)==end&&tail.getJSONArray(2).getLong(0)>end);
         }
     }
 
@@ -262,6 +275,27 @@ public final class DaemonDatabaseTest {
             check(m.store.performancePoints(game,0,8000).getLong("intervalMs")==Math.round(performance*1000));
             m.stopGame(reading(base+60000,5000,false),"fast_stopped");m.fastEnabled=false;m.configureSampling(false);
             check(m.normalTrack.session==ordinary&&m.normalTrack.sampling.next==base+120000&&scalar(m,"SELECT active FROM sessions WHERE id="+ordinary)==1&&scalar(m,"SELECT active FROM sessions WHERE id="+game)==0);
+        }finally{release(m);}
+    }
+
+    static void gameMissingEndReadings()throws Exception{
+        Main m=open(Files.createTempDirectory("acol-game-end-").toFile(),"game-test");
+        try{
+            m.fastEnabled=true;m.configureSampling(false);
+            m.recorder.begin(m.gameTrack,reading(10000,5000,false));
+            long id=m.gameTrack.session;
+            Core.Reading minute=reading(70000,4900,false);minute.pct=Double.NaN;
+            m.recorder.sampleFastStats(m.gameTrack,minute,false);
+            check(scalar(m,"SELECT COUNT(*) FROM sessions WHERE id="+id+" AND end_elapsed=70000 AND pct_end=50 AND rm_end=4900")==1);
+            Core.Reading next=reading(130000,Double.NaN,false);next.pct=48;
+            m.recorder.sampleFastStats(m.gameTrack,next,false);
+            check(scalar(m,"SELECT COUNT(*) FROM sessions WHERE id="+id+" AND end_elapsed=130000 AND pct_end=48 AND rm_end=4900")==1);
+            Core.Reading invalid=reading(190000,4700,false);invalid.pct=101;
+            m.recorder.sampleFastStats(m.gameTrack,invalid,false);
+            check(scalar(m,"SELECT COUNT(*) FROM sessions WHERE id="+id+" AND end_elapsed=190000 AND pct_end=48 AND rm_end=4700")==1);
+            m.stopGame(reading(195000,Double.NaN,false),"fast_stopped");
+            check(scalar(m,"SELECT COUNT(*) FROM sessions WHERE id="+id+" AND active=0 AND end_elapsed=195000 AND pct_end=48 AND rm_end=4700")==1);
+            check(scalar(m,"SELECT COUNT(*) FROM samples WHERE session="+id+" AND x=185000 AND pct IS NULL AND rm IS NULL")==1);
         }finally{release(m);}
     }
 
@@ -318,7 +352,7 @@ public final class DaemonDatabaseTest {
         context=Admin.context();
         recordPagination();completedTailAtStableCurrent();sameBootAndLegacy();fastMinuteAnchor();splitAndTail();
         rebootResume();damagedCheckpointAndRollback();standaloneGameWaitsForReadings();
-        gameSchedule(20,0.5);gameSchedule(0.5,1.1);gameChargingReuse();settingsAndSchemaUpgrade();
+        gameSchedule(20,0.5);gameSchedule(0.5,1.1);gameMissingEndReadings();gameChargingReuse();settingsAndSchemaUpgrade();
         System.out.println("DaemonDatabase: SQLite recovery, reboot resume, rollback, game clocks, charging reuse and schema upgrade passed");
         System.exit(0);
     }

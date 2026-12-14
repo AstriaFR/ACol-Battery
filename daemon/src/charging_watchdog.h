@@ -20,6 +20,7 @@ struct lease {
     long long deadline;
     char node[16];
     int cooldown,previous,pending;
+    int fv_active,fv_saved,fv_applied,fv_pending;
 };
 
 static int boot_id(char id[37]) {
@@ -35,11 +36,19 @@ static int load_lease(const char *boot,struct lease *state) {
     FILE *file=fopen(LEASE,"r");
     if(!file)return errno==ENOENT?0:-1;
     char saved[37],extra;
-    int fields=fscanf(file,"%36s %lld %d %15s %d %d %c",
-        saved,&state->deadline,&state->cooldown,state->node,&state->previous,&state->pending,&extra);
+    memset(state,0,sizeof(*state));
+    int fields=fscanf(file,"%36s %lld %d %15s %d %d %d %d %d %d",
+        saved,&state->deadline,&state->cooldown,state->node,&state->previous,&state->pending,
+        &state->fv_active,&state->fv_saved,&state->fv_applied,&state->fv_pending);
+    int trailing=fscanf(file," %c",&extra)==1;
     fclose(file);
-    if(fields!=6||strlen(saved)!=36)return -1;
+    if(trailing||(fields!=6&&fields!=10)||strlen(saved)!=36)return -1;
     if(strcmp(saved,boot))return 2;
+    if(fields==10&&(state->fv_active<0||state->fv_active>1||
+        state->fv_saved<(state->fv_active?3500:0)||state->fv_saved>4800||
+        (state->fv_applied&&(state->fv_applied<3500||state->fv_applied>4800))||
+        (state->fv_pending&&(state->fv_pending<3500||state->fv_pending>4800))||
+        (!state->fv_applied&&!state->fv_pending)))return -1;
     if(state->deadline<=0||state->cooldown<0||state->cooldown>1||
         state->previous<0||state->previous>15000||state->pending<0||state->pending>15000)return -1;
     if(!strcmp(state->node,"-"))return state->previous==0&&state->pending==0?1:-1;
@@ -73,6 +82,33 @@ static int release_vote(const char *node,int previous,int pending) {
     return written&&read_number(active)==0;
 }
 
+static int write_fv(const char *path,int value) {
+    char text[16];
+    int length=snprintf(text,sizeof(text),"%d",value);
+    int fd=open(path,O_WRONLY|O_CLOEXEC);
+    if(fd<0)return 0;
+    int ok=write(fd,text,(size_t)length)==length;
+    close(fd);
+    return ok&&read_number(path)==value;
+}
+
+static int restore_fv(const struct lease *state) {
+    if(!state->fv_applied&&!state->fv_pending)return 1;
+    const char *active=VOTES "/FV_MAX/force_active",*value=VOTES "/FV_MAX/force_val";
+    int enabled=read_number(active),current=read_number(value);
+    if(enabled<0||enabled>1||current<0)return 0;
+    if(current==state->fv_saved&&enabled==state->fv_active)return 1;
+    // Match ChargingFloatVoltage: only a confirmed handoff may restore a prior
+    // active manual value from a completely cleared vote.
+    int cleared=state->fv_active&&state->fv_applied&&!enabled&&!current&&
+        (!state->fv_pending||state->fv_pending==state->fv_saved);
+    if(!cleared&&(!current||(current!=state->fv_applied&&current!=state->fv_pending)))return 1;
+    if(read_number(active)!=enabled||read_number(value)!=current)return 0;
+    if(enabled&&!state->fv_active&&!write_fv(active,0))return 0;
+    if(current!=state->fv_saved&&!write_fv(value,state->fv_saved))return 0;
+    return !state->fv_active||(read_number(value)==state->fv_saved&&read_number(active)==enabled&&write_fv(active,1));
+}
+
 static int recover_lease(const char *boot) {
     struct lease state;
     int loaded=load_lease(boot,&state);
@@ -82,7 +118,8 @@ static int recover_lease(const char *boot) {
         int current=!strcmp(state.node,"-")||release_vote(state.node,
             state.previous?state.previous:state.pending,state.pending?state.pending:state.previous);
         int cooldown=!state.cooldown||release_vote("COOL_DOWN",0,0);
-        if(!current||!cooldown)return 0;
+        int fv=restore_fv(&state);
+        if(!current||!cooldown||!fv)return 0;
     }
     return unlink(LEASE)==0||errno==ENOENT;
 }

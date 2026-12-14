@@ -29,7 +29,7 @@ public final class DataRestore {
     public void prepare(DataArchive.Guard guard)throws Exception{
         if(journal.exists())throw new IOException("恢复任务已经开始，请先完成恢复处理。");
         Files.createDirectories(new File(appStage,"incoming").toPath());Files.createDirectories(new File(appStage,"rollback").toPath());Files.createDirectories(new File(job,"rollback/root").toPath());
-        for(String name:DataArchive.APP_DIRS){File input=new File(job,"incoming/app/"+name),target=new File(appStage,"incoming/"+name);if(input.exists())DataArchive.copyTree(input,target,guard);else Files.createDirectories(target.toPath());}
+        for(String name:DataArchive.APP_DIRS){File input=new File(job,"incoming/app/"+name),target=new File(appStage,"incoming/"+name);if(input.exists())DataArchive.copyTree(input,target,guard);else if(!name.equals("app_webview"))Files.createDirectories(target.toPath());}
         Set<String> names=new TreeSet<>();File[] current=root.listFiles(),incoming=new File(job,"incoming/root").listFiles();if(current==null||incoming==null)throw new IOException("恢复数据目录无法读取。");
         for(File value:current)if(!DataArchive.keepRootEntry(value.getName()))names.add(value.getName());for(File value:incoming)if(!DataArchive.keepRootEntry(value.getName()))names.add(value.getName());
         // A trial can create these after the original data has been moved aside.

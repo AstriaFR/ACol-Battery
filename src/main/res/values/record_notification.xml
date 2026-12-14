@@ -1,0 +1,76 @@
+<resources>
+    <color name="notice_accent">#087E67</color>
+    <color name="notice_track">#28087E67</color>
+
+    <!-- SystemUI determines the content width. Both rows divide that same width
+         before measuring any text, even when the configured font is very large. -->
+    <style name="NoticeRow">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:orientation">horizontal</item>
+        <item name="android:baselineAligned">false</item>
+        <item name="android:gravity">center_vertical</item>
+    </style>
+
+    <!-- Share any height reduction with both data rows. -->
+    <style name="NoticeRow.Compact">
+        <item name="android:layout_height">20dp</item>
+        <item name="android:layout_weight">1</item>
+    </style>
+
+    <style name="NoticeText">
+        <item name="android:layout_width">0dp</item>
+        <item name="android:layout_height">match_parent</item>
+        <item name="android:layout_weight">46</item>
+        <item name="android:paddingEnd">3dp</item>
+        <item name="android:textAppearance">@android:style/TextAppearance.Material.Notification.Title</item>
+        <item name="android:fontFamily">sans-serif-medium</item>
+        <item name="android:fontFeatureSettings">tnum</item>
+        <item name="android:includeFontPadding">false</item>
+        <item name="android:gravity">start|center_vertical</item>
+        <item name="android:textDirection">ltr</item>
+        <item name="android:maxLines">1</item>
+        <item name="android:autoSizeTextType">uniform</item>
+        <item name="android:autoSizeMinTextSize">6dp</item>
+        <item name="android:autoSizeMaxTextSize">16dp</item>
+        <item name="android:autoSizeStepGranularity">1px</item>
+        <item name="android:textSize">16dp</item>
+    </style>
+    <style name="NoticeText.Middle">
+        <item name="android:layout_weight">27</item>
+    </style>
+    <style name="NoticeText.End">
+        <item name="android:layout_weight">27</item>
+        <item name="android:paddingEnd">0dp</item>
+        <item name="android:gravity">end|center_vertical</item>
+    </style>
+    <style name="NoticeField">
+        <item name="android:layout_width">0dp</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:layout_weight">38</item>
+        <item name="android:paddingEnd">4dp</item>
+        <item name="android:orientation">vertical</item>
+    </style>
+    <style name="NoticeField.Middle">
+        <item name="android:layout_weight">29</item>
+    </style>
+    <style name="NoticeField.End">
+        <item name="android:layout_weight">33</item>
+        <item name="android:paddingEnd">0dp</item>
+    </style>
+    <style name="NoticeFieldText" parent="NoticeText">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_weight">0</item>
+        <item name="android:paddingEnd">0dp</item>
+        <item name="android:layout_height">25dp</item>
+        <item name="android:autoSizeMaxTextSize">17dp</item>
+        <item name="android:textSize">17dp</item>
+    </style>
+    <style name="NoticeFieldText.Label">
+        <item name="android:layout_height">18dp</item>
+        <item name="android:autoSizeMaxTextSize">12dp</item>
+        <item name="android:textSize">12dp</item>
+        <item name="android:fontFamily">sans-serif</item>
+        <item name="android:textAppearance">@android:style/TextAppearance.Material.Notification</item>
+    </style>
+</resources>

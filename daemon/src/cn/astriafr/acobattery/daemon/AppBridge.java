@@ -84,18 +84,23 @@ public final class AppBridge {
         int limit=action.equals("set_monitor_appearance")?19:action.equals("set_settings")?18:17;
         if(words.length>limit)throw new IllegalArgumentException("参数无效");
         if("api".equals(route)){
-            if(!java.util.Arrays.asList("status","list","detail","detail_curve","detail_sample","export_points","charge_integral","performance","screen_usage","screen_off_spans","hour_apps","interval_apps","settle_usage","hour_energy","daily_usage","battery_history","battery_history_detail","battery_history_delete","battery_history_record","battery_history_trend","cache_records","delete","live","watch","stop_watch","settings","default_settings","reset_settings","set_setting","reset_setting","grow_chart_ranges","set_settings","set_recording","set_discharge_notification","set_cell_count",CellProfile.SET_DOUBLE_CURRENT,"set_fast","game_metrics","set_game_metrics","set_power_display","monitor_appearance","set_monitor_appearance","set_monitor_order","reset_monitor_appearance","reset_monitor_threshold","oplus_votes","cool_down_details","set_oplus_vote","reset_oplus_votes","set_charging_mode",ChargingThermal.ACTION,Pd20W.STATUS,Pd20W.SET,"set_advanced_auto_restore","error_logs","error_log","clear_error_logs").contains(action))throw new IllegalArgumentException("未知操作");
-            if(action.equals("daily_usage")){
+            if(!java.util.Arrays.asList("status","list","detail","detail_curve","detail_sample","export_points","charge_integral","performance","screen_usage","screen_off_spans","hour_apps","interval_apps","settle_usage","hour_energy","daily_usage","battery_history","battery_history_detail","battery_history_delete","battery_history_record","battery_history_trend","cache_records","delete","record_retention","preview_record_retention","set_record_retention","sync_record_favorites","stage_record_favorites","live","watch","stop_watch","settings","default_settings","reset_settings","set_setting","reset_setting","grow_chart_ranges","set_settings","set_recording","set_discharge_notification","set_cell_count",CellProfile.SET_DOUBLE_CURRENT,"set_fast","game_metrics","set_game_metrics","set_power_display","monitor_appearance","set_monitor_appearance","set_monitor_order","reset_monitor_appearance","reset_monitor_threshold","oplus_votes","cool_down_details","set_oplus_vote","reset_oplus_votes","set_charging_mode",ChargingThermal.ACTION,Pd20W.STATUS,Pd20W.SET,"set_advanced_auto_restore","error_logs","error_log","clear_error_logs").contains(action))throw new IllegalArgumentException("未知操作");
+            if(RecordRetention.handles(action)){
+                try{RecordRetention.validateCommand(words);}
+                catch(IOException invalid){throw new IllegalArgumentException(invalid.getMessage());}
+            }else if(action.equals("daily_usage")){
                 if(words.length!=4||!words[1].matches("[0-9]{1,20}")||!words[2].matches("[0-9]{1,20}")||!words[3].matches("[A-Za-z0-9_-]{1,4096}"))throw new IllegalArgumentException("使用情况参数无效");
             }else if(action.equals("set_oplus_vote")){
                 if(words.length!=3||!words[2].matches("(?:-?[0-9]{1,5}|stock)"))throw new IllegalArgumentException("参数无效。");
                 OplusVotes.editable(words[1]);
+            }else if(action.equals("oplus_votes")){
+                if(words.length!=1&&(words.length!=2||!"1".equals(words[1])))throw new IllegalArgumentException("参数无效。");
             }else if(action.equals(ChargingThermal.ACTION)){
                 if(words.length<2||words.length>7||!words[1].matches("[01]")||
                     words.length>=3&&!words[2].matches("[0-9]{3}")||
                     words.length>=4&&!words[3].matches("[0-9]{4,5}")||
                     words.length>=5&&!words[4].matches("[0-9]{4,5}")||
-                    words.length>=6&&!words[5].matches("[0-9]{4}")||
+                    words.length>=6&&!words[5].matches("[0-9]{4}")&&!(words.length==7&&"keep".equals(words[5]))||
                     words.length==7&&!words[6].matches("[0-9]{4}"))
                     throw new IllegalArgumentException("充电加速设置无效。");
             }else if(action.equals("set_charging_mode")){

@@ -1,0 +1,57 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:layoutDirection="ltr"
+    android:orientation="vertical">
+
+    <LinearLayout style="@style/NoticeRow"
+        android:layout_height="22dp" android:layout_marginBottom="8dp">
+        <ImageView android:id="@+id/notice_symbol"
+            android:layout_width="18dp" android:layout_height="18dp"
+            android:layout_marginEnd="4dp" android:tint="@color/notice_accent"
+            android:importantForAccessibility="no" />
+        <TextView android:id="@+id/notice_state" style="@style/NoticeText"
+            android:paddingEnd="4dp"
+            android:autoSizeMaxTextSize="13dp" android:textSize="13dp"
+            android:layout_width="34dp" android:layout_weight="0" />
+        <ProgressBar android:id="@+id/notice_level"
+            style="@android:style/Widget.ProgressBar.Horizontal"
+            android:layout_width="0dp" android:layout_weight="1"
+            android:layout_height="5dp" android:indeterminate="false"
+            android:progressDrawable="@drawable/notice_level"
+            android:importantForAccessibility="no" />
+        <TextView android:id="@+id/notice_percent" style="@style/NoticeText.End"
+            android:autoSizeMaxTextSize="13dp" android:textSize="13dp"
+            android:layout_width="44dp" android:layout_weight="0" android:paddingStart="5dp" />
+    </LinearLayout>
+
+    <LinearLayout style="@style/NoticeRow">
+        <LinearLayout style="@style/NoticeField">
+            <TextView style="@style/NoticeFieldText.Label" android:text="剩余容量" />
+            <TextView android:id="@id/notice_capacity" style="@style/NoticeFieldText" />
+        </LinearLayout>
+        <LinearLayout style="@style/NoticeField.Middle">
+            <TextView android:id="@+id/notice_electrical_label" style="@style/NoticeFieldText.Label" />
+            <TextView android:id="@id/notice_electrical" style="@style/NoticeFieldText" />
+        </LinearLayout>
+        <LinearLayout style="@style/NoticeField.End">
+            <TextView android:id="@+id/notice_time_label" style="@style/NoticeFieldText.Label" />
+            <TextView android:id="@id/notice_time" style="@style/NoticeFieldText" />
+        </LinearLayout>
+    </LinearLayout>
+
+    <LinearLayout style="@style/NoticeRow" android:layout_marginTop="8dp">
+        <LinearLayout style="@style/NoticeField">
+            <TextView android:id="@+id/notice_power_label" style="@style/NoticeFieldText.Label" />
+            <TextView android:id="@id/notice_power" style="@style/NoticeFieldText" />
+        </LinearLayout>
+        <LinearLayout style="@style/NoticeField.Middle">
+            <TextView style="@style/NoticeFieldText.Label" android:text="电压" />
+            <TextView android:id="@id/notice_voltage" style="@style/NoticeFieldText" />
+        </LinearLayout>
+        <LinearLayout style="@style/NoticeField.End">
+            <TextView style="@style/NoticeFieldText.Label" android:text="电池温度" />
+            <TextView android:id="@id/notice_temperature" style="@style/NoticeFieldText" />
+        </LinearLayout>
+    </LinearLayout>
+</LinearLayout>

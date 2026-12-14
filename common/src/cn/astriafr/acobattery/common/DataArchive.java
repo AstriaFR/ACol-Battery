@@ -50,6 +50,21 @@ public final class DataArchive {
         if(!Files.isSymbolicLink(path)&&Files.isDirectory(path,LinkOption.NOFOLLOW_LINKS))try(DirectoryStream<Path> items=Files.newDirectoryStream(path)){for(Path item:items)removeTree(base,item.toFile());}
         Files.deleteIfExists(path);
     }
+    // APP_DIRS remains the restore allowlist for older archives.
+    public static void snapshotApp(File app,File output,Guard guard)throws Exception{
+        for(String dir:APP_DIRS){
+            File source=new File(app,dir);
+            if(WebViewProfile.contains(dir)||Files.isSymbolicLink(source.toPath())||!source.exists())continue;
+            File[] children=source.listFiles();
+            if(children==null)throw new IOException("无法读取应用目录："+dir);
+            for(File child:children){
+                String name=child.getName();
+                if(dir.equals("shared_prefs")&&(name.startsWith("startup.xml")||name.startsWith("maintenance.xml")))continue;
+                String relative=dir+"/"+name;
+                if(!WebViewProfile.contains(relative))copyTree(child,new File(output,relative),guard);
+            }
+        }
+    }
     public static JSONObject pack(File snapshot,File output,String version,Guard guard)throws Exception{
         JSONObject entries=new JSONObject();long[] total={0};
         try(ZipOutputStream zip=new ZipOutputStream(new BufferedOutputStream(new FileOutputStream(output)))){
@@ -63,7 +78,9 @@ public final class DataArchive {
         for(File file:files){
             guard.check();if(Files.isSymbolicLink(file.toPath()))throw new IOException("备份快照包含异常链接。");
             if(file.isDirectory()){packDirectory(base,file,zip,entries,total,guard);continue;}if(!file.isFile())continue;
-            String name=base.toPath().relativize(file.toPath()).toString().replace(File.separatorChar,'/');validName(name);if(excludedEntry(name))continue;if(entries.length()>=100000)throw new IOException("备份文件数量过多。");
+            String name=base.toPath().relativize(file.toPath()).toString().replace(File.separatorChar,'/');validName(name);
+            if(excludedEntry(name)||name.startsWith("app/")&&WebViewProfile.contains(name.substring(4)))continue;
+            if(entries.length()>=100000)throw new IOException("备份文件数量过多。");
             MessageDigest hash=MessageDigest.getInstance("SHA-256");long size=0;byte[] buffer=new byte[65536];zip.putNextEntry(new ZipEntry(name));
             try(InputStream in=new FileInputStream(file)){int n;while((n=in.read(buffer))!=-1){guard.check();size+=n;total[0]+=n;if(total[0]>MAX_BYTES)throw new IOException("备份数据超过支持的大小。");hash.update(buffer,0,n);zip.write(buffer,0,n);}}
             zip.closeEntry();entries.put(name,new JSONObject().put("size",size).put("sha256",hex(hash.digest())));
