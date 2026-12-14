@@ -299,16 +299,18 @@ final class OplusVotes {
 
     private static void applyDischargeVoltage(Node node,Integer value)throws IOException{
         Path active=node.directory.resolve("force_active"),setting=node.directory.resolve("force_val");
-        String before=read(active),previous=read(setting);
-        if(!before.equals("0")&&!before.equals("1"))throw new IOException("无法识别强制覆盖状态。");
         String target;
         if(value==null){
             Node targetNode=node==Node.GAUGE_TERM_VOLTAGE?Node.TARGET_TERM_VOLTAGE:Node.TARGET_SHUTDOWN_VOLTAGE;
             Long stock=readEffectiveValue(targetNode);
-            if(stock==null||stock<DISCHARGE_VOLTAGE_MIN_MV||stock>node.maximum)
-                throw new IOException("无法读取有效的 "+targetNode.name()+"，恢复默认未执行。");
+            if(stock==null||stock<DISCHARGE_VOLTAGE_MIN_MV||stock>node.maximum){
+                releaseDischargeVoltage(node.directory);
+                return;
+            }
             target=stock.toString();
         }else target=value.toString();
+        String before=read(active),previous=read(setting);
+        if(!before.equals("0")&&!before.equals("1"))throw new IOException("无法识别强制覆盖状态。");
         try{
             if(!previous.equals(target))writeForce(node,setting,target);
             writeForce(node,active,"1");
@@ -334,17 +336,35 @@ final class OplusVotes {
         }
     }
 
+    // Without a trustworthy vendor target, release the override without writing a voltage.
+    static void releaseDischargeVoltage(Path directory)throws IOException{
+        Path active=directory.resolve("force_active");
+        String before=read(active);
+        if(!before.equals("0")&&!before.equals("1"))throw new IOException("无法识别强制覆盖状态。");
+        if(before.equals("1"))write(active,"0");
+        if(!read(active).equals("0"))throw new IOException("电压覆盖未解除。");
+        verifyDischargeVoltage(directory,false,null);
+    }
+
     private static void verifyForce(Node node,boolean enabled,String target)throws IOException{
-        Matcher effective=EFFECTIVE.matcher(read(node.directory.resolve("status")));
+        verifyForce(node.directory,enabled,target);
+    }
+
+    private static void verifyForce(Path directory,boolean enabled,String target)throws IOException{
+        Matcher effective=EFFECTIVE.matcher(read(directory.resolve("status")));
         if(!effective.find()||enabled!=effective.group(1).equals("DEBUG_FORCE_CLIENT")||
             enabled&&!effective.group(2).equals(target))throw new IOException("投票生效值校验失败。");
     }
 
     private static void verifyDischargeVoltage(Node node,boolean enabled,String target)throws IOException{
+        verifyDischargeVoltage(node.directory,enabled,target);
+    }
+
+    private static void verifyDischargeVoltage(Path directory,boolean enabled,String target)throws IOException{
         long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(2);
         while(true){
             try{
-                verifyForce(node,enabled,target);
+                verifyForce(directory,enabled,target);
                 return;
             }catch(IOException pending){
                 if(System.nanoTime()-deadline>=0)throw pending;

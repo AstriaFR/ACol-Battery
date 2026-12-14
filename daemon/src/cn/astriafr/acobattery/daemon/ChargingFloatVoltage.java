@@ -51,8 +51,8 @@ final class ChargingFloatVoltage {
         }
 
         // The driver maps NORMAL to index 5 before V3P7.1 and 6 after adding LITTLE_COLD_HIGH.
-        // A recommendation uses the normal region even when the live SPEC_VOTER is in another region.
-        static Integer normalRecommendation(Path node,String type,Integer dec)throws IOException{
+        // Recommendations use the factory normal-region values, not the live FV_DEC or SPEC_VOTER.
+        static Integer normalRecommendation(Path node,String type)throws IOException{
             Path directory=directory(node,type);
             int[] fv=cells(directory,"fv-mv");
             int normal;
@@ -63,25 +63,40 @@ final class ChargingFloatVoltage {
             }
             int base=fv[normal];
             if(base<3500||base>4800)return null;
-            if(dec!=null&&dec>=0){
-                try{
-                    int[] inc=cells(directory,"hw-fv-inc-mv");
-                    if(inc.length==fv.length&&inc[normal]>=0&&base-dec>=3500){
-                        long mv=(long)base-dec+inc[normal];
-                        if(mv<=4800)return (int)mv;
-                    }
-                }catch(IOException|SecurityException unavailable){/* Use only the manufacturer's FV below. */}
-            }
+            try{
+                int[] inc=cells(directory,"hw-fv-inc-mv");
+                if(inc.length==fv.length&&inc[normal]>=0){
+                    long mv=(long)base+inc[normal];
+                    if(mv<=4800)return (int)mv;
+                }
+            }catch(IOException|SecurityException unavailable){/* Use the factory FV with the fallback increment. */}
             return base+18;
         }
 
-        int target(int region,int dec,int spec)throws IOException{
-            // SPEC_VOTER reflects the driver's active region even while DEBUG_FORCE_CLIENT wins.
+        private int hardwareMv(int region,int dec)throws IOException{
             long base=(long)fv[region]-dec;
             long result=base+increase[region];
-            if(dec<0||base!=spec||increase[region]<0||base<3500||result>4800)
+            if(dec<0||increase[region]<0||base<3500||result>4800)
                 throw new IOException("Unconfirmed hardware FV");
             return (int)result;
+        }
+
+        Integer target(int region,int dec,int spec)throws IOException{
+            if(spec<3500||spec>4800)throw new IOException("Invalid FV spec");
+            int measured=hardwareMv(region,dec);
+            long votedBase=(long)spec+dec;
+            if(fv[region]==votedBase)return measured;
+
+            // The driver's compensated temperature and hysteresis can cross a boundary
+            // before or after batt_temp. Never infer a higher FV from a stale vote.
+            Integer adjacent=null;
+            for(int i=region-1;i<=region+1;i+=2){
+                if(i<0||i>=fv.length||fv[i]!=votedBase)continue;
+                int candidate=hardwareMv(i,dec);
+                if(candidate>measured||adjacent!=null&&candidate!=adjacent)return null;
+                adjacent=candidate;
+            }
+            return adjacent;
         }
     }
 
@@ -126,8 +141,8 @@ final class ChargingFloatVoltage {
             Paths.get("/sys/firmware/devicetree/base"));
     }
 
-    static Integer recommendation(String batteryType,Integer decrement){
-        try{return Table.normalRecommendation(deviceNode(),batteryType,decrement);}
+    static Integer recommendation(String batteryType){
+        try{return Table.normalRecommendation(deviceNode(),batteryType);}
         catch(IOException|SecurityException unavailable){return null;}
     }
 
@@ -155,7 +170,7 @@ final class ChargingFloatVoltage {
     private final Driver driver;
     private Table table;
     private ForceState original;
-    private int applied,pending,failures,dec=-1;
+    private int applied,pending,failures;
     private long next;
     private boolean stopped,restoring;
 
@@ -184,10 +199,13 @@ final class ChargingFloatVoltage {
             if(temperature==null)throw new IOException("No battery temperature");
             if(table==null)table=driver.table();
             int region=table.region(temperature);
-            int spec=driver.spec();
-            if(dec<0||(long)table.fv[region]-dec!=spec)dec=driver.decrement();
-            int target=table.target(region,dec,spec);
-            apply(target);
+            // Read both live values on each low-rate poll. FV_DEC may change at
+            // the same time as the region while SPEC_VOTER stays unchanged.
+            Integer target=table.target(region,driver.decrement(),driver.spec());
+            if(target==null){
+                // Valid reads, but no confirmed target yet. Keep polling this session.
+                restore();
+            }else apply(target);
             failures=0;
         }catch(IOException|RuntimeException failure){
             // Do not leave a previous region's voltage in force while a reading is uncertain.
@@ -220,7 +238,7 @@ final class ChargingFloatVoltage {
 
     void reset(){
         restore();
-        table=null;dec=-1;failures=0;next=0;stopped=false;
+        table=null;failures=0;next=0;stopped=false;
     }
 
     private void restore(){
@@ -229,6 +247,9 @@ final class ChargingFloatVoltage {
         try{
             ForceState current=driver.read(false);
             boolean ours=applied!=0&&current.value==applied||pending!=0&&current.value==pending;
+            // A region mismatch can coincide with another writer taking over.
+            // Do not reclaim its vote when the next temperature sample agrees.
+            if(current.active&&!ours&&applied!=0)stopped=true;
             // A confirmed override may be reset to (off,0) between polls. Never infer
             // ownership from a pending first write or a different nonzero setting.
             boolean cleared=original.active&&applied!=0&&!current.active&&current.value==0&&

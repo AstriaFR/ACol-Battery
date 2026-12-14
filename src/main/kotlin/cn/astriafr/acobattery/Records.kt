@@ -112,13 +112,22 @@ internal fun Front.records(){
             loading=false
             if(batch==null){reload();return@read}
             version=batch.version
+            val notes=mutableMapOf<Long,RecordNote>()
             for(r in batch.rows){
                 val id=r.getLong("id")
                 val tile=RecordTile(this)
                 tile.bind(r,id in stars)
                 list.put(tile,71,gap=if(count==0)0 else 8).layoutParams.height=px(70.7f)
+                if(f.favorites){
+                    val bar=recordNote(id)
+                    list.put(bar.view,gap=2)
+                    notes[id]=bar
+                }
                 if(r.active)activeRows[id]=tile
                 last=r;count++
+            }
+            if(notes.isNotEmpty())database({store.notePreviews(notes.keys)}){saved->
+                notes.forEach{(id,bar)->bar.bind(saved[id].orEmpty())}
             }
             counter.update("${batch.total}/共${batch.all}条")
             next.update(when{count==0->"暂无记录";count<batch.total->"加载更多   $count / ${batch.total}";else->""})

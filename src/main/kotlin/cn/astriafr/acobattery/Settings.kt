@@ -175,6 +175,19 @@ private fun Front.general(data:JSONObject){
         space(18);pair("默认电压量程",4)
         space(18);pair("默认温度量程",6)
         label("超出默认量程后自动扩展",12,muted,gap=8)
+        space(10);line();space(8)
+        val cells=listOf("单电芯","双电芯")
+        val current=data.getInt("cellCount")-1
+        val allowReselect=data.optInt("confirmedCellCount")==0
+        options(this,"电池电芯数量",current,items=cells,allowReselect=allowReselect){index->
+            val hint=if(index==current)"请确认与设备规格一致。后台将按此计算电流和功率"
+                else "请确认与设备规格一致。进行中的记录会结束，后续记录将使用新的电芯数量"
+            confirm("设为"+cells[index]+"？",hint){write("set_cell_count "+(index+1))}
+        }
+        if(current==1){
+            space(6)
+            toggle("双电芯电流倍增",data.optBoolean("doubleCellCurrent",true)){write("set_double_cell_current "+it.bit)}
+        }
     }
     body.put(box(),gap=10).apply {
         fun pair(left:String,right:String,a:()->Unit,b:()->Unit){
@@ -213,7 +226,7 @@ private fun Front.general(data:JSONObject){
         }
     }
     val version=app.packageManager.getPackageInfo(app.packageName,0).versionName.orEmpty()
-    body.label("ACol 电池 $version  ·  AstriaFR / 雨星衡",11,muted,gap=10).gravity=Gravity.CENTER
+    body.label("ACol电池 $version  AstriaFR / 雨星衡",11,muted,gap=5).gravity=Gravity.CENTER
 }
 private fun Front.controlCard(name:String,build:LinearLayout.()->Unit){
     body.card(0){

@@ -23,7 +23,7 @@ public final class ChargingFloatVoltageTest {
         final Path node;
         int spec=4490,dec=20,tables,reads,writes;
         ForceState state=new ForceState(true,4540),saved;
-        boolean badTable,failWrite;
+        boolean badTable,badSpec,failWrite;
         Device(Path node){this.node=node;}
         public Table table()throws IOException{
             tables++;
@@ -31,7 +31,11 @@ public final class ChargingFloatVoltageTest {
             return new Table(node,"test_cell");
         }
         public int decrement(){return dec;}
-        public int spec(){reads++;return spec;}
+        public int spec()throws IOException{
+            reads++;
+            if(badSpec)throw new IOException("missing SPEC_VOTER");
+            return spec;
+        }
         public ForceState read(boolean preflight){return state;}
         public void journal(ForceState original,int applied,int pending){saved=original;}
         boolean failEnable;
@@ -52,6 +56,51 @@ public final class ChargingFloatVoltageTest {
         log.put("charge_type","2");log.put("wired_online","1");
         return log;
     }
+    private static void checkRegionLag(Path node)throws Exception{
+        // Use the device's base table before creating the test_cell override.
+        Device device=new Device(node);
+        device.state=new ForceState(true,4528);
+        device.dec=0;device.spec=4510;
+        ChargingFloatVoltage control=new ChargingFloatVoltage(device);
+        control.observe(0,charge(344));
+        check(control.owned()&&device.writes==0,"adopt matching manual FV");
+        control.observe(10000,charge(351));
+        control.observe(20000,charge(354));
+        check(device.writes==0,"no new higher vote during delayed transition");
+        device.spec=4485;
+        control.observe(30000,charge(365));
+        check(control.owned()&&device.state.value==4503&&device.tables==1,"recover after 2 delayed polls");
+        control.observe(40000,charge(349));
+        control.observe(50000,charge(345));
+        check(control.owned()&&device.state.value==4503&&device.writes==1,"retain lower vote during cooling hysteresis");
+        device.spec=4510;
+        control.observe(60000,charge(334));
+        check(control.owned()&&device.state.value==4528,"recover normal region after cooling");
+        device.spec=4485;
+        control.observe(70000,charge(349));
+        check(control.owned()&&device.state.value==4503,"driver reaches lower target before battery threshold");
+        device.badSpec=true;
+        control.observe(80000,charge(365));
+        check(!control.owned()&&device.state.value==4528,"restore manual FV on read error");
+        control.observe(90000,charge(365));
+        device.badSpec=false;
+        int reads=device.reads;
+        control.observe(100000,charge(365));
+        check(!control.owned()&&device.reads==reads,"two actual read failures stop polling");
+        control.observe(100001,Collections.singletonMap("prop_status","2"));
+        control.observe(100002,charge(365));
+        check(device.tables==2&&control.owned()&&device.state.value==4503,"retry on next charge");
+        control.reset();
+        check(device.state.value==4528&&!control.owned(),"restore after new session");
+        control.observe(110000,charge(365));
+        device.state=new ForceState(true,4499);
+        device.spec=4510;
+        control.observe(120000,charge(365));
+        device.spec=4485;
+        control.observe(130000,charge(365));
+        check(!control.owned()&&device.state.value==4499,"preserve external change during region mismatch");
+        control.reset();
+    }
     private static void run(Path root)throws Exception{
         Path driver=Files.createDirectories(root.resolve("driver"));
         Path node=Files.createDirectories(driver.resolve("other-soc-comm/of_node"));
@@ -64,22 +113,34 @@ public final class ChargingFloatVoltageTest {
         check(base.region(-101)==0&&base.region(-100)==1,"signed temperature");
         check(base.target(base.region(283),0,4510)==4528,"real device table");
         check(base.target(base.region(450),0,4130)==4148,"warm threshold");
-        check(Table.normalRecommendation(node,"other",20)==4508,"normal region, independent of live temperature");
-        check(Table.normalRecommendation(node,"other",null)==4528,"no decrement uses stock plus 18");
+        check(base.target(base.region(451),0,4485)==null,"stale spec cannot raise warm-region voltage");
+        check(base.target(base.region(365),0,4510)==null,"stale spec cannot raise high-region voltage");
+        check(base.target(base.region(283),0,4130)==null,"do not infer a distant region");
+        checkRegionLag(node);
+        check(Table.normalRecommendation(node,"other")==4528,"recommend factory FV plus hardware increment");
         Path alternate=Files.createDirectory(node.resolve("alternate"));
         cells(alternate,"fv-mv",4100,4100,4300,4400,4450,4475,4517,4480,4140,4140);
-        check(Table.normalRecommendation(node,"alternate",20)==4535,"FV only, ten regions");
+        check(Table.normalRecommendation(node,"alternate")==4535,"FV only, ten regions");
         cells(alternate,"hw-fv-inc-mv",0,0,10,10,10,10,13,10,0,0);
-        check(Table.normalRecommendation(node,"alternate",20)==4510,"model-specific increase and decrement");
+        check(Table.normalRecommendation(node,"alternate")==4530,"use model-specific hardware increment without decrement");
         cells(alternate,"fv-mv",4100,4100,4300,4400,4450,4481,4140,4140);
-        check(Table.normalRecommendation(node,"alternate",20)==4499,"mismatched array uses stock plus 18");
+        check(Table.normalRecommendation(node,"alternate")==4499,"mismatched array uses stock plus 18");
         cells(alternate,"fv-mv",4100,4100,4300,4400,4450,0,4140,4140);
-        check(Table.normalRecommendation(node,"alternate",20)==null,"no valid normal FV");
+        check(Table.normalRecommendation(node,"alternate")==null,"no valid normal FV");
         Path specific=Files.createDirectory(node.resolve("test_cell"));
         cells(specific,"batt-them-thr",-20,320,430);
         cells(specific,"fv-mv",4100,4510,4460,4140);
         cells(specific,"hw-fv-inc-mv",0,12,7,0);
-        check(Table.normalRecommendation(node,"test_cell",20)==null,"unknown layout must not guess");
+        check(Table.normalRecommendation(node,"test_cell")==null,"unknown layout must not guess");
+        Device changingDec=new Device(node);
+        ChargingFloatVoltage changingControl=new ChargingFloatVoltage(changingDec);
+        changingDec.dec=0;changingDec.spec=4460;
+        changingControl.observe(0,charge(320));
+        check(changingDec.state.value==4467,"initial live decrement");
+        changingDec.dec=50;
+        changingControl.observe(10000,charge(319));
+        check(changingDec.state.value==4472,"unchanged vote with changed decrement and region");
+        changingControl.reset();
         Device device=new Device(node);
         ChargingFloatVoltage control=new ChargingFloatVoltage(device);
         control.observe(0,Collections.singletonMap("prop_status","2"));
@@ -119,7 +180,7 @@ public final class ChargingFloatVoltageTest {
         check(!control.owned()&&!device.state.active,"inconsistent driver readings restore original");
         device.spec=4430;
         control.observe(90002,charge(325));
-        check(!control.owned(),"no reapply after repeated failures");
+        check(control.owned()&&device.state.value==4437,"readable but inconsistent votes must not disable the session");
         control.reset();
         device.failWrite=true;
         control.observe(91000,charge(325));

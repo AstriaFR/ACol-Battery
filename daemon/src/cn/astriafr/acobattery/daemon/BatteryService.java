@@ -316,6 +316,28 @@ final class BatteryService {
     static Object jsonValue(Object value){return value==null?JSONObject.NULL:value;}
     static String optionalText(String value){return value.isEmpty()?null:value;}
     static String readBatteryType(){return read(BAT+"battery_type");}
+    static Integer readFastDropSocVoltage(String batteryType){
+        return readFastDropSocVoltage(batteryType,Paths.get("/proc/device-tree/soc/oplus,comm"),
+            Paths.get("/sys/firmware/devicetree/base/soc/oplus,comm"));
+    }
+    static Integer readFastDropSocVoltage(String batteryType,Path... roots){
+        boolean named=batteryType!=null&&batteryType.matches("[a-zA-Z0-9_-]+");
+        for(Path root:roots){
+            try{
+                if(!Files.isDirectory(root))continue;
+                // Both properties must come from the same battery profile.
+                Path specific=named?root.resolve(batteryType):root;
+                Path node=Files.isDirectory(specific)?specific:root;
+                if(!Files.isRegularFile(node.resolve("oplus_spec,support_uisoc_low_battery_control")))continue;
+                Path voltage=node.resolve("oplus_spec,volt_of_fast_drop_soc_1");
+                try(DataInputStream in=new DataInputStream(Files.newInputStream(voltage))){
+                    int mv=in.readInt(); // One big-endian device-tree cell.
+                    if(mv>0&&mv<10000&&in.read()==-1)return mv;
+                }
+            }catch(IOException|SecurityException ignored){/* Try the other device-tree mount. */}
+        }
+        return null;
+    }
     Integer readCycleCount(){
         Integer cycles=integer(read(PS+"battery/cycle_count"));
         if(cycles==null||cycles<0)try{

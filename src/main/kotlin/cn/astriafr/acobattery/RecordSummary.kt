@@ -22,14 +22,17 @@ internal fun Front.summary(record:JSONObject,high:Boolean):(JSONObject,JSONObjec
         setPadding(dp(16),dp(12),dp(16),dp(8))
         background=GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,intArrayOf(wash,surface))
     })
+    val noteBar=recordNote(id).also{it.view.visibility=View.GONE}
     top.row {
         put(text(" ‹  返回",13,muted,true).apply{press{back()}},32,55)
         put(View(app).apply{background=round(accent,2)},18,4)
         put(text("  "+record.title+"记录",20,ink,true),-2,0,1f)
         val star=put(FavoriteIcon(this@summary),32,32)
-        database({id in store.stars()}){initial->
+        database({(id in store.stars()) to store.note(id)}){(initial,note)->
+            noteBar.bind(note)
             var marked=initial
             fun draw(){
+                noteBar.view.visibility=if(marked)View.VISIBLE else View.GONE
                 star.bind(marked)
                 star.contentDescription=if(marked)"取消收藏" else "收藏记录"
             }
@@ -61,6 +64,7 @@ internal fun Front.summary(record:JSONObject,high:Boolean):(JSONObject,JSONObjec
             put(block,49,0,1f)
         }
     }
+    top.put(noteBar.view,gap=6)
     val sheet=body.put(box()).apply{setPadding(dp(16),dp(4),dp(16),dp(11))}
     val fields=mutableMapOf<String,TextView>()
     fun block(fill:Int,vararg names:String){

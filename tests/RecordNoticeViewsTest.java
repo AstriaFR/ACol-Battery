@@ -24,6 +24,13 @@ public final class RecordNoticeViewsTest {
             TextView text=(TextView)view;
             Layout layout=text.getLayout();
             int width=text.getWidth()-text.getTotalPaddingLeft()-text.getTotalPaddingRight();
+            if(text.getId()==R.id.notice_charge_line){
+                check(layout!=null&&layout.getLineCount()<=2&&layout.getHeight()<=text.getHeight(),"Charge line height");
+                check(layout.getLineEnd(layout.getLineCount()-1)==text.length(),"Missing reading");
+                for(int i=0;i<layout.getLineCount();i++)
+                    check(layout.getLineMax(i)<=width+1&&layout.getEllipsisCount(i)==0,"Charge line overflow");
+                return;
+            }
             check(layout!=null&&layout.getLineCount()==1&&layout.getEllipsisCount(0)==0
                 &&layout.getLineEnd(0)==text.length()&&layout.getHeight()<=text.getHeight()
                 &&Layout.getDesiredWidth(text.getText(),text.getPaint())<=width+1,
@@ -32,6 +39,7 @@ public final class RecordNoticeViewsTest {
             ViewGroup group=(ViewGroup)view;
             for(int i=0;i<group.getChildCount();i++){
                 View child=group.getChildAt(i);
+                if(child.getVisibility()==View.GONE)continue;
                 check(child.getLeft()>=0&&child.getRight()<=group.getWidth()
                     &&child.getTop()>=0&&child.getBottom()<=group.getHeight(),"Outside notification bounds");
                 fits(child);
@@ -89,7 +97,12 @@ public final class RecordNoticeViewsTest {
                     View.MeasureSpec.makeMeasureSpec(height,View.MeasureSpec.AT_MOST));
                 view.layout(0,0,width,view.getMeasuredHeight());
                 fits(view);
-                if(!expanded){
+                if(!expanded&&step>=2){
+                    TextView line=view.findViewById(R.id.notice_charge_line);
+                    check(line.getVisibility()==View.VISIBLE&&!line.getText().toString().contains("%"),"Compact charge");
+                    if(dp==260)check(line.getLineCount()==1,"Wide charge line");
+                    if(dp==144&&step==2)check(line.getLineCount()==2,"Narrow charge line");
+                }else if(!expanded){
                     ViewGroup root=(ViewGroup)view;
                     float end=lineEnd(root,R.id.notice_time);
                     check(Math.abs(end-lineEnd(root,R.id.notice_temperature))<=1,"Uneven right edge");
@@ -98,7 +111,7 @@ public final class RecordNoticeViewsTest {
             }
             String time=reading(view,R.id.notice_time),power=reading(view,R.id.notice_power);
             String electrical=reading(view,R.id.notice_electrical);
-            check((step<2?"-19% 8时18分":"24m46s").equals(data.subText),"Notification header");
+            check((step<2?"-19% 8时18分":step==2?"+31% 24m46s":"24m46s").equals(data.subText),"Notification header");
             ProgressBar bar=view.findViewById(R.id.notice_level);
             if(!expanded)check(bar==null&&view.findViewById(R.id.notice_state)==null,"Compact header");
             else if(step==3)check(bar.getVisibility()!=View.VISIBLE&&reading(view,R.id.notice_percent).equals("—"),"Stale level");
@@ -113,16 +126,22 @@ public final class RecordNoticeViewsTest {
                 if(!expanded)check(reading(view,R.id.notice_capacity).startsWith("剩余 ")
                     &&power.equals("最近平均 1.45W"),"Compact discharge labels");
             }
-            if(step==2)check(time.equals("+31%")&&electrical.contains("11.89")&&electrical.endsWith("A")
+            if(step>=2&&!expanded){
+                String line=reading(view,R.id.notice_charge_line);
+                check(line.contains("4506")&&line.contains("4.24")&&line.contains("29.9"),"Charge readings");
+                check(step==2?line.contains("11.89")&&line.contains("50.4"):line.contains("-950")&&line.contains("--W"),"Charge update");
+                continue;
+            }
+            if(step>=2)check(view.findViewById(R.id.notice_time_field).getVisibility()==View.GONE,"Duplicate delta");
+            if(step==2)check(electrical.contains("11.89")&&electrical.endsWith("A")
                 &&power.contains("50.4"),"Charge update");
-            if(step==3)check(electrical.contains("-950")&&electrical.endsWith("mA")&&power.contains("--W")
-                &&time.equals("—"),"Stale readings");
+            if(step==3)check(electrical.contains("-950")&&electrical.endsWith("mA")&&power.contains("--W"),"Stale readings");
         }
     }
 
     public static void run(Context app){
         check("-23% 9时7分".equals(RecordNoticeViews.header(false,32820000,"-23%")),"Single-digit minutes");
-        check("1m03s".equals(RecordNoticeViews.header(true,63000,"+1%")),"Single-digit seconds");
+        check("+1% 1m03s".equals(RecordNoticeViews.header(true,63000,"+1%")),"Single-digit seconds");
         for(float scale:new float[]{.85f,1f,1.5f,2f}){
             Configuration config=new Configuration(app.getResources().getConfiguration());
             config.fontScale=scale;

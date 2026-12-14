@@ -43,6 +43,8 @@ fun main(args:Array<String>){
     check(feb.periodLength(2)==29&&feb.adjacentPeriod(2,1,today)==today)
     check(today.adjacentPeriod(0,1,today)==null)
     check(today.periodStart(1).plusDays(7).dayOfWeek.value==1)
+    check(LocalDate.of(2028,3,1).periodStart(1)==LocalDate.of(2028,2,28))
+    check(LocalDate.of(2028,3,5).periodStart(1)==LocalDate.of(2028,2,28))
     val graph=Bars()
     val reads=mutableListOf<Int>()
     val visits=mutableListOf<Int>()

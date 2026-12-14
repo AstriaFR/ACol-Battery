@@ -28,6 +28,14 @@ fun main(args:Array<String>){
         }
         client.toggle(23)
         check(db.stars()==setOf(23L))
+        check(runCatching{db.saveNote(24,"not starred")}.isFailure)
+        db.saveNote(23,"充电记录\n100% ⚡")
+        check(db.note(23)=="充电记录\n100% ⚡")
+        check(db.notePreviews(setOf(23L,24L))==mapOf(23L to db.note(23)))
+        db.bindRecords("a".repeat(32))
+        check(db.note(23).isEmpty())
+        db.bindRecords("")
+        check(db.note(23)=="充电记录\n100% ⚡")
         handle={error("Record already deleted")}
         check(runCatching{client.toggle(24)}.isFailure&&db.stars()==setOf(23L))
 
@@ -55,6 +63,13 @@ fun main(args:Array<String>){
         }
         client.toggle(23)
 
+        check(db.note(23).isNotEmpty())
+        db.star(23,true)
+        db.saveNote(23," ")
+        check(db.note(23).isEmpty())
+        db.saveNote(23,"new")
+        db.forget(23)
+        check(db.note(23).isEmpty())
         val source=(1000000000000L..1000000001499L).toList()
         db.atomic{source.forEach{db.star(it,true)}}
         val received=mutableListOf<Long>()

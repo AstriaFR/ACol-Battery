@@ -65,6 +65,19 @@ internal class FrontStore(ctx:Context, name:String="acol-front.db"):
     fun cache(id:Long,source:String,key:String,value:String)=exec("INSERT OR REPLACE INTO derived$scope VALUES(?,?,?,?)",id,source,key,value)
     fun cached(id:Long,source:String,key:String)=query("SELECT data FROM derived$scope WHERE id=? AND source=? AND k=?",id,source,key)
         .use { if(it.moveToFirst()) it.getString(0) else null }
+    fun note(id:Long)=cached(id,"record.note","text").orEmpty()
+    fun notePreviews(ids:Set<Long>):Map<Long,String>{
+        if(ids.isEmpty())return emptyMap()
+        val params=ids.joinToString(","){"?"}
+        return query("SELECT id,data FROM derived$scope WHERE source='record.note' AND k='text' AND id IN ($params)",*ids.toTypedArray()).use{c->
+            buildMap{while(c.moveToNext())put(c.getLong(0),c.getString(1))}
+        }
+    }
+    fun saveNote(id:Long,value:String){
+        check(query("SELECT 1 FROM stars$scope WHERE id=?",id).use{it.moveToFirst()}){"记录未收藏"}
+        if(value.isBlank())exec("DELETE FROM derived$scope WHERE id=? AND source='record.note' AND k='text'",id)
+        else cache(id,"record.note","text",value)
+    }
     fun derivedIds(after:Long)=query("SELECT DISTINCT id FROM derived$scope WHERE id>? ORDER BY id LIMIT 12",after).use { c->
         buildList { while(c.moveToNext())add(c.getLong(0)) }
     }

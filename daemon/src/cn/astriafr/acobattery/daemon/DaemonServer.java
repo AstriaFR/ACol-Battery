@@ -298,9 +298,8 @@ final class DaemonServer {
             JSONObject nodes=OplusVotes.snapshot();
             String batteryType=readBatteryType();
             if(enteringSettings){
-                JSONObject dec=nodes.optJSONObject("FV_DEC");
-                Integer decrement=dec==null||dec.isNull("effective")?null:dec.getInt("effective");
-                o.put("recommendedFvMax",ChargingFloatVoltage.recommendation(batteryType,decrement));
+                o.put("recommendedFvMax",ChargingFloatVoltage.recommendation(batteryType));
+                o.put("fastDropSocMv",readFastDropSocVoltage(batteryType));
             }
             o.put("nodes",nodes).put("highDesignCapacity", host.battery.usesLowVoltageProfile())
                 .put("batteryType", optionalText(batteryType))
@@ -441,7 +440,7 @@ final class DaemonServer {
             return o;
         }
         if (action.equals("settings")) {
-            return o.put("settings", host.settings).put("cellCount", host.cellProfile.count).put("manualCellCount", host.cellProfile.manual).put("recordingEnabled", host.recordingEnabled)
+            return host.cellProfile.status(o).put("settings", host.settings).put("recordingEnabled", host.recordingEnabled)
                 .put("recordingProblem", host.recordingProblem).put("fastEnabled", host.fastEnabled)
                 .put("powerDisplayEnabled", host.powerIndicator.state.enabled).put("powerDisplayError", host.powerIndicator.error());
         }
@@ -585,7 +584,7 @@ final class DaemonServer {
     }
 
     private JSONObject status(boolean includeReading) throws Exception {
-        JSONObject o = new JSONObject().put("ok", true).put("recorderReady", host.recorderReady && !host.stopping).put("version", "3.1").put("resumeProtocol", 1).put("fastEnabled", host.fastEnabled)
+        JSONObject o = new JSONObject().put("ok", true).put("recorderReady", host.recorderReady && !host.stopping).put("version", "3.1.1").put("resumeProtocol", 1).put("fastEnabled", host.fastEnabled)
             .put("androidSdk", Build.VERSION.SDK_INT).put("androidVersion", Build.VERSION.RELEASE).put("screenEventApi", host.screenEventApi)
             .put("highDesignCapacity", host.battery.usesLowVoltageProfile());
         o.put("powerDisplayEnabled", host.powerIndicator.state.enabled).put("powerDisplayError", host.powerIndicator.error());

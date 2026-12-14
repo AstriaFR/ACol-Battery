@@ -34,7 +34,7 @@
             <TextView android:id="@+id/notice_electrical_label" style="@style/NoticeFieldText.Label" />
             <TextView android:id="@id/notice_electrical" style="@style/NoticeFieldText" />
         </LinearLayout>
-        <LinearLayout style="@style/NoticeField.End">
+        <LinearLayout android:id="@+id/notice_time_field" style="@style/NoticeField.End">
             <TextView android:id="@+id/notice_time_label" style="@style/NoticeFieldText.Label" />
             <TextView android:id="@id/notice_time" style="@style/NoticeFieldText" />
         </LinearLayout>

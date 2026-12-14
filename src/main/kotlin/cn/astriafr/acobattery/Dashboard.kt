@@ -119,6 +119,10 @@ private fun Front.usagePanel(home:Boolean){
     val state=route.usage?:if(home)UsageRoute(LocalDate.now(),0,null,"",true).also{route.usage=it} else return
     val p=state.period
     val pkg=state.pkg
+    val homeButton=if(home)null else header.put(app.homeIconButton{tab(0)},38,38)
+    fun updateHomeButton(day:LocalDate){
+        homeButton?.visibility=if(p==0&&pkg==null&&day==LocalDate.now(zone))View.GONE else View.VISIBLE
+    }
     val title=text("",if(p==0)15 else 14,ink,false).apply{setSingleLine();ellipsize=android.text.TextUtils.TruncateAt.END}
     val total=text("",when{home->22;p==0->24;else->28},ink,true)
     val sum=text("",14,muted)
@@ -172,7 +176,7 @@ private fun Front.usagePanel(home:Boolean){
     graph.inspect={i->
         if(p==0)inspect(i) else {
             val d=first.plusDays(i.toLong())
-            if(d<=LocalDate.now())openUsage(d,0,pkg,state.label)
+            if(d<=LocalDate.now(zone))openUsage(d,p-1,pkg,state.label)
         }
     }
     fun preparePage(start:LocalDate,data:FrontStore.PeriodData):BarPage{
@@ -216,6 +220,7 @@ private fun Front.usagePanel(home:Boolean){
             val today=LocalDate.now(zone)
             val current=today<end
             first=start;info=data
+            updateHomeButton(start)
             requestId++;selectionTicket++;byHour.clear()
             val daysApart=today.toEpochDay()-start.toEpochDay()
             val tag=when{p==0->listOf("今天","昨天","前天").getOrNull(daysApart.toInt()).orEmpty();!current->"";p==1->"本周";else->"本月"}
@@ -288,11 +293,13 @@ private fun Front.usagePanel(home:Boolean){
     body.put(apps,gap=if(home)0 else 5)
     scroll.setOnScrollChangeListener{_,_,_,_,_->dismissUsage()}
     if(state.follow)state.date=LocalDate.now(zone)
+    updateHomeButton(state.date)
     usageRefresh={day->
         val today=LocalDate.now(zone)
         if(state.follow&&state.date!=today){
             state.date=today;pager.reset(today.periodStart(p))
         }else pager.invalidate(day.periodStart(p))
+        updateHomeButton(state.date)
     }
     pager.reset(state.date.periodStart(p))
 }

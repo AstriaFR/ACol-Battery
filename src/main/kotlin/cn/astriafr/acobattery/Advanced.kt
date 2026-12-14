@@ -37,8 +37,11 @@ internal fun Front.advanced(data:JSONObject){
             })
         }
     }
-    val keys=listOf("GAUGE_TERM_VOLTAGE","TARGET_TERM_VOLTAGE","GAUGE_SHUTDOWN_VOLTAGE","TARGET_SHUTDOWN_VOLTAGE",
-        "DEC_DELTA","FV_DEC","FV_MAX","FV_MIN","WIRED_FCC","WIRED_ICL","PPS_CURR","UFCS_CURR","VOOC_CURR","COOL_DOWN","mode","GAUGE_UPDATE")
+    val fastDropMv=data.optInt("fastDropSocMv").takeIf{it>0}
+    val profile=mapOf("归零电压" to (fastDropMv?.let{"$it mV"}?:"-"),"电池类型" to data.str("batteryType"))
+    val voltageKeys=listOf("GAUGE_TERM_VOLTAGE","TARGET_TERM_VOLTAGE","GAUGE_SHUTDOWN_VOLTAGE","TARGET_SHUTDOWN_VOLTAGE")+
+        profile.keys+listOf("DEC_DELTA","FV_DEC","FV_MAX","FV_MIN")
+    val otherKeys=listOf("WIRED_FCC","WIRED_ICL","PPS_CURR","UFCS_CURR","VOOC_CURR","COOL_DOWN","mode","GAUGE_UPDATE")
     body.card(12){
         setPadding(dp(12),dp(9),dp(12),dp(12))
         row{
@@ -55,20 +58,32 @@ internal fun Front.advanced(data:JSONObject){
                         val cell=put(box(),24,0,1f)
                         val values=cell.put(box(true),23)
                         val name=accents[key]?:fields[key]?.takeIf{key.startsWith("TARGET")}?.name?:key
-                        values.put(text(name,11,muted).apply{setSingleLine()},-1,0,1f)
-                        effective[key]=values.put(text("",12,ink,true).apply{setSingleLine()},-1,-2)
-                        if(!capacity||i<3)cell.line()
+                        val fixed=profile[key]
+                        if(fixed==null){
+                            values.put(text(name,11,muted).apply{setSingleLine()},-1,0,1f)
+                            effective[key]=values.put(text("",12,ink,true).apply{setSingleLine()},-1,-2)
+                        }else{
+                            values.put(text(name,11,muted),-1,-2)
+                            values.put(text(fixed,12,ink,true).apply{
+                                gravity=Gravity.END or Gravity.CENTER_VERTICAL
+                                setPadding(dp(4),0,0,0)
+                                setSingleLine()
+                                ellipsize=android.text.TextUtils.TruncateAt.MIDDLE
+                                setAutoSizeTextTypeUniformWithConfiguration(dp(9),dp(12),1,android.util.TypedValue.COMPLEX_UNIT_PX)
+                            },-1,0,1f)
+                        }
+                        if(!capacity||i*2+2<group.size)cell.line()
                     }
                 }
             }
         }
         val capacity=put(FrameLayout(app))
-        capacity.addView(box().apply{grid(keys.take(8),true);space(4)},-1,-2)
+        capacity.addView(box().apply{grid(voltageKeys,true);space(4)},-1,-2)
         capacity.addView(android.view.View(app).apply{setBackgroundColor(mint)},
             FrameLayout.LayoutParams(dp(2),-1,Gravity.CENTER_HORIZONTAL))
         put(android.view.View(app).apply{setBackgroundColor(mint)},2)
         space(4)
-        grid(keys.drop(8),false)
+        grid(otherKeys,false)
     }
     paintReadings(nodes)
     fun pdState(packet:JSONObject):Pair<Boolean,Boolean>{
@@ -99,7 +114,7 @@ internal fun Front.advanced(data:JSONObject){
         val managed=key=="COOL_DOWN"&&enabled||key=="FV_MAX"&&thermal.optBoolean("floatVoltageOwned")
         val canEdit=!missing&&!node.isNull("forced")&&(forced||limit>0)&&!managed
         row{
-            minimumHeight=dp(46)
+            minimumHeight=dp(if(key=="COOL_DOWN")40 else 46)
             val name=put(box(),-2,0,1f)
             name.label(field.name,14,ink,true);name.label(key,10,muted)
             val label=when{missing->"接口缺失";forced&&raw!=null->(show(key,raw)+" "+field.unit).trim();else->"厂商策略"}
@@ -126,25 +141,27 @@ internal fun Front.advanced(data:JSONObject){
         label("常规解容",16,mint,true)
         val preset=CapacityPreset(data)
         row{
-            put(text("推荐  "+preset.summary,12,muted),40,0,1f)
-            put(action("一键应用"){
+            put(text("推荐  "+preset.summary,12,muted),30,0,1f)
+            val slot=put(FrameLayout(app),30,108)
+            slot.addView(action("一键应用"){
                 read({
                     for((key,value) in preset.pending){
                         if(key!="FV_MAX")api("set_oplus_vote $key $value")
                     }
-                    // Changing DEC_DELTA can change FV_DEC, including when the old FV_MAX already matched.
+                    // Check again in case charging acceleration took ownership before FV_MAX is written.
                     if(preset.hasFloatVoltage){
                         val fresh=CapacityPreset(api("oplus_votes 1"))
                         fresh.pending["FV_MAX"]?.let{api("set_oplus_vote FV_MAX $it")}
                     }
                 }){reload()}
             }.apply{
-                cssSize(12f)
+                cssSize(11f);minHeight=0;setPadding(0,0,0,0)
                 if(preset.pending.isEmpty()){isEnabled=false;alpha=.45f}
-            },34,78)
+            },FrameLayout.LayoutParams(dp(68),dp(26),Gravity.CENTER))
         }
-        space(6);field(keys[0]);field(keys[2])
-        if(data.has("highDesignCapacity"))label("关机/进入超级省电可能取决于电量计截止电压\n稳妥设置值为"+(if(lowProfile)"2600" else "2850")+" mV以上，过低可能导致跳过超级省电",11,muted,gap=3).setLineSpacing(0f,1.35f)
+        field("GAUGE_TERM_VOLTAGE");field("GAUGE_SHUTDOWN_VOLTAGE")
+        val note="进入超级省电取决于电量计截止电压"+(fastDropMv?.let{"\n实际还受到内核的快速归零电压限制：${it}mV"}?:"")
+        label(note,11,muted,gap=3).setLineSpacing(0f,1.35f)
         space(6);line();field("DEC_DELTA");line();field("FV_MAX")
     }
     val status=text("",11,mint)
@@ -209,7 +226,7 @@ internal fun Front.advanced(data:JSONObject){
                 val digits=when{ i<3->1; limits[i].last%10==0->2; else->3 }
                 val value=if(i==0)(raw/10).toString() else (raw/1000.0).f(digits)
                 row{
-                    minimumHeight=dp(46);put(text(titles[i],14,ink,true),-2,0,1f)
+                    minimumHeight=dp(40);put(text(titles[i],14,ink,true),-2,0,1f)
                     if(i==0){
                         val stepper=put(box(true),34,108)
                         stepper.background=outline(surface,10,hair)
@@ -242,9 +259,8 @@ internal fun Front.advanced(data:JSONObject){
                 .any{t.optInt(it)!=thermal.optInt(it)}
             val updatedNodes=fresh.getJSONObject("nodes")
             val floatChanged=t.optBoolean("floatVoltageOwned")!=thermal.optBoolean("floatVoltageOwned")||
-                updatedNodes.optJSONObject("FV_MAX")?.optInt("forceValue")!=nodes.optJSONObject("FV_MAX")?.optInt("forceValue")||
-                updatedNodes.optJSONObject("FV_DEC")?.optInt("effective")!=nodes.optJSONObject("FV_DEC")?.optInt("effective")
-            if(floatChanged||voltageChanged||pdState(fresh)!=pd||ufcsDisabled(updatedNodes)!=ufcs||
+                updatedNodes.optJSONObject("FV_MAX")?.optInt("forceValue")!=nodes.optJSONObject("FV_MAX")?.optInt("forceValue")
+            if(fresh.str("batteryType")!=data.str("batteryType")||floatChanged||voltageChanged||pdState(fresh)!=pd||ufcsDisabled(updatedNodes)!=ufcs||
                 t.optBoolean("enabled")!=enabled||t.optBoolean("voltageLocked")!=thermal.optBoolean("voltageLocked")||t.optBoolean("available")!=available)reload()
             else {paintReadings(fresh.getJSONObject("nodes"));readings(t);later(2000){if(check==pollId)poll()}}
         }
@@ -276,16 +292,6 @@ internal fun Front.advanced(data:JSONObject){
                 press{write("set_oplus_vote UFCS_DISABLE "+if(ufcs)"stock" else "1")}
             }
         }else item("禁用 UFCS","接口缺失")
-        line();space(6)
-        val cells=listOf("单电芯","双电芯")
-        val current=data.optInt("cellCount")-1
-        options(this,"电池电芯数量",current,true,cells,allowReselect=data.optInt("confirmedCellCount")==0){index->
-            val hint=if(index==current)"请确认与设备规格一致。后台将按此计算电流和功率"
-                else "请确认与设备规格一致。进行中的记录会结束，后续记录将使用新的电芯数量"
-            confirm("设为"+cells[index]+"？",hint){write("set_cell_count "+(index+1))}
-        }
-        if(data.optInt("cellCount")==2){space(6);line();space(4)}
-        if(data.optInt("cellCount")==2)toggle("双电芯电流倍增",data.optBoolean("doubleCellCurrent",true)){write("set_double_cell_current "+it.bit)}
     }
     body.card(13){
         fun warning(s:String){

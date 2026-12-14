@@ -30,10 +30,12 @@ final class RecordNoticeViews {
         if(level>=0)expanded.setProgressBar(R.id.notice_level,100,level,false);
 
         String electricalLabel=charging?"充电电流":"剩余能量";
-        String detailLabel=charging?"本次变化":"预计续航";
+        compact.setViewVisibility(R.id.notice_discharge_grid,charging?View.GONE:View.VISIBLE);
+        compact.setViewVisibility(R.id.notice_charge_line,charging?View.VISIBLE:View.GONE);
+        expanded.setViewVisibility(R.id.notice_time_field,charging?View.GONE:View.VISIBLE);
         String powerLabel=charging?"充电功率":"最近平均功率";
         expanded.setTextViewText(R.id.notice_electrical_label,electricalLabel);
-        expanded.setTextViewText(R.id.notice_time_label,detailLabel);
+        expanded.setTextViewText(R.id.notice_time_label,"预计续航");
         expanded.setTextViewText(R.id.notice_power_label,powerLabel);
 
         double power=number(sample,"watts");
@@ -42,7 +44,7 @@ final class RecordNoticeViews {
         if(charging){
             double current=number(sample,"current");
             electrical=Math.abs(current)>=1000?metric(current/1000,"%.2f","A"):metric(current,"%.0f","mA");
-            detail=delta;
+            detail="";
         }else{
             double wh=number(sample,"wh");
             electrical=metric(wh,wh<2?"%.2f":"%.1f","Wh");
@@ -51,21 +53,36 @@ final class RecordNoticeViews {
         String capacity=metric(number(sample,"rm"),"%.0f","mAh");
         String voltage=metric(number(sample,"voltage"),"%.2f","V");
         String temperature=metric(number(sample,"temp"),"%.1f","℃");
-        bind(R.id.notice_capacity,"剩余容量",capacity,charging?capacity:"剩余 "+capacity);
-        bind(R.id.notice_electrical,electricalLabel,electrical,electrical);
-        bind(R.id.notice_time,detailLabel,detail,charging||minutes<0?detail:hoursMinutes(minutes));
-        bind(R.id.notice_power,powerLabel,watts,charging?watts:"最近平均 "+watts.replace("\u2009",""));
-        bind(R.id.notice_voltage,"电压",voltage,voltage);
-        bind(R.id.notice_temperature,"电池温度",temperature,temperature.replace("\u2009",""));
-
-        // Plain-text fallback for notification listeners and hosts that ignore RemoteViews.
-        text="剩余 "+capacity+"  "+electricalLabel+" "+electrical+"  "+detailLabel+" "+detail
-            +"\n"+powerLabel+" "+watts+"  "+voltage+"  "+temperature;
+        if(charging){
+            // Allow wrapping between readings, keeping each number and its unit together.
+            text=String.join("   ",capacity,electrical,watts,voltage,temperature).replace('\u2009','\u202f');
+            compact.setTextViewText(R.id.notice_charge_line,styled(text,.88f));
+            compact.setContentDescription(R.id.notice_charge_line,"剩余容量 "+capacity+"  充电电流 "+electrical+
+                "  充电功率 "+watts+"  电压 "+voltage+"  电池温度 "+temperature);
+        }else{
+            bind(R.id.notice_capacity,"剩余容量",capacity,"剩余 "+capacity);
+            bind(R.id.notice_electrical,electricalLabel,electrical,electrical);
+            bind(R.id.notice_time,"预计续航",detail,minutes<0?detail:hoursMinutes(minutes));
+            bind(R.id.notice_power,powerLabel,watts,"最近平均 "+watts.replace("\u2009",""));
+            bind(R.id.notice_voltage,"电压",voltage,voltage);
+            bind(R.id.notice_temperature,"电池温度",temperature,temperature.replace("\u2009",""));
+            expanded.setTextViewText(R.id.notice_time,styled(detail,.82f));
+            text="剩余 "+capacity+"  "+electricalLabel+" "+electrical+"  预计续航 "+detail
+                +"\n"+powerLabel+" "+watts+"  "+voltage+"  "+temperature;
+        }
+        expanded.setTextViewText(R.id.notice_capacity,styled(capacity,.82f));
+        expanded.setTextViewText(R.id.notice_electrical,styled(electrical,.82f));
+        expanded.setTextViewText(R.id.notice_power,styled(watts,.82f));
+        expanded.setTextViewText(R.id.notice_voltage,styled(voltage,.82f));
+        expanded.setTextViewText(R.id.notice_temperature,styled(temperature,.82f));
     }
 
     static String header(boolean charging,long elapsed,String delta){
-        if(elapsed<0)return charging?"—":null;
-        if(charging)return String.format(Locale.ROOT,"%dm%02ds",elapsed/60_000,elapsed/1000%60);
+        if(elapsed<0)return charging?delta:null;
+        if(charging){
+            String time=String.format(Locale.ROOT,"%dm%02ds",elapsed/60_000,elapsed/1000%60);
+            return "—".equals(delta)?time:delta+" "+time;
+        }
         return delta+" "+hoursMinutes(elapsed/60_000);
     }
 
@@ -76,7 +93,6 @@ final class RecordNoticeViews {
     private void bind(int id,String label,String value,String compactValue){
         compact.setTextViewText(id,styled(compactValue,.9f));
         compact.setContentDescription(id,label+" "+value);
-        expanded.setTextViewText(id,styled(value,.82f));
     }
 
     /** Scale unit suffixes with the digits, including both units of a duration. */

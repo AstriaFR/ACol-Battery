@@ -263,7 +263,6 @@ internal class Front(app:MainActivity):Design(app) {
                 Page.MONITOR->bar.put(action("恢复默认"){confirm("恢复默认？"){write("reset_monitor_appearance")}},37,82)
                 Page.BATTERY->bar.put(action("历史记录"){open(Page.HISTORY)}.apply {background=outline(surface,10,hair);cssSize(13f)},36,74)
                 Page.SNAPSHOT->bar.put(dangerButton("删除"){deleteSnapshot(route.id)},36,58)
-                Page.USAGE->if((route.usage?.period?:0)!=0||route.usage?.pkg!=null)bar.put(app.homeIconButton{tab(0)},38,38)
                 else->Unit
             }
             if(page in listOf(Page.HISTORY,Page.SNAPSHOT,Page.TREND))bar.put(app.homeIconButton{tab(0)},37,37)
@@ -274,7 +273,7 @@ internal class Front(app:MainActivity):Design(app) {
         scroll=if(page==Page.HOME)HomeScroll(app) else ScrollView(app).apply { isVerticalScrollBarEnabled=true;isScrollbarFadingEnabled=false;scrollBarSize=dp(3);verticalScrollbarThumbDrawable=round(if(dark)color("556558") else color("B4BFCA"),2);verticalScrollbarTrackDrawable=ColorDrawable(0);overScrollMode=View.OVER_SCROLL_IF_CONTENT_SCROLLS }
         body=box()
         val inset=gutter+dp(when(page){Page.HOME,Page.USAGE->14;Page.METRICS,Page.MONITOR,Page.COOL->20;Page.DETAIL,Page.TREND->0;else->16})
-        body.setPadding(inset,0,inset,dp(when(page){Page.HOME->8;Page.DETAIL->12;Page.SETTINGS->7;Page.BATTERY->13;Page.COOL->6;else->18}))
+        body.setPadding(inset,0,inset,dp(when(page){Page.HOME->8;Page.DETAIL->12;Page.SETTINGS->4;Page.BATTERY->13;Page.COOL->6;else->18}))
         scroll.addView(body)
         panel.put(scroll,0,-1,1f)
         panel.setBackgroundColor(if(page==Page.DETAIL)surface else paper)
