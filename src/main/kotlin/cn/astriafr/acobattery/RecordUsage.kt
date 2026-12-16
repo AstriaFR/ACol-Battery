@@ -149,7 +149,7 @@ internal fun Front.energyPanel(initial:JSONObject,chart:Curve):(JSONObject?)->Un
     panel.space(10);panel.line();panel.space(8)
     val heading=panel.put(box(true))
     val total=heading.put(text("—",22,ink,true).apply{setPadding(dp(20),0,0,0)},32,0,1f)
-    fun step(s:String)=heading.put(text(s,21,mint).apply{background=round(if(dark)tint else color("EEF3F0"),8);gravity=Gravity.CENTER},28,28)
+    fun step(s:String)=heading.put(buttonText(s,21,mint).apply{background=round(if(dark)tint else color("EEF3F0"),8);gravity=Gravity.CENTER},28,28)
     val previous=step("‹")
     val dayLabel=heading.put(text("",14,ink),32,54).apply{gravity=Gravity.CENTER}
     val forward=step("›")
@@ -169,7 +169,7 @@ internal fun Front.energyPanel(initial:JSONObject,chart:Curve):(JSONObject?)->Un
         val epoch=detailEpoch
         fun show(list:List<HourLine>){
             detailsByHour[h]=list
-            if(epoch==detailEpoch&&selected==selection)hourPopup(graph,h,list,if(data.optJSONArray("covered")?.optLong(h)==0L)"该小时暂无已确认数据" else "暂无统计。")
+            if(epoch==detailEpoch&&selected==selection)hourPopup(graph,h,list,if(data.optJSONArray("covered")?.optLong(h)==0L)"该小时暂无已确认数据" else "暂无统计")
         }
         if(detailScreen!==chart.screen){detailScreen=chart.screen;detailsByHour.clear()}
         if(!energy&&amount<=0){show(emptyList());return}
@@ -206,7 +206,7 @@ internal fun Front.energyPanel(initial:JSONObject,chart:Curve):(JSONObject?)->Un
     controls.put(Space(app),1,0,1f)
     val dots=List(2){controls.put(text("●",7,muted).apply{gravity=Gravity.CENTER},28,20)}
     val right=controls.put(box(true),-2,0,1f).apply{gravity=Gravity.END}
-    val order=right.put(action("↓  功耗"){},30,-2).apply{cssSize(12f);setPadding(dp(8),0,dp(8),0)}
+    val order=right.put(action("↓  功耗",size=12){},30,-2).apply{setPadding(dp(8),0,dp(8),0)}
     val list=panel.put(box(),gap=5).apply{setPadding(dp(10),0,dp(10),0)}
     panel.label(when(initial.optString("stats_basis")){
         "current_integral"->"能量按电压、电流积分，按前台时长分摊；占比按 Wh 计算。≤1 分钟归入其他"
@@ -221,7 +221,7 @@ internal fun Front.energyPanel(initial:JSONObject,chart:Curve):(JSONObject?)->Un
         order.isEnabled=apps.isNotEmpty()
         order.setTextColor(if(sort==0)muted else mint)
         order.background=outline(if(sort==0)surface else tint,8,hair)
-        if(apps.isEmpty())list.label(if(pending)"正在读取耗电统计…" else "暂无统计。",13,muted,gap=10)
+        if(apps.isEmpty())list.label(if(pending)"正在读取耗电统计…" else "暂无统计",13,muted,gap=10)
         fun value(a:JSONObject)=when(sort){
             1->a.optDouble("avgPower",-1.0)
             2->a.optDouble("ms",-1.0)

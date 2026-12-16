@@ -159,7 +159,7 @@ public final class MainActivity extends Activity {
     }
     Button pageBackButton(Runnable action){
         boolean dark=browser.activeDarkTheme==null?systemDark():browser.activeDarkTheme;
-        Button button=new Button(this);button.setText("返回");button.setAllCaps(false);button.setTextSize(15);button.setTextColor(dark?Color.rgb(206,232,218):Color.rgb(25,126,103));button.setMinWidth(0);button.setMinimumWidth(0);button.setMinHeight(0);button.setMinimumHeight(0);button.setPadding(dp(8),0,dp(8),0);
+        Button button=ButtonText.create(this,15);button.setText("返回");button.setAllCaps(false);button.setTextColor(dark?Color.rgb(206,232,218):Color.rgb(25,126,103));button.setMinWidth(0);button.setMinimumWidth(0);button.setMinHeight(0);button.setMinimumHeight(0);button.setPadding(dp(8),0,dp(8),0);
         GradientDrawable background=new GradientDrawable();background.setColor(dark?Color.rgb(11,17,13):Color.WHITE);background.setCornerRadius(dp(10));background.setStroke(dp(1),dark?Color.rgb(35,54,42):Color.rgb(232,236,241));button.setBackground(background);button.setOnClickListener(v->action.run());return button;
     }
     View homeIconButton(Runnable action){
@@ -178,10 +178,10 @@ public final class MainActivity extends Activity {
         LinearLayout panel=new LinearLayout(this);panel.setOrientation(LinearLayout.VERTICAL);panel.setPadding(dp(22),dp(22),dp(22),dp(12));
         GradientDrawable box=new GradientDrawable();box.setColor(dark?Color.rgb(22,27,25):Color.WHITE);box.setCornerRadius(dp(22));panel.setBackground(box);
         TextView title=new TextView(this);title.setText(step==1?"清除所有数据？":"确认清除所有数据？");title.setTextSize(21);title.setTypeface(null,Typeface.BOLD);title.setTextColor(textColor);panel.addView(title);
-        TextView text=new TextView(this);text.setText(step==1?"将停止当前记录，并删除全部充放电记录、设置、使用时间缓存和错误日志。\n完成后应用会关闭，重新打开时重新初始化":"这些数据将永久删除，无法恢复。\n确认后立即开始清除");text.setTextSize(15);text.setTextColor(muted);text.setLineSpacing(dp(3),1.05f);text.setPadding(0,dp(14),0,dp(16));panel.addView(text);
+        TextView text=new TextView(this);text.setText(step==1?"将停止当前记录，并删除全部充放电记录、设置、使用时间缓存和错误日志\n完成后应用会关闭，重新打开时重新初始化":"这些数据将永久删除，无法恢复\n确认后立即开始清除");text.setTextSize(15);text.setTextColor(muted);text.setLineSpacing(dp(3),1.05f);text.setPadding(0,dp(14),0,dp(16));panel.addView(text);
         LinearLayout actions=new LinearLayout(this);actions.setGravity(Gravity.CENTER_VERTICAL);panel.addView(actions,new LinearLayout.LayoutParams(-1,dp(48)));
-        Button cancel=new Button(this);cancel.setText("取消");cancel.setTextSize(16);cancel.setTextColor(dark?Color.rgb(112,211,173):Color.rgb(7,130,103));cancel.setBackgroundColor(Color.TRANSPARENT);
-        Button confirm=new Button(this);confirm.setText(step==1?"继续（3）":"确认清除");confirm.setTextSize(16);confirm.setTextColor(Color.rgb(190,65,65));confirm.setBackgroundColor(Color.TRANSPARENT);
+        Button cancel=ButtonText.create(this,16);cancel.setText("取消");cancel.setTextColor(dark?Color.rgb(112,211,173):Color.rgb(7,130,103));cancel.setBackgroundColor(Color.TRANSPARENT);
+        Button confirm=ButtonText.create(this,16);confirm.setText(step==1?"继续（3）":"确认清除");confirm.setTextColor(Color.rgb(190,65,65));confirm.setBackgroundColor(Color.TRANSPARENT);
         actions.addView(step==1?confirm:cancel,new LinearLayout.LayoutParams(-2,-1));actions.addView(new View(this),new LinearLayout.LayoutParams(0,1,1));actions.addView(step==1?cancel:confirm,new LinearLayout.LayoutParams(-2,-1));
         AlertDialog dialog=new AlertDialog.Builder(this).setView(panel).create();clearDataDialog=dialog;dialog.setCanceledOnTouchOutside(false);
         long readyAt=android.os.SystemClock.elapsedRealtime()+(step==1?3000:0);android.os.Handler handler=new android.os.Handler(getMainLooper());
@@ -206,7 +206,7 @@ public final class MainActivity extends Activity {
         }
         clearingData=true;startup.closeErrorPage();
         startup.disconnect();browser.destroy();
-        startup.showInitialization();startup.retry.setVisibility(View.GONE);if(startup.errorActions!=null)startup.errorActions.setVisibility(View.GONE);startup.phase("清除所有数据","正在停止独立后台并清除记录、设置和日志。");
+        startup.showInitialization();startup.retry.setVisibility(View.GONE);if(startup.errorActions!=null)startup.errorActions.setVisibility(View.GONE);startup.phase("清除所有数据","正在停止独立后台并清除记录、设置和日志");
         worker.execute(()->{
             boolean preserveResume=resuming;
             try{

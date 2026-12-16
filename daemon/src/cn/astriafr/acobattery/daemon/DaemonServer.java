@@ -176,6 +176,10 @@ final class DaemonServer {
                     after = -1;
                 }
                 packet = live(new JSONArray().put(summaryOnly ? 0 : Math.max(0, id)).put(after).put(0).put(0).put(preferred + 1), mode != SUMMARY_WATCH_MODE);
+                // Game recording can be preferred while the ordinary discharge continues.
+                if (mode == HOME_WATCH_MODE && host.recordingEnabled && host.normalTrack.state == 0 && host.normalTrack.session > 0) {
+                    packet.put("screenOnAvgPower", host.usageSettlement.homeScreenPower(host.normalTrack.session, started));
+                }
                 if (pinned) packet.put("recordId", id);
                 if (previous != null) packet.put("previous", previous);
                 if (normalId > 0 && normalId != host.normalTrack.session) {
@@ -312,6 +316,12 @@ final class DaemonServer {
         }
         if (action.equals(ChargingThermal.ACTION)) {
             int count=p.length();
+            if(count==2&&"temperature".equals(p.optString(0))){
+                String value=p.optString(1);
+                if(host.stopping||!value.matches("[01]"))throw new IOException("额外温控参数无效。");
+                host.chargingAcceleration.setTemperatureControl("1".equals(value));
+                return o.put("chargeThermal",host.chargingAcceleration.snapshot(false));
+            }
             String enabled=p.optString(0),target=p.optString(1),originalMaxCurrent=p.optString(2),thirdPartyMaxCurrent=p.optString(3);
             String originalVoltage=p.optString(4),thirdPartyVoltage=p.optString(5);
             boolean keepOriginal=count==6&&"keep".equals(originalVoltage);
@@ -584,7 +594,7 @@ final class DaemonServer {
     }
 
     private JSONObject status(boolean includeReading) throws Exception {
-        JSONObject o = new JSONObject().put("ok", true).put("recorderReady", host.recorderReady && !host.stopping).put("version", "3.1.1").put("resumeProtocol", 1).put("fastEnabled", host.fastEnabled)
+        JSONObject o = new JSONObject().put("ok", true).put("recorderReady", host.recorderReady && !host.stopping).put("version", "3.2").put("resumeProtocol", 1).put("fastEnabled", host.fastEnabled)
             .put("androidSdk", Build.VERSION.SDK_INT).put("androidVersion", Build.VERSION.RELEASE).put("screenEventApi", host.screenEventApi)
             .put("highDesignCapacity", host.battery.usesLowVoltageProfile());
         o.put("powerDisplayEnabled", host.powerIndicator.state.enabled).put("powerDisplayError", host.powerIndicator.error());

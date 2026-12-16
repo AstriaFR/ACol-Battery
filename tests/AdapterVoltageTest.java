@@ -53,8 +53,10 @@ public final class AdapterVoltageTest {
         check(AdapterVoltage.restore(4540,ORIGINAL,true)==4540&&AdapterVoltage.restore(4480,THIRD_PARTY,true)==4480,"manual migration");
         check(AdapterVoltage.restore(4400,THIRD_PARTY,false)==4400,"new minimum persists");
         VoltageLimits early=new VoltageLimits(4450,Stage.PRIMARY),late=new VoltageLimits(4450,Stage.HIGH_SOC);
-        check(early.targetMv==4410&&early.rapidMv==4425&&early.pauseMv==4440,"primary offsets");
+        check(early.targetMv==4400&&early.rapidMv==4420&&early.pauseMv==4440,"primary offsets");
         check(late.targetMv==4420&&late.rapidMv==4435&&late.pauseMv==4450,"late offsets");
+        check(!early.shouldPause(null)&&!early.shouldPause(4439)&&early.shouldPause(4440),"primary pause unchanged");
+        check(!late.shouldPause(4449)&&late.shouldPause(4450),"late pause unchanged");
         System.out.println("Adapter voltage checks passed");
     }
 }

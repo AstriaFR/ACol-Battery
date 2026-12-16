@@ -148,7 +148,8 @@ final class BatteryService {
         MonitorTemperature(double celsius,boolean charging){this.celsius=celsius;this.charging=charging;}
     }
     static MonitorTemperature readMonitorTemperature(Context ctx){
-        double temp=num(read(PS+"battery/temp"))/10;
+        double temp=readBatteryLogSample(null).temperature();
+        if(!Core.batteryTemperature(temp))temp=num(read(PS+"battery/temp"))/10;
         if(!Core.batteryTemperature(temp))temp=num(alternateReading("temp"))/10;
         String status=read(PS+"battery/status");
         if(ctx!=null&&(status.isEmpty()||!Core.batteryTemperature(temp))){
@@ -177,6 +178,10 @@ final class BatteryService {
         return readGauge(ctx,cells,true,true,false);
     }
     private static Core.Reading readGauge(Context ctx,int cells,boolean withVoltage,boolean withCurrent,boolean withTemperature) {
+        double vendorTemp=withTemperature?readBatteryLogSample(null).temperature():Double.NaN;
+        return readGauge(ctx,cells,withVoltage,withCurrent,withTemperature,vendorTemp);
+    }
+    private static Core.Reading readGauge(Context ctx,int cells,boolean withVoltage,boolean withCurrent,boolean withTemperature,double vendorTemp) {
         Core.Reading r=new Core.Reading();r.elapsed=SystemClock.elapsedRealtime();r.wall=System.currentTimeMillis();
         r.cellCount=Core.effectiveCellCount(cells);r.onlineKnown=false;
         if(!withVoltage&&!withCurrent&&!withTemperature)return r;
@@ -185,7 +190,8 @@ final class BatteryService {
         Core.applyBcc(r,read(BAT+"bcc_parms"));
         if(!withVoltage)r.vmin=r.vmax=r.cell1=r.cell2=Double.NaN;
         if(!withCurrent)r.current=Double.NaN;
-        if(!withTemperature){r.temp=Double.NaN;r.tempSource="";}
+        if(withTemperature)Core.preferBatteryLogTemperature(r,vendorTemp);
+        else {r.temp=Double.NaN;r.tempSource="";}
         if(withVoltage&&!Core.finite(r.displayVoltage())||withCurrent&&!Core.finite(r.current)||withTemperature&&!Core.finite(r.temp)){
             double voltage=Double.NaN,current=Double.NaN,temp=Double.NaN;
             if(ctx!=null){
@@ -286,12 +292,13 @@ final class BatteryService {
         return readHardware(ctx,knownHeader,cells,null);
     }
     static Core.Reading readHardware(Context ctx,String[] knownHeader,int cells,java.util.function.Consumer<String[]> rememberHeader) {
-        Core.Reading r=readGauge(ctx,cells);
+        ChargingLog.Sample log=readBatteryLogSample(knownHeader);
+        Core.Reading r=readGauge(ctx,cells,true,true,true,log.temperature());
         readRemainingCapacity(ctx,r);readPercentage(ctx,r);
         if(cells==0)FallbackDiagnostics.record("无法读取电芯数量","暂按单电芯计算。请在参数设置中手动选择单电芯或双电芯。");
         PowerInputs.Result power=online(ctx);r.online=power.online;r.onlineKnown=power.known;r.onlineSource=power.source;
-        String[] chargeHeader=ChargingLog.apply(r,knownHeader,BAT,path->new String(Files.readAllBytes(Paths.get(path)),StandardCharsets.UTF_8));
-        if(rememberHeader!=null&&chargeHeader!=null)rememberHeader.accept(chargeHeader);
+        log.applyCharging(r);
+        if(rememberHeader!=null&&log.header().length>1)rememberHeader.accept(log.header());
         r.source="cells="+cells+"; voltage="+r.voltageSource+"; current="+r.currentSource+"; remaining="+r.rmSource+"; capacity="+r.pctSource;
         if(!r.onlineKnown)r.error="充电连接状态暂不可用，记录采样等待重试";
         else if(!r.valid())r.error="剩余容量 / 系统电量读取失败";
@@ -300,6 +307,9 @@ final class BatteryService {
         return r;
     }
     static Integer integer(String value){try{return Integer.valueOf(value.trim());}catch(Exception e){return null;}}
+    private static ChargingLog.Sample readBatteryLogSample(String[] header){
+        return ChargingLog.sample(header,BAT,BatteryService::read);
+    }
     static Map<String,String> readBatteryLog(){
         String[] header=read(BAT+"battery_log_head").split(",",-1);
         String[] values=read(BAT+"battery_log_content").split(",",-1);

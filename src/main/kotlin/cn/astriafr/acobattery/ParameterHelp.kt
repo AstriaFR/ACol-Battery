@@ -57,8 +57,8 @@ internal fun Front.parameterHelp(){
         if(item.has("button")){
             if(used+dp(66)>available){space(4);line=row{}}
             line.put(Space(app),1,0,1f)
-            line.put(action(item.getString("button")){open(Page.COOL)}.apply{
-                cssSize(11f);setPadding(dp(5),0,dp(5),0)
+            line.put(action(item.getString("button"),size=11){open(Page.COOL)}.apply{
+                setPadding(dp(5),0,dp(5),0)
             },24,62)
         }
         put(paragraph(item.getJSONArray("description")),gap=4)

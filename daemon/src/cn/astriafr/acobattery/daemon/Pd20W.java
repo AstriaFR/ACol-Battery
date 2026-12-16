@@ -19,6 +19,10 @@ final class Pd20W {
         void write(Node node,ForceState state)throws IOException;
     }
 
+    interface ClearSavedCurrents {
+        void run()throws IOException;
+    }
+
     private static final Driver WIRED_VOTES=new Driver(){
         public ForceState read(Node node,boolean preflight)throws IOException{return OplusVotes.forceState(node,preflight);}
         public void write(Node node,ForceState state)throws IOException{OplusVotes.writeForceState(node,state);}
@@ -27,13 +31,16 @@ final class Pd20W {
     private static final class Session {
         final ForceState input,battery;
         final int batteryTarget;
-        final boolean enabled;
+        final boolean enabled,resetToDefaults,waitingUnplug;
 
-        Session(ForceState input,ForceState battery,int batteryTarget,boolean enabled){
-            this.input=input;this.battery=battery;this.batteryTarget=batteryTarget;this.enabled=enabled;
+        Session(ForceState input,ForceState battery,int batteryTarget,boolean enabled,boolean resetToDefaults,boolean waitingUnplug){
+            this.input=input;this.battery=battery;this.batteryTarget=batteryTarget;
+            this.enabled=enabled;this.resetToDefaults=resetToDefaults;this.waitingUnplug=waitingUnplug;
         }
 
-        Session enabled(boolean value){return new Session(input,battery,batteryTarget,value);}
+        Session enabled(boolean value){return new Session(input,battery,batteryTarget,value,resetToDefaults,waitingUnplug);}
+        Session resetToDefaults(){return new Session(input,battery,batteryTarget,false,true,false);}
+        Session waitingUnplug(boolean value){return new Session(input,battery,batteryTarget,false,value,value);}
     }
 
     private final File journal;
@@ -52,7 +59,7 @@ final class Pd20W {
             int target=saved.getInt("batteryTarget");
             if(Core.sameBoot(saved.getString("boot"),boot)&&(target==2200||target==4400)){
                 session=new Session(new ForceState(saved.getBoolean("inputActive"),saved.getInt("inputValue")),
-                    new ForceState(saved.getBoolean("batteryActive"),saved.getInt("batteryValue")),target,saved.getBoolean("enabled"));
+                    new ForceState(saved.getBoolean("batteryActive"),saved.getInt("batteryValue")),target,saved.getBoolean("enabled"),saved.optBoolean("resetToDefaults",false),saved.optBoolean("waitingUnplug",false));
                 next=0;
             }
         }catch(IOException|JSONException ignored){}
@@ -67,7 +74,7 @@ final class Pd20W {
         synchronized(OplusVotes.class){
             boolean enabled=session!=null&&session.enabled;
             String reason="";
-            if(session!=null&&!enabled)reason="正在恢复原电流";
+            if(session!=null&&!enabled)reason=session.waitingUnplug?"等待拔电后恢复原设置":"正在恢复原设置";
             else if(!enabled)try{prepare(cells);}catch(IOException failure){reason=failure.getMessage();}
             return new JSONObject().put("ok",true).put("enabled",enabled).put("available",reason.isEmpty()).put("reason",reason);
         }
@@ -76,7 +83,7 @@ final class Pd20W {
     void enable(int cells,boolean online,double percent)throws IOException {
         synchronized(OplusVotes.class){
             if(session!=null&&session.enabled)return;
-            if(session!=null)restore();
+            if(session!=null)disable();
             if(reachedLimit(online,percent))throw new IOException("电量已达到 90%。");
             Session original=prepare(cells);
             remember(original);
@@ -87,7 +94,7 @@ final class Pd20W {
                 driver.write(Node.WIRED_FCC,new ForceState(true,original.batteryTarget));
                 remember(original.enabled(true));
             }catch(IOException|RuntimeException failure){
-                try{restore();}
+                try{restore(false);}
                 catch(IOException|RuntimeException rollback){
                     failure.addSuppressed(rollback);
                     throw new IOException("PD20W 未开启，正在恢复原电流。",failure);
@@ -100,18 +107,33 @@ final class Pd20W {
     void disable()throws IOException {
         synchronized(OplusVotes.class){
             if(session==null)return;
+            if(session.resetToDefaults)throw new IOException(session.waitingUnplug?"请拔电以恢复 PD20W 开启前的设置。":"PD20W 正在恢复默认值。");
             if(session.enabled)remember(session.enabled(false));
-            restore();
+            restore(false);
         }
     }
 
-    void observe(long now,Boolean online,double percent){
+    void observe(long now,Boolean online,double percent,ClearSavedCurrents clearSaved){
         synchronized(OplusVotes.class){
             if(session==null)return;
             next=now+CHECK_INTERVAL_MS;
             wakeForCheck=!session.enabled||!Boolean.FALSE.equals(online);
             if(session.enabled&&!reachedLimit(Boolean.TRUE.equals(online),percent))return;
-            try{disable();}catch(IOException|RuntimeException ignored){/* Retry restoration at the next check. */}
+            try{
+                if(session.enabled)remember(session.resetToDefaults());
+                if(session.resetToDefaults&&!session.waitingUnplug){
+                    // Remove saved targets before releasing the temporary votes.
+                    clearSaved.run();
+                    restore(true);
+                    remember(session.waitingUnplug(true));
+                }
+                if(session.waitingUnplug){
+                    // An unknown reading is not evidence of unplugging.
+                    if(!Boolean.FALSE.equals(online)){wakeForCheck=false;return;}
+                    remember(session.waitingUnplug(false));
+                }
+                disable();
+            }catch(IOException|RuntimeException ignored){/* Retry restoration at the next check. */}
         }
     }
 
@@ -126,7 +148,7 @@ final class Pd20W {
     private Session prepare(int cells)throws IOException {
         if(cells!=1&&cells!=2)throw new IOException("电芯数量未确认");
         if(boot.isEmpty())throw new IOException("本次开机状态不可读");
-        return new Session(driver.read(Node.WIRED_ICL,true),driver.read(Node.WIRED_FCC,true),cells==1?4400:2200,false);
+        return new Session(driver.read(Node.WIRED_ICL,true),driver.read(Node.WIRED_FCC,true),cells==1?4400:2200,false,false,false);
     }
 
     private void remember(Session value)throws IOException {
@@ -135,28 +157,34 @@ final class Pd20W {
             else{
                 JSONObject data=new JSONObject().put("boot",boot).put("enabled",value.enabled).put("batteryTarget",value.batteryTarget)
                     .put("inputActive",value.input.active).put("inputValue",value.input.value)
-                    .put("batteryActive",value.battery.active).put("batteryValue",value.battery.value);
+                    .put("resetToDefaults",value.resetToDefaults).put("waitingUnplug",value.waitingUnplug).put("batteryActive",value.battery.active).put("batteryValue",value.battery.value);
                 Owner.write(journal,data.toString());
             }
         }catch(IOException|JSONException|RuntimeException failure){throw new IOException("PD20W 状态保存失败。",failure);}
         session=value;
     }
 
-    private void restore()throws IOException {
+    private void restore(boolean defaults)throws IOException {
         wakeForCheck=true;
         IOException failure=null;
-        try{restore(Node.WIRED_FCC,session.battery,session.batteryTarget);}catch(IOException error){failure=error;}
-        try{restore(Node.WIRED_ICL,session.input,INPUT_CURRENT);}catch(IOException error){
+        try{restore(Node.WIRED_FCC,session.battery,session.batteryTarget,defaults);}catch(IOException error){failure=error;}
+        try{restore(Node.WIRED_ICL,session.input,INPUT_CURRENT,defaults);}catch(IOException error){
             if(failure==null)failure=error;
             else failure.addSuppressed(error);
         }
         if(failure!=null)throw failure;
-        remember(null);
-        next=Long.MAX_VALUE;
+        if(!defaults){
+            remember(null);
+            next=Long.MAX_VALUE;
+        }
     }
 
-    private void restore(Node node,ForceState original,int temporary)throws IOException {
+    private void restore(Node node,ForceState original,int temporary,boolean defaults)throws IOException {
         ForceState current=driver.read(node,false);
+        if(defaults){
+            if(current.active)driver.write(node,new ForceState(false,current.value));
+            return;
+        }
         // A failed write may have changed the value without enabling the force flag.
         if(!current.matches(original)&&(current.value==temporary||current.value==original.value))driver.write(node,original);
     }

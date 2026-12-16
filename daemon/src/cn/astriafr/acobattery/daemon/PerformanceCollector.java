@@ -2,11 +2,7 @@ package cn.astriafr.acobattery.daemon;
 
 import android.os.Build;
 import android.os.IBinder;
-import android.os.ParcelFileDescriptor;
 import android.os.SystemClock;
-import android.system.Os;
-import android.system.OsConstants;
-import android.system.StructPollfd;
 import org.json.*;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
@@ -558,19 +554,7 @@ final class PerformanceCollector implements AutoCloseable {
             flinger=(IBinder)Class.forName("android.os.ServiceManager").getMethod("checkService",String.class).invoke(null,"SurfaceFlinger");
             if(flinger==null)throw new IOException("SurfaceFlinger unavailable");
         }
-        ParcelFileDescriptor[] pipe=ParcelFileDescriptor.createPipe();
-        try{
-            flinger.dumpAsync(pipe[1].getFileDescriptor(),args);pipe[1].close();
-            StructPollfd fd=new StructPollfd();fd.fd=pipe[0].getFileDescriptor();fd.events=(short)OsConstants.POLLIN;
-            ByteArrayOutputStream out=new ByteArrayOutputStream();byte[] buf=new byte[8192];long until=SystemClock.uptimeMillis()+timeoutMs;
-            while(!closed){
-                int remain=(int)(until-SystemClock.uptimeMillis());if(remain<=0)throw new IOException("SurfaceFlinger timeout");
-                if(Os.poll(new StructPollfd[]{fd},remain)==0)throw new IOException("SurfaceFlinger timeout");
-                if((fd.revents&(OsConstants.POLLIN|OsConstants.POLLHUP))==0)throw new IOException("SurfaceFlinger pipe unavailable");
-                int n=Os.read(fd.fd,buf,0,buf.length);if(n<=0)break;
-                if(out.size()+n>maxBytes)throw new IOException("SurfaceFlinger response too large");out.write(buf,0,n);
-            }return out.toString("UTF-8");
-        }finally{try{pipe[1].close();}finally{pipe[0].close();}}
+        return BinderSnapshot.read(flinger,"SurfaceFlinger",timeoutMs,maxBytes,()->closed,args);
     }
     static Pattern layerPackagePattern(String pkg){
         return Pattern.compile("(?<![A-Za-z0-9_.])"+Pattern.quote(pkg)+"(?![A-Za-z0-9_.])");

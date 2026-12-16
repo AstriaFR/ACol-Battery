@@ -13,9 +13,10 @@ internal class CapacityPreset(data:JSONObject){
         val low=data.optBoolean("highDesignCapacity")
         val nodes=data.getJSONObject("nodes")
         val managed=data.optJSONObject("chargeThermal")?.optBoolean("floatVoltageOwned")==true
+        val fastDropMv=data.optInt("fastDropSocMv").takeIf{it in 1..9999}
         val targets=linkedMapOf(
-            "GAUGE_TERM_VOLTAGE" to if(low)2600 else 2850,
-            "GAUGE_SHUTDOWN_VOLTAGE" to if(low)2500 else 2750,
+            "GAUGE_TERM_VOLTAGE" to (fastDropMv?.minus(50)?:if(low)2600 else 2850),
+            "GAUGE_SHUTDOWN_VOLTAGE" to (fastDropMv?.minus(150)?:if(low)2500 else 2750),
             "DEC_DELTA" to 40,
             "FV_MAX" to data.optInt("recommendedFvMax")
         )

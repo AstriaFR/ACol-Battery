@@ -18,6 +18,8 @@ final class UsageSettlement {
     final Set<Long> queued = new HashSet<>();
     final LinkedHashMap<Long, Long> requested = new LinkedHashMap<>();
     final LinkedHashMap<Long, JSONObject> snapshots = new LinkedHashMap<>();
+    private long homeSession = -1, homeVersion = -1, nextHomeRefresh;
+    private Double homePower;
 
     UsageSettlement(Main host) {
         this.host = host;
@@ -57,6 +59,27 @@ final class UsageSettlement {
         } catch (RejectedExecutionException shuttingDown) {
             queued.remove(id);
         }
+    }
+
+    // Home only needs the screen-on average. Never load the app list or the curve here.
+    Double homeScreenPower(long id, long now) {
+        boolean refresh = homeSession != id || now >= nextHomeRefresh;
+        if (!refresh && homeVersion == host.statsVersion) return homePower;
+        homeSession = id;
+        homeVersion = host.statsVersion;
+        try {
+            if (refresh) {
+                nextHomeRefresh = now + 15_000;
+                request(id);
+            }
+            double average = host.deferred.drainSummary(id).getJSONObject(0).optDouble("avgPower");
+            homePower = BatteryService.nullable(average);
+        } catch (Exception error) {
+            // A missing estimate must not interrupt the live battery stream.
+            homePower = null;
+            FallbackDiagnostics.record("首页亮屏功耗", error);
+        }
+        return homePower;
     }
 
     JSONObject snapshot(long id) throws Exception {

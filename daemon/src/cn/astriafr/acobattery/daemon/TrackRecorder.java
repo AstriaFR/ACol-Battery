@@ -283,6 +283,16 @@ final class TrackRecorder {
         }
     }
 
+    // A negotiated protocol can be visible between recorder samples only. Keep the
+    // last positive identification through missing log rows and the unplug sample.
+    void observeProtocol(RecordTrack t, Core.Reading r) {
+        if (t.game || t.state != 1 || t.session < 0 || !r.onlineKnown || !r.online
+                || r.chargingProtocol == null || r.chargingProtocol.equals(t.chargingProtocol)) return;
+        host.db.execSQL("UPDATE sessions SET charging_protocol=? WHERE id=? AND active=1 AND kind='charge'",
+            new Object[]{r.chargingProtocol, t.session});
+        t.chargingProtocol = r.chargingProtocol;
+    }
+
     void append(RecordTrack t, Core.Reading r) throws Exception {
         append(t, r, false);
     }
@@ -384,6 +394,7 @@ final class TrackRecorder {
             // Minute checkpoints suffice for fast accounting. Avoid adding a WAL
             // page write to every second of charging or game graph sampling.
             if (!fast || t.previous == null || resumed || powerBoundary) checkpoint(t, r);
+            if (t.state == 1) observeProtocol(t, r);
             host.db.setTransactionSuccessful();
         } catch (Exception error) {
             t.dischargeStart.reset(oldStartOpen, oldPeak, oldBelowPeak);

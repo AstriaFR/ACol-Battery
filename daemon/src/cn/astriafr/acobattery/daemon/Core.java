@@ -20,6 +20,7 @@ public final class Core {
         public String voltageSource="",currentSource="",tempSource="",rmSource="",pctSource="",onlineSource="";
         public boolean online, full, enabled;
         public boolean vendorLogRead;
+        public String chargingProtocol;
         boolean gamePartial, gameAccounting;
         public boolean onlineKnown=true;
         public String source = "", error = "";
@@ -79,6 +80,9 @@ public final class Core {
     static double parse(String raw){try{return Double.parseDouble(raw.trim());}catch(Exception e){return Double.NaN;}}
     static boolean cellVoltage(double value){return finite(value)&&value>=2200&&value<=4800;}
     static boolean batteryTemperature(double value){return value>=-40&&value<=100;}
+    static void preferBatteryLogTemperature(Reading r,double value){
+        if(batteryTemperature(value)){r.temp=value;r.tempSource="batt_temp";}
+    }
     static double systemVoltage(int cells,double millivolts){
         double voltage=cells==2&&millivolts>4800?millivolts/2:millivolts;
         boolean valid=cells==0?voltage>=2200&&voltage<=9600:cellVoltage(voltage);
@@ -290,18 +294,26 @@ public final class Core {
         private final int cells;
         private long last;
         private double previous=Double.NaN,total;
+        private double previousExtra,extra;
+        private boolean endedUnscaled;
         private boolean measured;
         ChargingIntegral(int cells){this.cells=cells;}
         void sample(long x,double current,int quality){
             if((quality&UNCLASSIFIED_CELLS)!=0||cells<1||cells>2)current=Double.NaN;
             current=sampleCurrent(current,cells,quality);
+            // An unplug sample can lack current. Retain the last known display mode.
+            if(finite(current))endedUnscaled=cells==2&&(quality&UNSCALED_CURRENT)!=0;
+            double correction=endedUnscaled?current:0;
             if(x>last&&(quality&(1|8|REBOOT_GAP))==0&&finite(previous)&&finite(current)){
                 total+=(previous+current)*0.5*(x-last)/3600000;
+                // A switch during the session can leave just one endpoint unscaled.
+                extra+=(previousExtra+correction)*0.5*(x-last)/3600000;
                 measured=true;
             }
-            previous=current;last=x;
+            previous=current;previousExtra=correction;last=x;
         }
         double value(){return measured?total:Double.NaN;}
+        double displayValue(){return value()+(endedUnscaled?extra:0);}
     }
 
     public static final class Event {

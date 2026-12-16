@@ -55,8 +55,12 @@ object FrontStoreTest {
                     db.importRow("acol.charge-integral.cache",JSONObject().put("recordId",7L).put("key","7:1").put("mah",50))
                     db.completeImport(10)
                 }
+                db.chartExtrema=false
             }
             FrontStore(context,name).use { db->
+                check(!db.chartExtrema)
+                db.chartExtrema=true
+                check(db.chartExtrema)
                 check(db.migrated()&&db.stars()==setOf(4L,7L))
                 check(db.pref("acol.theme.preference")=="night")
                 check(db.cached(7,"acol.charge-integral.cache","7:1")!=null)

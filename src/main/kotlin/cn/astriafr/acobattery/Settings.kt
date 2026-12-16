@@ -26,10 +26,10 @@ private fun Front.changeLimit(limit:Int,approved:Int=0){
             if(result.removed>0){sweepRecords();message("已删除最旧的 " + result.removed + " 条记录")}
             reload()
         }else{
-            val description="将删除最旧的 $count 条已结束记录，收藏不计入上限，也不会被删除。"
+            val description="将删除最旧的 $count 条已结束记录，收藏不计入上限，也不会被删除"
             prompt("最大记录数量设为 $limit 条？",description,listOf("取消" to {},"继续" to {
                 if(!closed&&generation==ticket){
-                    prompt("确认删除 $count 条记录？","对应的曲线和应用统计将一并删除，无法恢复。",listOf("取消" to {},"删除" to {
+                    prompt("确认删除 $count 条记录？","对应的曲线和应用统计将一并删除，无法恢复",listOf("取消" to {},"删除" to {
                         if(!closed&&generation==ticket)changeLimit(limit,count)
                     }),delaySeconds=3)
                 }
@@ -60,10 +60,10 @@ private fun Front.general(data:JSONObject){
             background=outline(if(dark)tint else color("F6FAF8"),10,border)
             gravity=Gravity.CENTER
             setPadding(dp(8),0,dp(8),0)
-            if(prefix.isNotEmpty())put(text(prefix,12,muted),-2,0,1f)
-            put(text(formatted,if(prefix.isEmpty())18 else 16,ink).apply{gravity=Gravity.END or Gravity.CENTER_VERTICAL},-2,if(prefix.isEmpty())0 else -2,if(prefix.isEmpty())1f else 0f)
+            if(prefix.isNotEmpty())put(buttonText(prefix,12,muted),-2,0,1f)
+            put(buttonText(formatted,if(prefix.isEmpty())18 else 16,ink).apply{gravity=Gravity.END or Gravity.CENTER_VERTICAL},-2,if(prefix.isEmpty())0 else -2,if(prefix.isEmpty())1f else 0f)
             put(Space(app),1,5)
-            put(text(units[i],12,muted),-2,if(prefix.isEmpty())30 else -2)
+            put(buttonText(units[i],12,muted),-2,if(prefix.isEmpty())30 else -2)
             contentDescription=name+" "+formatted+units[i]
         }
         field.press {
@@ -146,12 +146,12 @@ private fun Front.general(data:JSONObject){
                 put(box().apply {label(names[i],14,ink,true);put(number(i),40,gap=10)},-2,0,1f)
             }
         }
-        label("普通记录结束后按阈值删除或隐藏。\n清理已有记录另行确认",12,muted,gap=8)
+        label("普通记录结束后按阈值删除或隐藏\n清理已有记录另行确认",12,muted,gap=8)
         space(12)
         row {
             val name="最大记录数量"
             heading(name)
-            val field=put(text("…",16,muted).apply{
+            val field=put(buttonText("…",16,muted).apply{
                 background=outline(if(dark)tint else color("F6FAF8"),10,border)
                 gravity=Gravity.CENTER
             },40,116)
@@ -175,6 +175,14 @@ private fun Front.general(data:JSONObject){
         space(18);pair("默认电压量程",4)
         space(18);pair("默认温度量程",6)
         label("超出默认量程后自动扩展",12,muted,gap=8)
+        val extrema=put(box(),gap=8)
+        fun renderExtrema(){
+            extrema.removeAllViews()
+            extrema.toggle("图表极值显示",showChartExtrema){enabled->
+                changeSettings({saveChartExtrema(enabled)}){renderExtrema()}
+            }
+        }
+        renderExtrema()
         space(10);line();space(8)
         val cells=listOf("单电芯","双电芯")
         val current=data.getInt("cellCount")-1
@@ -194,13 +202,14 @@ private fun Front.general(data:JSONObject){
             row {
                 for((title,action) in listOf(left to a,right to b)){
                     if(childCount!=0)put(Space(app),1,9)
-                    val button=action(title,false,action).apply{
-                        cssSize(15f);background=outline(surface,10,hair)
+                    val button=action(title,size=15,click=action).apply{
+                        background=outline(surface,10,hair)
                         if(title=="清除所有数据")setTextColor(danger)
                     }
                     if(title=="GitHub 主页"){
                         val tone=if(dark)color("8AB4FF") else color("2762C4")
                         button.setTextColor(tone)
+                        button.setPadding(dp(25),button.paddingTop,dp(25),button.paddingBottom)
                         val frame=put(FrameLayout(app),41,0,1f)
                         frame.addView(button,-1,-1)
                         frame.addView(LinkIcon(this@general,tone),FrameLayout.LayoutParams(dp(14),dp(14),Gravity.TOP or Gravity.END).apply{
@@ -217,6 +226,7 @@ private fun Front.general(data:JSONObject){
                     if(data.optBoolean("fastEnabled"))api("set_fast 0")
                     if(data.optBoolean("powerDisplayEnabled"))api("set_power_display 0")
                     if(!data.optBoolean("recordingEnabled"))api("set_recording 1")
+                    saveChartExtrema(true)
                 }){theme(null)}
             }
         }
@@ -242,7 +252,7 @@ internal fun Front.options(host:LinearLayout,title:String,selected:Int,enabled:B
         minimumHeight=dp(36);heading(title)
         val bar=box(true).apply {background=outline(surface,10,hair);setPadding(dp(2),dp(2),dp(2),dp(2))}
         items.forEachIndexed{i,s->
-            bar.put(text(s,13,if(i==selected)mint else muted,true).apply{
+            bar.put(buttonText(s,13,if(i==selected)mint else muted,true).apply{
                 gravity=Gravity.CENTER
                 if(i==selected)background=round(tint,8)
                 if(enabled&&(i!=selected||allowReselect))press{change(i)}
@@ -330,11 +340,11 @@ private fun Front.monitor(data:JSONObject){
                     val low=if(n==0)0 else values.getInt(i-1)+1
                     val high=if(n<2)values.getInt(i+1)-1 else if(offset==1)100 else 999
                     if(n!=0)put(Space(app),1,7)
-                    put(action(values.getString(i)+u){
+                    put(action(values.getString(i)+u,size=13){
                         input(title+" "+colors[n],values.getString(i),{write("reset_monitor_threshold $i")},u,"$low–$high $u",0){
                             val v=it.toInt();require(v in low..high);set(i,v)
                         }
-                    }.apply{cssSize(13f);setPadding(0,0,0,0)},32,0,1f)
+                    }.apply{setPadding(0,0,0,0)},32,0,1f)
                 }
             }
         }
@@ -344,9 +354,9 @@ private fun Front.monitor(data:JSONObject){
             val caption=put(box(true),39)
             caption.put(text(name,15,ink,true),-2,0,1f)
             val value=caption.put(text(values.getString(i)+"%",15,ink),-2,-2)
-            val start=if(i==15)75 else 0;val step=if(i==15)5 else 1
+            val start=if(i==15)50 else 0;val end=if(i==15)200 else 100;val step=if(i==15)5 else 1
             put(SeekBar(app).apply{
-                max=if(i==15)10 else 100
+                max=(end-start)/step
                 progress=(values.getInt(i)-start)/step
                 val pale=if(dark)hair else color("EEEEEE")
                 val layers=android.graphics.drawable.LayerDrawable(arrayOf(outline(pale,4,color("B5B5B5")),
@@ -368,7 +378,7 @@ private fun Front.monitor(data:JSONObject){
             },28)
         }
         val auto=values.getInt(13)==1
-        toggle("跟随系统主题",auto){set(13,it.bit)}
+        toggle("跟随状态栏文字颜色",auto){set(13,it.bit)}
         options(this,"文字颜色",if(auto)-1 else 1-values.getInt(5),!auto,listOf("黑色","白色")){set(5,1-it)}
         options(this,"横屏位置",values.getInt(6),true,listOf("顶部","底部")){set(6,it)}
     }

@@ -152,7 +152,7 @@ internal fun Front.batteryExplanation(info:JSONObject){
     }
     dialog.setOnDismissListener{explanationChanged=null}
     val footer=card.put(box(true),42,gap=18)
-    fun arrow(glyph:String,idx:Int)=footer.put(text(glyph,20,muted).apply{
+    fun arrow(glyph:String,idx:Int)=footer.put(buttonText(glyph,20,muted).apply{
         background=outline(surface,9,hair);gravity=Gravity.CENTER
         contentDescription=if(idx==0)"上一页" else "下一页"
         press{pager.onPage(idx)}

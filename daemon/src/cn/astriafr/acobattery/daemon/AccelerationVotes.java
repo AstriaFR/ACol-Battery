@@ -12,7 +12,6 @@ final class AccelerationVotes {
     private static final Pattern MIN_CURRENT=Pattern.compile("^\\w+: effective=(\\S+) type=Min v=(-?\\d{1,9})[ \\t]*$",Pattern.MULTILINE);
     private static final Pattern OPEN_SWITCH=Pattern.compile("^\\w+: effective=\\S+ type=Set_any v=0[ \\t]*$",Pattern.MULTILINE);
     private static final Pattern OPEN_LIMIT_VOTE=Pattern.compile("^\\w+: effective=(?:none type=Min v=-22|\\S+ type=(?:Min|Max) v=0)[ \\t]*$",Pattern.MULTILINE);
-    private static final Pattern USB_COOL_DOWN_LINE=Pattern.compile("^\\w+:[ \\t]*USB_VOTER\\b.*$",Pattern.MULTILINE);
     private static Boolean manualPauseWhileHot;
     private static Consumer<Boolean> savePauseOwner;
 
@@ -63,17 +62,17 @@ final class AccelerationVotes {
         return OPEN_SWITCH.matcher(votes).find()||allowLimitVote&&OPEN_LIMIT_VOTE.matcher(votes).find();
     }
 
-    static boolean hasUsbCoolDownVote()throws IOException {
+    static boolean hasUsbCoolDownVote(){
         Path status=Node.COOL_DOWN.directory.resolve("status");
         if(!Files.isReadable(status))return false;
-        String votes;
-        try{votes=read(status);}
+        try{return hasUsbCoolDownVote(read(status));}
         catch(IOException unreadable){return false;}
-        Matcher usb=USB_COOL_DOWN_LINE.matcher(votes);
-        while(usb.find()){
-            Matcher client=CURRENT_CLIENT.matcher(usb.group());
-            if(client.matches()&&"USB_VOTER".equals(client.group(1))&&
-                "1".equals(client.group(2))&&Integer.parseInt(client.group(3))>0)return true;
+    }
+
+    static boolean hasUsbCoolDownVote(String votes){
+        Matcher client=CURRENT_CLIENT.matcher(votes);
+        while(client.find()){
+            if("USB_VOTER".equals(client.group(1))&&"1".equals(client.group(2))&&Integer.parseInt(client.group(3))>0)return true;
         }
         return false;
     }

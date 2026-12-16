@@ -8,6 +8,7 @@ final class RecordTrack {
     long startWall;
     long fastStatsNext = Long.MAX_VALUE;
     Core.Reading previous;
+    String chargingProtocol;
     Core.Reading fastStatsPrevious;
     boolean clockAdjusted;
     boolean timelineReady;
@@ -46,6 +47,7 @@ final class RecordTrack {
 
     void clearSession() {
         session = -1;
+        chargingProtocol = null;
         previous = null;
         fastStatsPrevious = null;
         fastStatsNext = Long.MAX_VALUE;

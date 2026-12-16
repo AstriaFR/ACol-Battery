@@ -282,10 +282,14 @@ final class AdvancedRestore {
         }
     }
 
-    synchronized void clearWiredCurrents(){
-        boolean removed=targets.remove(OplusVotes.Node.WIRED_FCC)!=null;
-        removed|=targets.remove(OplusVotes.Node.WIRED_ICL)!=null;
-        if(removed)try{targetsChanged();}catch(JSONException|RuntimeException ignored){}
+    synchronized void observePd20w(long now,Boolean online,double percent){
+        // Same lock order as apply(): AdvancedRestore before OplusVotes.
+        pd20w.observe(now,online,percent,()->{
+            targets.remove(OplusVotes.Node.WIRED_FCC);
+            targets.remove(OplusVotes.Node.WIRED_ICL);
+            try{targetsChanged();}
+            catch(JSONException|RuntimeException failure){throw new IOException("清除普通电流自动恢复值失败。",failure);}
+        });
     }
 
     synchronized void accelerationDisabled(){
@@ -325,9 +329,10 @@ final class AdvancedRestore {
                 if(value==null)continue;
                 try{
                     synchronized(OplusVotes.class){
-                        if(Pd20W.uses(node)&&(pd20w.ownsWiredVotes()||chargingAcceleration.wiredCurrentsCleared()))continue;
+                        if(Pd20W.uses(node)&&pd20w.ownsWiredVotes())continue;
                         if(node==OplusVotes.Node.FV_MAX&&chargingAcceleration.ownsFloatVoltage())continue;
-                        if(chargingAcceleration.enabled()&&ACCELERATION_CONFLICTS.contains(node))continue;
+                        if(chargingAcceleration.enabled()&&ACCELERATION_CONFLICTS.contains(node)&&
+                            (node!=OplusVotes.Node.COOL_DOWN||chargingAcceleration.managesCoolDown()))continue;
                         chargingAcceleration.beforeManualOverride(node);
                         OplusVotes.restoreIfUnforced(node,value,gaugeUpdate);
                     }

@@ -44,11 +44,23 @@ public final class CoreRulesTest {
             integral.sample(303000,1800,0);
         }
         close(one.value(),.875);close(two.value(),1.75);
+        close(one.displayValue(),.875);close(two.displayValue(),1.75);
+        Core.ChargingIntegral unscaled=new Core.ChargingIntegral(2);
+        unscaled.sample(0,3600,Core.UNSCALED_CURRENT);
+        unscaled.sample(1000,1800,Core.UNSCALED_CURRENT);
+        unscaled.sample(2000,Double.NaN,0);
+        close(unscaled.value(),.75);close(unscaled.displayValue(),1.5);
+        unscaled.sample(5000,3600,Core.UNSCALED_CURRENT|Core.REBOOT_GAP);
+        unscaled.sample(6000,3600,Core.UNSCALED_CURRENT);
+        close(unscaled.displayValue(),3.5);
         Core.ChargingIntegral interrupted=new Core.ChargingIntegral(1);
         interrupted.sample(0,1800,0);interrupted.sample(50000,1800,1);missing(interrupted.value());
+        missing(interrupted.displayValue());
         Core.ChargingIntegral mixed=new Core.ChargingIntegral(2);
         mixed.sample(0,3600,0);mixed.sample(1000,3600,Core.UNSCALED_CURRENT);mixed.sample(2000,3600,Core.UNSCALED_CURRENT);
-        close(mixed.value(),2.5);
+        close(mixed.value(),2.5);close(mixed.displayValue(),4);
+        mixed.sample(3000,3600,0);
+        close(mixed.displayValue(),mixed.value());
     }
 
     static void coreMath(){

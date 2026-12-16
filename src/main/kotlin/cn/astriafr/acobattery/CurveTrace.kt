@@ -40,6 +40,32 @@ internal interface TraceSink {
     fun dot(x:Double,y:Double)
 }
 
+/** One pair per trace. Include only the visible part of an interval-average step. */
+internal class TraceExtrema {
+    class Point {
+        var time=0.0
+        var value=Double.NaN
+        var anchor=Double.NaN
+        fun set(t:Double,v:Double){time=t;value=v;anchor=v}
+    }
+    val high=Point()
+    val low=Point()
+    private var from=0.0
+    private var until=0.0
+    fun reset(left:Double,right:Double){
+        from=left;until=right
+        high.value=Double.NEGATIVE_INFINITY;low.value=Double.POSITIVE_INFINITY
+    }
+    fun add(t:Double,value:Double,start:Double=Double.NaN){
+        val x=if(start.isFinite()&&start<t){
+            if(start>=until||t<=from)return
+            (max(start,from)+min(t,until))*.5
+        }else if(t>=from&&t<=until)t else return
+        if(value>high.value)high.set(x,value)
+        if(value<low.value)low.set(x,value)
+    }
+}
+
 // Work in elapsed milliseconds and native units. Only the final path goes to pixels.
 internal class CurveTrace(private val sink:TraceSink){
     private class Points {
@@ -60,8 +86,11 @@ internal class CurveTrace(private val sink:TraceSink){
     private var tangents=DoubleArray(64)
 
     fun draw(rows:List<DoubleArray>,first:Int,last:Int,column:Int,key:String,temperature:Boolean,
-             discharge:Boolean,gapMask:Int,screen:ScreenSections){
+             discharge:Boolean,gapMask:Int,screen:ScreenSections,extrema:TraceExtrema?=null){
         val continuous=discharge&&(key=="voltage"||key=="power")
+        val splitVoltage=continuous&&key=="voltage"&&screen.cuts.isNotEmpty()
+        val steppedPower=continuous&&key=="power"
+        val rawExtrema=if(splitVoltage||steppedPower)null else extrema
         val across=continuous||key=="tailRm"
         var a=first
         var b=last
@@ -73,10 +102,11 @@ internal class CurveTrace(private val sink:TraceSink){
             val p=samples
             if(p.size==0)return
             when{
-                continuous&&key=="power"->steps(p)
-                continuous&&screen.cuts.isNotEmpty()&&p.x[0]<p.x[p.size-1]->voltage(p,screen)
+                steppedPower->steps(p,extrema)
+                splitVoltage&&p.x[0]<p.x[p.size-1]->voltage(p,screen,extrema)
                 else->{
-                    if(temperature)soften(p)
+                    if(splitVoltage)extrema?.add(p.x[0],p.y[0])
+                    if(temperature)soften(p,extrema)
                     smooth(p,key=="pct")
                 }
             }
@@ -88,16 +118,20 @@ internal class CurveTrace(private val sink:TraceSink){
             val row=rows[i]
             val value=row.getOrNull(column)?:Double.NaN
             if(!across&&(!value.isFinite()||gapMask!=0&&row[6].toInt() and gapMask!=0))flush()
-            if(value.isFinite())samples.add(row[0],value,if(continuous&&row[7]>0)row[0]-row[7] else Double.NaN)
+            if(value.isFinite()){
+                samples.add(row[0],value,if(continuous&&row[7]>0)row[0]-row[7] else Double.NaN)
+                rawExtrema?.add(row[0],value)
+            }
         }
         flush()
     }
 
-    private fun steps(p:Points){
+    private fun steps(p:Points,extrema:TraceExtrema?){
         sink.move(if(p.start[0].isFinite())p.start[0] else p.x[0],p.y[0])
         for(i in 0 until p.size){
+            val boundary=if(i>0&&p.start[i].isFinite())max(p.x[i-1],p.start[i]) else p.start[i]
+            extrema?.add(p.x[i],p.y[i],boundary)
             if(i>0&&p.start[i].isFinite()){
-                val boundary=max(p.x[i-1],p.start[i])
                 sink.line(boundary,p.y[i-1]);sink.line(boundary,p.y[i])
             }
             sink.line(p.x[i],p.y[i])
@@ -105,7 +139,7 @@ internal class CurveTrace(private val sink:TraceSink){
     }
 
     // Split at actual screen transitions. A late wake-up sample may finish the sleep interval.
-    private fun voltage(p:Points,screen:ScreenSections){
+    private fun voltage(p:Points,screen:ScreenSections,extrema:TraceExtrema?){
         val s=section
         var from=p.x[0]
         val last=p.x[p.size-1]
@@ -139,6 +173,8 @@ internal class CurveTrace(private val sink:TraceSink){
             }
             if(s.size>0){
                 if(s.x[s.size-1]<to)s.add(to,s.y[s.size-1])
+                // Screen boundaries can move or suppress a raw voltage point.
+                if(extrema!=null)for(j in 0 until s.size)extrema.add(s.x[j],s.y[j])
                 if(tailX.isFinite()&&(tailX!=s.x[0]||tailY!=s.y[0]))sink.line(s.x[0],s.y[0])
                 smooth(s,false,tailX.isFinite())
                 tailX=s.x[s.size-1];tailY=s.y[s.size-1]
@@ -148,13 +184,19 @@ internal class CurveTrace(private val sink:TraceSink){
         }
     }
 
-    private fun soften(p:Points){
+    private fun soften(p:Points,extrema:TraceExtrema?){
         var before=p.y[0]
         for(i in 1 until p.size-1){
             val y=p.y[i];val after=p.y[i+1]
             val dt=p.x[i+1]-p.x[i-1]
-            if((before-y)*(after-y)>0&&max(abs(before-y),abs(after-y))<=.3+1e-10&&dt>0)
+            if((before-y)*(after-y)>0&&max(abs(before-y),abs(after-y))<=.3+1e-10&&dt>0){
                 p.y[i]=(y+before+(after-before)*(p.x[i]-p.x[i-1])/dt)/2
+                // Keep the measured number, but position the label on the smoothed line.
+                if(extrema!=null){
+                    if(extrema.high.time==p.x[i])extrema.high.anchor=p.y[i]
+                    if(extrema.low.time==p.x[i])extrema.low.anchor=p.y[i]
+                }
+            }
             before=y
         }
     }

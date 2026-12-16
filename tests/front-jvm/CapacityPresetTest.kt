@@ -27,5 +27,19 @@ fun main(){
     thermal.put("floatVoltageOwned",false)
     packet.put("recommendedFvMax",4580)
     check(CapacityPreset(packet).pending.isEmpty())
-    println("Capacity preset: both profiles, visibility, missing data, range and ownership passed")
+    for(lowProfile in listOf(false,true)){
+        packet.put("highDesignCapacity",lowProfile).put("fastDropSocMv",3000)
+        val basedOnFastDrop=CapacityPreset(packet)
+        check(basedOnFastDrop.pending==mapOf("GAUGE_TERM_VOLTAGE" to 2950,"GAUGE_SHUTDOWN_VOLTAGE" to 2850))
+        check(basedOnFastDrop.summary.startsWith("2950/2850/"))
+    }
+    packet.put("fastDropSocMv",2649)
+    val outOfRange=CapacityPreset(packet)
+    check(outOfRange.pending==mapOf("GAUGE_TERM_VOLTAGE" to 2599))
+    check(outOfRange.summary.startsWith("2599/—/"))
+    for(invalid in listOf(0,-1,10000)){
+        packet.put("fastDropSocMv",invalid)
+        check(CapacityPreset(packet).summary.startsWith("2600/2500/"))
+    }
+    println("Capacity preset: fast-drop priority, fallback, range, and ownership passed")
 }

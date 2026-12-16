@@ -70,7 +70,7 @@ final class ChargingFloatVoltage {
                     if(mv<=4800)return (int)mv;
                 }
             }catch(IOException|SecurityException unavailable){/* Use the factory FV with the fallback increment. */}
-            return base+18;
+            return base+15;
         }
 
         private int hardwareMv(int region,int dec)throws IOException{

@@ -76,7 +76,7 @@ final class StartupController {
     boolean resumeDatabaseBackupPicker(){
         if(!awaitingDatabaseBackup)return false;
         showInitialization();
-        phase("重建数据库","等待选择数据库备份位置。");
+        phase("重建数据库","等待选择数据库备份位置");
         return true;
     }
     RootSession openRoot()throws IOException{
@@ -131,15 +131,15 @@ final class StartupController {
                 .setStyle(new FontStyle(700,FontStyle.FONT_SLANT_UPRIGHT)).build());
         }catch(Exception ignored){name.setTypeface(null,Typeface.BOLD);}
         name.setTextColor(dark?Color.rgb(230,237,232):Color.rgb(24,38,56));names.addView(name);
-        TextView version=new TextView(app);try{version.setText(app.getPackageManager().getPackageInfo(app.getPackageName(),0).versionName+" · AstriaFR");}catch(Exception ignored){version.setText("3.1.1 · AstriaFR");}version.setTextColor(dark?Color.rgb(165,183,172):Color.rgb(96,113,133));version.setTextSize(13);names.addView(version);title.addView(names);layout.addView(title);
+        TextView version=new TextView(app);try{version.setText(app.getPackageManager().getPackageInfo(app.getPackageName(),0).versionName+" · AstriaFR");}catch(Exception ignored){version.setText("3.2 · AstriaFR");}version.setTextColor(dark?Color.rgb(165,183,172):Color.rgb(96,113,133));version.setTextSize(13);names.addView(version);title.addView(names);layout.addView(title);
         stage=new TextView(app);stage.setTextSize(20);stage.setMinLines(1);stage.setIncludeFontPadding(false);stage.setTypeface(null,Typeface.BOLD);stage.setTextColor(dark?Color.rgb(117,223,164):Color.rgb(7,130,103));stage.setPadding(0,app.dp(32),0,app.dp(12));layout.addView(stage);
         detail=new TextView(app);detail.setTextSize(14);detail.setIncludeFontPadding(false);detail.setMinLines(2);detail.setMinHeight(app.dp(48));detail.setGravity(Gravity.TOP);detail.setTextColor(dark?Color.rgb(165,183,172):Color.rgb(96,113,133));detail.setLineSpacing(app.dp(5),1);layout.addView(detail);
         progress=new ProgressBar(app,null,android.R.attr.progressBarStyleHorizontal);progress.setIndeterminate(true);LinearLayout.LayoutParams line=new LinearLayout.LayoutParams(-1,app.dp(4));line.topMargin=app.dp(24);layout.addView(progress,line);
-        retry=new Button(app);retry.setText("重试初始化");retry.setVisibility(View.GONE);retry.setOnClickListener(v->initialize());LinearLayout.LayoutParams button=new LinearLayout.LayoutParams(-1,app.dp(48));button.topMargin=app.dp(22);layout.addView(retry,button);
+        retry=ButtonText.create(app);retry.setText("重试初始化");retry.setVisibility(View.GONE);retry.setOnClickListener(v->initialize());LinearLayout.LayoutParams button=new LinearLayout.LayoutParams(-1,app.dp(48));button.topMargin=app.dp(22);layout.addView(retry,button);
         errorActions=new LinearLayout(app);errorActions.setOrientation(LinearLayout.VERTICAL);errorActions.setVisibility(View.GONE);
-        errorView=new Button(app);errorView.setText("查看报告");errorView.setOnClickListener(v->openErrorPage());
+        errorView=ButtonText.create(app);errorView.setText("查看报告");errorView.setOnClickListener(v->openErrorPage());
         errorActions.addView(errorView,new LinearLayout.LayoutParams(-1,app.dp(44)));
-        rebuild=new Button(app);rebuild.setText("重建数据库");rebuild.setTextColor(Color.rgb(190,65,65));rebuild.setVisibility(View.GONE);rebuild.setOnClickListener(v->askRebuild());
+        rebuild=ButtonText.create(app);rebuild.setText("重建数据库");rebuild.setTextColor(Color.rgb(190,65,65));rebuild.setVisibility(View.GONE);rebuild.setOnClickListener(v->askRebuild());
         errorActions.addView(rebuild,new LinearLayout.LayoutParams(-1,app.dp(44)));
         LinearLayout.LayoutParams actionLine=new LinearLayout.LayoutParams(-1,-2);actionLine.topMargin=app.dp(12);layout.addView(errorActions,actionLine);
         ScrollView scroll=new ScrollView(app);scroll.setFillViewport(true);scroll.setBackgroundColor(MainActivity.surface(dark));
@@ -186,7 +186,7 @@ final class StartupController {
             Button back=app.pageBackButton(this::closeErrorPage);LinearLayout.LayoutParams backLine=new LinearLayout.LayoutParams(app.dp(62),app.dp(40));backLine.rightMargin=app.dp(10);header.addView(back,backLine);
             errorTitle=new TextView(app);errorTitle.setTextSize(19);errorTitle.setTypeface(null,Typeface.BOLD);errorTitle.setTextColor(dark?Color.rgb(230,237,232):Color.rgb(24,38,56));
             header.addView(errorTitle,new LinearLayout.LayoutParams(0,-2,1));
-            errorCopy=new Button(app);errorCopy.setText("复制原文");errorCopy.setTextSize(12);errorCopy.setMinWidth(0);errorCopy.setMinimumWidth(0);errorCopy.setOnClickListener(v->copyFailure());
+            errorCopy=ButtonText.create(app,12);errorCopy.setText("复制原文");errorCopy.setMinWidth(0);errorCopy.setMinimumWidth(0);errorCopy.setOnClickListener(v->copyFailure());
             LinearLayout.LayoutParams copyTop=new LinearLayout.LayoutParams(-2,app.dp(40));copyTop.rightMargin=app.dp(6);header.addView(errorCopy,copyTop);
             reportHome=app.homeIconButton(app::goHomeFromNative);header.addView(reportHome,new LinearLayout.LayoutParams(app.dp(36),app.dp(40)));
             page.addView(header,new LinearLayout.LayoutParams(-1,-2));
@@ -195,7 +195,7 @@ final class StartupController {
             GradientDrawable box=new GradientDrawable();box.setColor(dark?Color.rgb(15,23,18):Color.rgb(238,242,247));box.setCornerRadius(app.dp(10));box.setStroke(app.dp(1),dark?Color.rgb(35,54,42):Color.rgb(214,222,232));errorText.setBackground(box);
             errorScroll.addView(errorText,new ScrollView.LayoutParams(-1,-2));
             LinearLayout.LayoutParams scrollLine=new LinearLayout.LayoutParams(-1,0,1);scrollLine.topMargin=app.dp(12);page.addView(errorScroll,scrollLine);
-            errorRebuild=new Button(app);errorRebuild.setText("重建数据库");errorRebuild.setTextColor(Color.rgb(190,65,65));errorRebuild.setOnClickListener(v->askRebuild());
+            errorRebuild=ButtonText.create(app);errorRebuild.setText("重建数据库");errorRebuild.setTextColor(Color.rgb(190,65,65));errorRebuild.setOnClickListener(v->askRebuild());
             LinearLayout.LayoutParams rebuildLine=new LinearLayout.LayoutParams(-2,app.dp(48));rebuildLine.gravity=Gravity.END;rebuildLine.topMargin=app.dp(8);page.addView(errorRebuild,rebuildLine);
             errorPage=new FrameLayout(app);errorPage.setBackgroundColor(MainActivity.surface(dark));errorPage.addView(page,new FrameLayout.LayoutParams(-1,-1));
         }
@@ -273,11 +273,11 @@ final class StartupController {
         if(!canRebuild||awaitingDatabaseBackup||rebuilding||app.destroyed)return;
         LinearLayout panel=new LinearLayout(app);panel.setOrientation(LinearLayout.VERTICAL);panel.setPadding(app.dp(22),app.dp(20),app.dp(22),app.dp(12));
         TextView title=new TextView(app);title.setText("重建数据库？");title.setTextSize(21);title.setTypeface(null,Typeface.BOLD);panel.addView(title);
-        TextView text=new TextView(app);text.setText("数据库内的记录和设置会重置，当前记录也会结束。\n请选择外部位置保存原数据库，保存并校验成功后才会重建");text.setTextSize(15);text.setLineSpacing(app.dp(3),1.05f);text.setPadding(0,app.dp(14),0,app.dp(18));panel.addView(text);
+        TextView text=new TextView(app);text.setText("数据库内的记录和设置会重置，当前记录也会结束\n请选择外部位置保存原数据库，保存并校验成功后才会重建");text.setTextSize(15);text.setLineSpacing(app.dp(3),1.05f);text.setPadding(0,app.dp(14),0,app.dp(18));panel.addView(text);
         LinearLayout buttons=new LinearLayout(app);buttons.setGravity(Gravity.CENTER_VERTICAL);panel.addView(buttons,new LinearLayout.LayoutParams(-1,app.dp(48)));
-        Button cancel=new Button(app);cancel.setText("取消");cancel.setTextColor(Color.rgb(7,130,103));cancel.setBackgroundColor(Color.TRANSPARENT);buttons.addView(cancel,new LinearLayout.LayoutParams(-2,-1));
+        Button cancel=ButtonText.create(app);cancel.setText("取消");cancel.setTextColor(Color.rgb(7,130,103));cancel.setBackgroundColor(Color.TRANSPARENT);buttons.addView(cancel,new LinearLayout.LayoutParams(-2,-1));
         buttons.addView(new View(app),new LinearLayout.LayoutParams(0,1,1));
-        Button confirm=new Button(app);confirm.setText("确认重建");confirm.setTextColor(Color.rgb(190,65,65));confirm.setBackgroundColor(Color.TRANSPARENT);buttons.addView(confirm,new LinearLayout.LayoutParams(-2,-1));
+        Button confirm=ButtonText.create(app);confirm.setText("确认重建");confirm.setTextColor(Color.rgb(190,65,65));confirm.setBackgroundColor(Color.TRANSPARENT);buttons.addView(confirm,new LinearLayout.LayoutParams(-2,-1));
         AlertDialog dialog=new AlertDialog.Builder(app).setView(panel).create();cancel.setOnClickListener(v->dialog.dismiss());confirm.setOnClickListener(v->{dialog.dismiss();chooseDatabaseBackup();});dialog.show();
     }
     private void chooseDatabaseBackup(){
@@ -311,7 +311,7 @@ final class StartupController {
     }
     private void rebuildDatabase(Uri destination){
         canRebuild=false;rebuilding=true;closeErrorPage();retry.setVisibility(View.GONE);errorActions.setVisibility(View.GONE);progress.setVisibility(View.VISIBLE);
-        phase("重建数据库","正在保存并校验原数据库。");
+        phase("重建数据库","正在保存并校验原数据库");
         app.worker.execute(()->{
             String token=java.util.UUID.randomUUID().toString();boolean exportAttempted=false,committed=false;
             try{
@@ -338,7 +338,7 @@ final class StartupController {
                     if(in==null)throw new IOException("无法重新读取所选文件以校验备份。");byte[] buf=new byte[65536];int n;while((n=in.read(buf))!=-1){saved.update(buf,0,n);savedSize+=n;if(savedSize>size)throw new IOException("保存的数据库备份大小不正确。");}
                 }
                 if(savedSize!=size||!hexDigest(saved.digest()).equals(expected))throw new IOException("保存的数据库备份校验失败。");
-                app.runOnUiThread(()->{if(!app.destroyed)phase("重建数据库","备份已保存，正在重建数据库。");});
+                app.runOnUiThread(()->{if(!app.destroyed)phase("重建数据库","备份已保存，正在重建数据库");});
                 app.recordListCache.clear();
                 JSONObject reset=new JSONObject(root.rebuildCommand(admin("rebuild-database-external "+token)));
                 if(!reset.optBoolean("ok"))throw new IOException("数据库重建未完成，请重试。");committed=true;
@@ -396,17 +396,17 @@ final class StartupController {
             try{
                 discardOldReports();
                 if(root!=authorized)disconnect();
-                phase("识别系统","已识别 Android "+Build.VERSION.RELEASE+"（API "+Build.VERSION.SDK_INT+"），自动选择兼容接口。");
+                phase("识别系统","已识别 Android "+Build.VERSION.RELEASE+"（API "+Build.VERSION.SDK_INT+"），自动选择兼容接口");
                 if(Build.VERSION.SDK_INT<app.getApplicationInfo().minSdkVersion)throw new InitFailure("需要 Android 13 或更新系统。");
                 if(!java.util.Arrays.asList(Build.SUPPORTED_64_BIT_ABIS).contains("arm64-v8a"))throw new InitFailure("当前设备不支持 ARM64。");
                 if(authorized==null)phase("等待 root 授权","已识别 Android "+Build.VERSION.RELEASE+"。请在 root 管理器中允许 ACol电池获取 root 权限。");
-                else phase("root 权限已就绪","正在复用当前连接，准备运行环境。");
+                else phase("root 权限已就绪","正在复用当前连接，准备运行环境");
                 if(authorized==null){openRoot();String uid=root.command("id -u",10);if(!uid.equals("0"))throw new InitFailure("未获得 root 权限。请在 root 管理器中允许 ACol电池使用 su，然后重试。");}
                 else synchronized(channelLock){if(app.destroyed){authorized.close();return;}root=authorized;channelLost=false;}
                 if(app.destroyed)return;
                 try{root.command("[ -x /system/bin/app_process ] && [ -x /system/bin/cp ] && [ -x /system/bin/chmod ] && [ -x /system/bin/mv ] || { echo '系统缺少部署独立后台所需的运行工具。'; false; }",10);}
                 catch(RootSession.CommandFailure failure){throw new InitFailure("系统缺少 app_process、cp、chmod 或 mv，无法部署独立后台。",failure.diagnostics);}
-                phase("准备独立运行环境","程序与记录保存在独立的 root 目录。");
+                phase("准备独立运行环境","程序与记录保存在独立的 root 目录");
                 File archive=new File(app.getCacheDir(),"aco-payload.zip");String version=assetText("payload.sha256");
                 verifyOwner(root,true);
                 recoverRuntime(root);
@@ -422,14 +422,14 @@ final class StartupController {
                         String stagedDigest=RuntimePayload.extract(archive,extracted,version);
                         root.command(RuntimeSetup.stage(extracted),10);
                         checkProbe(RuntimeSetup.STAGE);
-                        phase("更新独立后台","新环境已检查，正在切换运行文件；失败时恢复原环境。");
+                        phase("更新独立后台","新环境已检查，正在切换运行文件；失败时恢复原环境");
                         updateAttempted=true;
                         root.command(RuntimeSetup.install(version,stagedDigest),10);
                     }finally{RuntimePayload.discard(extracted);}
                 }
                 if(app.destroyed)return;
                 if(!updating){checkProbe(RUNTIME);}
-                phase("连接记录服务","确认后台运行状态并建立前台连接。");
+                phase("连接记录服务","确认后台运行状态并建立前台连接");
                 if(!updating)root.command("if [ ! -f "+BASE+"/update.transaction ]; then /system/bin/rm -f "+BASE+"/update.pending; fi",10);
                 JSONObject startupStatus=connectRoot(text->phase("连接记录服务",text),updating);
                 RootSession session=root;
@@ -438,7 +438,7 @@ final class StartupController {
                 String report=prepareDowngradeReport(probeReport,startupStatus,notices);
                 app.getSharedPreferences("startup",Context.MODE_PRIVATE).edit().putBoolean("initialized",true).putInt("androidSdk",Build.VERSION.SDK_INT).commit();
                 archive.delete();
-                phase("初始化完成","正在打开电池记录。");
+                phase("初始化完成","正在打开电池记录");
                 app.runOnUiThread(()->{if(!app.destroyed){pendingNotices=notices;downgradeReport=report;app.browser.showNative();}});
             }catch(Exception e){
                 disconnect();
@@ -453,14 +453,14 @@ final class StartupController {
         });
     }
     void checkProbe(String directory)throws Exception{
-        phase("检查电池接口","检查底层读数、单双电芯与采样能力。");
+        phase("检查电池接口","检查底层读数、单双电芯与采样能力");
         String probe=root.command("CLASSPATH="+directory+"/bin/daemon.dex.jar /system/bin/app_process /system/bin cn.astriafr.acobattery.daemon.Main --probe "+directory,10);
         JSONObject report=null;for(String line:probe.split("\\n"))try{JSONObject candidate=new JSONObject(line);if(candidate.has("reading"))report=candidate;}catch(JSONException ignored){}
         if(report==null)throw new InitFailure("未能取得电池接口检查结果。",probe.trim().isEmpty()?"探针没有输出。":"探针输出：\n"+probe.trim());
         probeReport=report;
         JSONObject reading=report.getJSONObject("reading");
         int cells=report.optInt("cellCount",reading.optInt("cellCount",0));
-        phase("电池接口检查完成",cells==2?"已识别双电芯。":cells==1?"已识别单电芯。":"正在继续准备后台。");
+        phase("电池接口检查完成",cells==2?"已识别双电芯":cells==1?"已识别单电芯":"正在继续准备后台");
     }
     void connectExisting(){
         if(app.destroyed)return;
@@ -530,9 +530,9 @@ final class StartupController {
         scroll.addView(items,new ScrollView.LayoutParams(-1,-2));panel.addView(scroll,new LinearLayout.LayoutParams(-1,-2));
         LinearLayout actions=new LinearLayout(app);actions.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout.LayoutParams actionLine=new LinearLayout.LayoutParams(-1,app.dp(48));actionLine.topMargin=app.dp(12);panel.addView(actions,actionLine);
-        Button report=new Button(app);report.setText("错误报告");report.setTextSize(15);report.setTextColor(secondary);report.setBackgroundColor(Color.TRANSPARENT);actions.addView(report,new LinearLayout.LayoutParams(-2,-1));
+        Button report=ButtonText.create(app,15);report.setText("错误报告");report.setTextColor(secondary);report.setBackgroundColor(Color.TRANSPARENT);actions.addView(report,new LinearLayout.LayoutParams(-2,-1));
         actions.addView(new View(app),new LinearLayout.LayoutParams(0,1,1));
-        Button acknowledge=new Button(app);acknowledge.setText("继续使用");acknowledge.setTextSize(16);acknowledge.setTextColor(green);acknowledge.setBackgroundColor(Color.TRANSPARENT);actions.addView(acknowledge,new LinearLayout.LayoutParams(-2,-1));
+        Button acknowledge=ButtonText.create(app,16);acknowledge.setText("继续使用");acknowledge.setTextColor(green);acknowledge.setBackgroundColor(Color.TRANSPARENT);actions.addView(acknowledge,new LinearLayout.LayoutParams(-2,-1));
         AlertDialog dialog=new AlertDialog.Builder(app).setView(panel).create();startupNotice=dialog;
         dialog.setCanceledOnTouchOutside(false);report.setOnClickListener(v->{dialog.dismiss();openReport(downgradeReport,true);});acknowledge.setOnClickListener(v->dialog.dismiss());dialog.setOnDismissListener(v->{if(startupNotice==dialog)startupNotice=null;});
         dialog.show();

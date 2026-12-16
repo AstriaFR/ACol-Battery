@@ -152,10 +152,10 @@ internal fun Front.logList(){
 }
 
 internal fun Front.logReport(report:LogReport){
-    header.put(action("复制原文"){
+    header.put(action("复制原文",size=13){
         app.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("ACol 错误报告",report.raw))
         message("错误信息已复制")
-    }.apply{cssSize(13f);setPadding(0,0,0,0)},36,74)
+    }.apply{setPadding(0,0,0,0)},36,74)
     header.put(app.homeIconButton{tab(0)},37,37)
     body.card(14){
         label(report.summary,12,ink).apply{

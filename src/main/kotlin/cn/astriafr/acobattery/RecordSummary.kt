@@ -1,30 +1,35 @@
 package cn.astriafr.acobattery
 
 import android.graphics.drawable.GradientDrawable
-import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.widget.*
 import org.json.JSONObject
-import kotlin.math.roundToInt
+
+private data class SummaryMetric(val label:TextView,val value:TextView)
+
+internal fun Design.recordAccent(kind:String)=when(kind){
+    "game","performance"->color(if(dark)"93BFE4" else "3577AC")
+    "discharge"->color(if(dark)"E49B92" else "B75F57")
+    else->mint
+}
 
 /** The summary stays attached while watch packets update only changed fields. */
-internal fun Front.summary(record:JSONObject,high:Boolean):(JSONObject,JSONObject?)->Unit {
+internal fun Front.summary(record:JSONObject,high:Boolean,lastSample:DoubleArray?):(JSONObject,JSONObject?)->Unit {
     val id=record.getLong("id")
     val start=record.getLong("start_wall")
-    val end=record.optLong("end_wall").takeIf{it>0}?:start+record.elapsed
     val charge=record.kind=="charge"
     val game=record.kind=="game"
-    val accent=when{game->color("528AB8");charge->mint;else->color(if(dark)"E49B92" else "B75F57")}
+    val accent=recordAccent(record.kind)
     val wash=when{game->color(if(dark)"121E29" else "F1F6FA");charge->tint;else->color(if(dark)"221615" else "FAF3F3")}
     val neutral=if(dark)hair else color("F6F7F9")
     val top=body.put(box().apply{
-        setPadding(dp(16),dp(12),dp(16),dp(8))
+        setPadding(dp(16),dp(12),dp(16),dp(2))
         background=GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,intArrayOf(wash,surface))
     })
     val noteBar=recordNote(id).also{it.view.visibility=View.GONE}
     top.row {
-        put(text(" ‹  返回",13,muted,true).apply{press{back()}},32,55)
+        put(buttonText(" ‹  返回",13,muted,true).apply{press{back()}},32,55)
         put(View(app).apply{background=round(accent,2)},18,4)
         put(text("  "+record.title+"记录",20,ink,true),-2,0,1f)
         val star=put(FavoriteIcon(this@summary),32,32)
@@ -54,100 +59,145 @@ internal fun Front.summary(record:JSONObject,high:Boolean):(JSONObject,JSONObjec
             gravity=Gravity.CENTER;setPadding(dp(7),0,dp(7),0)
         },24,-2)
     }
-    top.space(10)
-    top.row {
-        background=round(wash,10)
-        for(i in 0..1){
-            val block=box().apply{setPadding(dp(10),dp(8),0,dp(8))}
-            block.label(if(i==0)"●  开始时间" else "○  结束时间",9,muted)
-            block.label(if(i==1&&record.active)"记录中" else (if(i==0)start else end).stamp("yyyy/MM/dd HH:mm"),11,ink,true,4)
-            put(block,49,0,1f)
+    top.space(9)
+    // export_points includes wall time in each raw sample, even after a clock adjustment.
+    val end=record.optLong("end_wall").takeIf{it>0}
+        ?:lastSample?.getOrNull(13)?.toLong()?.takeIf{it>0}?:start+record.elapsed
+    val bindOverview=recordOverview(top,record,end,wash,accent)
+    top.put(noteBar.view,gap=7)
+
+    val sheet=body.put(box()).apply{setPadding(dp(16),0,dp(16),dp(10))}
+    fun LinearLayout.pair(shade:Int=surface)=put(box(true).apply{
+        if(shade!=surface)background=round(shade,12)
+    })
+    fun LinearLayout.metric(mark:SummaryMark,name:String):SummaryMetric {
+        val cell=put(box(),-2,0,1f).apply{setPadding(dp(12),dp(7),dp(4),dp(6))}
+        val label=text(name,11,muted)
+        cell.row {
+            put(SummaryIcon(this@summary,mark,accent),14,14)
+            put(Space(app),1,5)
+            put(label,16)
         }
+        return SummaryMetric(label,cell.put(summaryNumber(17),23,gap=1))
     }
-    top.put(noteBar.view,gap=6)
-    val sheet=body.put(box()).apply{setPadding(dp(16),dp(4),dp(16),dp(11))}
-    val fields=mutableMapOf<String,TextView>()
-    fun block(fill:Int,vararg names:String){
-        if(fields.isNotEmpty())sheet.space(6)
-        sheet.row {
-            background=round(fill,11)
-            for(name in names){
-                val cell=box().apply {setPadding(dp(8),dp(9),dp(6),dp(9))}
-                val size=if(!record.active&&name!="记录时长")22 else 18
-                fields[name]=cell.put(text("—",size,ink,true).apply {
-                    setSingleLine()
-                    setAutoSizeTextTypeUniformWithConfiguration(10,size,1,TypedValue.COMPLEX_UNIT_SP)
-                },27)
-                cell.label(name,9,muted,gap=7)
-                put(cell,-2,0,1f)
-            }
-        }
-    }
-    if(record.active){
-        block(wash,"电量","剩余容量","电流")
-        val readings=mutableListOf<String>()
-        if(record.optInt("cell_count")==2)readings.addAll(listOf("电芯 1","电芯 2")) else readings.add("电压")
-        readings.add("温度")
-        if(charge)readings.add("功率")
-        block(color(if(dark)"101C26" else "EFF5FA"),*readings.toTypedArray())
-        if(!charge)block(neutral,"实时功率","估算剩余能量","估算亮屏时长")
-    }else block(wash,"结束电量","容量变化","记录时长")
-    val meta=sheet.label("",11,muted,gap=6)
-    if(charge&&!record.active){
-        val integral=meta
+    val sensors=if(record.active)sheet.pair() else null
+    val voltage=sensors?.metric(SummaryMark.VOLTAGE,"")
+    val temp=sensors?.metric(SummaryMark.TEMPERATURE,"电池温度")?.value
+    val electrical=if(record.active){sheet.line();sheet.pair()}else null
+    val current=electrical?.metric(SummaryMark.CURRENT,"电流")?.value
+    val power=electrical?.metric(SummaryMark.POWER,"实时功率")?.value
+
+    val protocol=if(!charge)null else if(record.active){
+        val strip=sheet.pair(wash).apply{setPadding(dp(12),0,dp(12),0)}
+        strip.put(SummaryIcon(this,SummaryMark.PLUG,accent),16,16)
+        strip.put(text("  充电协议",12,ink,true),37,-2)
+        strip.put(summaryNumber(15,Gravity.END),37,0,1f)
+    }else{
+        val row=sheet.pair(wash)
+        val name=row.metric(SummaryMark.PLUG,"充电协议").value
+        val cells=record.optInt("cell_count")
+        val finalVoltage=row.metric(SummaryMark.VOLTAGE,"最终电压").value
+        finalVoltage.measurement(finalVoltageMv(cells,lastSample)?.let{"$it mV"}?:"—",ink,"mV")
+        val integral=row.metric(SummaryMark.INTEGRAL,"电流积分").value
         val length=record.elapsed
-        val key="$id:$start:$length:"+record.optInt("cell_count")
+        val key="$id:$start:$length:$cells"
         database({
             val source="acol.charge-integral.cache"
-            store.cached(id,source,key)?.let {JSONObject(it)}?:api("charge_integral $id $start $length").also {store.cache(id,source,key,it.toString())}
+            // Refresh pre-compensation dual-cell entries once, in place.
+            store.cached(id,source,key)?.let{JSONObject(it)}?.takeIf{cells!=2||it.has("displayMah")}
+                ?:api("charge_integral $id $start $length").also {store.cache(id,source,key,it.toString())}
         }){result->
-            if(!result.isNull("mah")){
-                val line=android.text.SpannableStringBuilder(integral.text)
-                line.append("    电流积分："+result.num("mah",0,"mAh"))
-                integral.text=line
-            }
+            val field=if(result.has("displayMah"))"displayMah" else "mah"
+            integral.measurement(result.num(field,0," mAh"),ink,"mAh")
         }
+        name
     }
+    val estimates=if(!charge&&record.active)sheet.pair(if(dark)color("101A20") else color("F4F7FA")) else null
+    val energy=estimates?.metric(SummaryMark.ENERGY,"估算剩余能量")?.value
+    val screen=estimates?.metric(SummaryMark.SCREEN,"估算亮屏时长")?.value
     body.line()
+
     var average=Double.NaN
     fun update(r:JSONObject,pkt:JSONObject?){
+        // The detail page is rebuilt with the final sample when recording stops.
+        if(r.active!=record.active)return
         val status=pkt?.optJSONObject("status")
-        val reading=status?.optJSONObject("reading")?:JSONObject()
-        val cells=reading.optInt("cellCount",r.optInt("cell_count"))
-        val rm=reading.optDouble("rm",r.optDouble("rm_end"))
-        val delta=rm-r.optDouble("rm_start")
-        val change=if(delta.isFinite())(if(delta>0)"+" else "")+String.format(java.util.Locale.US,"%,.0f",delta) else "—"
-        fun field(key:String,value:String,tone:Int=ink){
-            fields[key]?.let{it.update(value);if(it.currentTextColor!=tone)it.setTextColor(tone)}
+        val live=status?.optJSONObject("reading")
+        val values=RecordSummaryValues(r,live,lastSample)
+        val elapsed=if(r.active&&live!=null)maxOf(r.elapsed,live.optLong("elapsed")-r.getLong("start_elapsed")) else r.elapsed
+        bindOverview(values,elapsed,live!=null)
+        protocol?.measurement(values.protocol,if(values.protocol=="—")muted else accent)
+        voltage?.let { (label,value) ->
+            label.update(if(values.separateCells)"电芯 1 / 2 电压" else "电池电压")
+            value.measurement(values.voltageText,ink,"V")
         }
-        field("结束电量",r.num("pct_end",0,"%"))
-        field("记录时长",duration(r.elapsed))
-        field("容量变化",change,if(delta>0)mint else danger)
-        val prefix=if(r.active)(if(status==null)"正在读取" else "实时")+" · "+duration(maxOf(r.elapsed,reading.optLong("elapsed")-r.optLong("start_elapsed"))) else r.stateLabel
-        val header=android.text.SpannableStringBuilder("$prefix    ")
-        val pos=header.length
-        header.append(r.num("rm_start")+" → "+rm.f())
-        header.setSpan(android.text.style.ForegroundColorSpan(if(delta>0)mint else danger),pos,header.length,android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-        if(r.active)header.append("    容量变化 $change")
-        if(meta.text.toString()!=header.toString())meta.text=header
-        if(!r.active)return
-        field("电量",if(reading.isNull("pct"))r.num("pct_end",0,"%") else reading.num("pct",0,"%"))
-        field("剩余容量",rm.f())
         fun unit(v:Double,n:Int,u:String)=if(v.isFinite())v.f(n)+" "+u else "—"
-        val ma=reading.optDouble("displayCurrent",reading.optDouble("current")*(if(cells==2)2 else 1))
-        field("电流",if(charge)unit(ma/1000,2,"A") else unit(ma,0,"mA"),if(ma>0)mint else danger)
-        field("电芯 1",unit(reading.optDouble("cell1")/1000,3,"V"))
-        field("电芯 2",unit(reading.optDouble("cell2")/1000,3,"V"))
-        field("电压",unit(reading.optDouble("voltage")/1000,3,"V"))
-        field("温度",reading.num("temp",1," ℃"))
-        field(if(charge)"功率" else "实时功率",reading.num("power",2," W"),if(reading.optDouble("power")>0)mint else danger)
-        average=pkt?.optJSONArray("drainSummary")?.optJSONObject(0)?.optDouble("avgPower")?:average
-        val canEstimate=cells>0&&(!game||(reading.optBoolean("onlineKnown",true)&&!reading.optBoolean("online",true)))
-        val wh=if(canEstimate)ReadingRules.energy(reading.optDouble("rm"),reading.optDouble("voltage"),status?.optBoolean("highDesignCapacity",high)?:high) else Double.NaN
-        field("估算剩余能量",unit(wh,if(wh<2)2 else 1,"Wh"))
-        val minutes=if(average>0&&wh.isFinite())(wh/average*60).roundToInt() else -1
-        field("估算亮屏时长",when{minutes<0->"—";minutes==0&&wh>0->"少于 1 分钟";minutes<60->"$minutes 分钟";else->duration(minutes*60000L)})
+        temp?.measurement(unit(values.temperature,1,"℃"),ink,"℃")
+        if(!r.active||live==null)return
+        val ma=live.optDouble("displayCurrent",live.optDouble("current")*(if(values.cells==2)2 else 1))
+        if(charge)current?.measurement(unit(ma/1000,2,"A"),signColor(ma),"A")
+        else current?.measurement(unit(ma,0,"mA"),signColor(ma),"mA")
+        power?.measurement(live.num("power",2," W"),signColor(live.optDouble("power")),"W")
+        if(energy==null||screen==null)return
+        average=pkt.optJSONArray("drainSummary")?.optJSONObject(0)?.optDouble("avgPower")?:average
+        val canEstimate=values.cells>0&&(!game||(live.optBoolean("onlineKnown",true)&&!live.optBoolean("online",true)))
+        bindEstimates(energy,screen,DischargeEstimate(live,status.optBoolean("highDesignCapacity",high),average,canEstimate))
     }
     update(record,null)
     return ::update
+}
+
+private fun Design.signColor(value:Double)=when{value>0->mint;value<0->danger;else->ink}
+
+/** The three columns share the same reading order for percentage and capacity. */
+private fun Design.recordOverview(parent:LinearLayout,record:JSONObject,end:Long,wash:Int,accent:Int):(RecordSummaryValues,Long,Boolean)->Unit {
+    val panel=parent.put(box()).apply{
+        background=round(wash,16)
+        setPadding(dp(8),dp(12),dp(8),dp(8))
+    }
+    val columns=panel.put(box(true))
+    val headings=listOf("初始电量",if(record.active)"当前电量" else "结束电量","电量变化")
+    val fields=headings.mapIndexed { index,title->
+        if(index==1)columns.put(text("→",18,muted).apply{gravity=Gravity.CENTER},26,20)
+        if(index==2){
+            columns.put(Space(app),1,9)
+            columns.put(View(app).apply{setBackgroundColor(muted);alpha=.22f},49,1)
+            columns.put(Space(app),1,10)
+        }
+        val block=columns.put(box(),-2,0,1f)
+        block.put(text(title,11,muted,true).apply{gravity=Gravity.CENTER},16)
+        val pct=block.put(summaryNumber(if(index==1)29 else 25,Gravity.CENTER),36)
+        val mah=block.put(summaryNumber(12,Gravity.CENTER),17)
+        pct to mah
+    }
+    val inset=panel.put(box()).apply{setPadding(dp(6),0,dp(6),0)}
+    val scale=inset.put(RecordLevelStrip(this,wash,record.kind=="charge"),14,gap=6)
+    val time=inset.put(box(true),22,gap=4)
+    val start=record.getLong("start_wall")
+    val from=start.stamp("yyyy/MM/dd HH:mm")
+    val to=end.stamp("yyyy/MM/dd HH:mm")
+    val finish=when{
+        from.take(10)==to.take(10)->to.takeLast(5)
+        from.take(4)==to.take(4)->to.drop(5)
+        else->to
+    }
+    time.put(SummaryIcon(this,SummaryMark.TIME,muted),14,14)
+    time.put(Space(app),1,5)
+    val interval=time.put(summaryNumber(11),22,0,1f).apply{setTextColor(muted)}
+    time.put(Space(app),1,5)
+    val length=time.put(summaryNumber(12,Gravity.END),22,80)
+    return {values,elapsed,ready->
+        val levels=values.levels
+        val capacities=values.capacities
+        val levelTone=signColor(levels.change?.toDouble()?:0.0)
+        val capacityTone=signColor(capacities.change?.toDouble()?:0.0)
+        fields.forEachIndexed { i,(pct,mah)->
+            pct.measurement(levels.display(i,"%"),if(i==2)levelTone else ink,"%")
+            mah.measurement(capacities.display(i," mAh"),if(i==2)capacityTone else muted,"mAh")
+        }
+        scale.bind(levels,if(levels.change==null||levels.change==0)accent else levelTone)
+        val until=when{!record.active->finish;ready->"现在";else->"正在读取"}
+        interval.update("$from  →  $until")
+        length.update(duration(elapsed))
+    }
 }

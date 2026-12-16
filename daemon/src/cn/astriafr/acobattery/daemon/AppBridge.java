@@ -96,12 +96,13 @@ public final class AppBridge {
             }else if(action.equals("oplus_votes")){
                 if(words.length!=1&&(words.length!=2||!"1".equals(words[1])))throw new IllegalArgumentException("参数无效。");
             }else if(action.equals(ChargingThermal.ACTION)){
-                if(words.length<2||words.length>7||!words[1].matches("[01]")||
+                boolean extraToggle=words.length==3&&"temperature".equals(words[1])&&words[2].matches("[01]");
+                if(!extraToggle&&(words.length<2||words.length>7||!words[1].matches("[01]")||
                     words.length>=3&&!words[2].matches("[0-9]{3}")||
                     words.length>=4&&!words[3].matches("[0-9]{4,5}")||
                     words.length>=5&&!words[4].matches("[0-9]{4,5}")||
                     words.length>=6&&!words[5].matches("[0-9]{4}")&&!(words.length==7&&"keep".equals(words[5]))||
-                    words.length==7&&!words[6].matches("[0-9]{4}"))
+                    words.length==7&&!words[6].matches("[0-9]{4}")))
                     throw new IllegalArgumentException("充电加速设置无效。");
             }else if(action.equals("set_charging_mode")){
                 if(words.length!=2||!words[1].matches("[0-3]"))throw new IllegalArgumentException("充电模式无效。");

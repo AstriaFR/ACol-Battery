@@ -20,22 +20,29 @@ internal data class Route(val page:Page,val id:Long=0,var scroll:Int=0,var usage
     var archive:LogArchive?=null
 }
 internal data class UsageRoute(var date:LocalDate,val period:Int,val pkg:String?,val label:String,var follow:Boolean)
-// Measure the graph against the actual space left by the overview and the record tile.
+// Share the remaining viewport after measuring the record tile, captions and any warnings.
 internal class HomeScroll(app:MainActivity):ScrollView(app){
     var graph:Bars?=null
+    var overview:View?=null
     init{overScrollMode=OVER_SCROLL_NEVER;isSmoothScrollingEnabled=false}
     override fun onMeasure(widthMeasureSpec:Int,heightMeasureSpec:Int){
         super.onMeasure(widthMeasureSpec,heightMeasureSpec)
         val bars=graph?:return
-        val room=measuredHeight-getChildAt(0).measuredHeight+bars.measuredHeight
-        val height=maxOf(bars.ui.dp(88),room)
-        if(height!=bars.measuredHeight){
-            bars.layoutParams.height=height
-            bars.forceLayout()
-            var parent=bars.parent
-            while(parent is View && parent!==this){parent.forceLayout();parent=parent.parent}
-            super.onMeasure(widthMeasureSpec,heightMeasureSpec)
+        val meter=overview?:return
+        val room=measuredHeight-getChildAt(0).measuredHeight+bars.measuredHeight+meter.measuredHeight
+        val overviewHeight=Math.round(room*.38f).coerceIn(bars.ui.dp(96),bars.ui.dp(148))
+        val graphHeight=maxOf(bars.ui.dp(80),room-overviewHeight)
+        if(overviewHeight==meter.measuredHeight&&graphHeight==bars.measuredHeight)return
+        fun resize(view:View,height:Int){
+            if(view.measuredHeight==height)return
+            view.layoutParams.height=height
+            view.forceLayout()
+            var parent=view.parent
+            while(parent is View&&parent!==this){parent.forceLayout();parent=parent.parent}
         }
+        resize(meter,overviewHeight)
+        resize(bars,graphHeight)
+        super.onMeasure(widthMeasureSpec,heightMeasureSpec)
     }
 }
 internal class Front(app:MainActivity):Design(app) {
@@ -72,6 +79,12 @@ internal class Front(app:MainActivity):Design(app) {
     lateinit var body:LinearLayout
     private var manual:Boolean?=null
     private var themeStep="auto"
+    @Volatile var showChartExtrema=true
+        private set
+    fun saveChartExtrema(enabled:Boolean){
+        store.chartExtrema=enabled
+        showChartExtrema=enabled
+    }
     var live:((JSONObject)->Unit)?=null
     var refresh:(()->Unit)?=null
     var usageRefresh:((LocalDate)->Unit)?=null
@@ -100,6 +113,7 @@ internal class Front(app:MainActivity):Design(app) {
         io.execute {
             try {
                 migration.run(store)
+                showChartExtrema=store.chartExtrema
                 val pref=store.pref("acol.theme.preference")?.let { runCatching{JSONObject(it)}.getOrNull() }
                 main.post {
                     if(closed)return@post
@@ -155,7 +169,7 @@ internal class Front(app:MainActivity):Design(app) {
         for(i in listOf(0,1,3)){
             val col=box().apply {gravity=Gravity.CENTER;press {if(route.page.ordinal!=i)tab(i) else if(i==0)scroll.scrollTo(0,0) else scroll.smoothScrollTo(0,0)}}
             col.put(NavMark(app,i),21,21)
-            col.put(text(listOf("首页","记录","","设置")[i],10,muted,true).apply { gravity=Gravity.CENTER },15,-1,gap=2)
+            col.put(buttonText(listOf("首页","记录","","设置")[i],10,muted,true).apply { gravity=Gravity.CENTER },15,-1,gap=2)
             nav.addView(col,LinearLayout.LayoutParams(0,-1,1f).apply{if(i!=0)marginStart=dp(4)})
         }
         footer=object:LinearLayout(app){
@@ -261,7 +275,7 @@ internal class Front(app:MainActivity):Design(app) {
             when(page){
                 Page.ADVANCED->bar.put(action("恢复默认"){resetVotes()},37,82)
                 Page.MONITOR->bar.put(action("恢复默认"){confirm("恢复默认？"){write("reset_monitor_appearance")}},37,82)
-                Page.BATTERY->bar.put(action("历史记录"){open(Page.HISTORY)}.apply {background=outline(surface,10,hair);cssSize(13f)},36,74)
+                Page.BATTERY->bar.put(action("历史记录",size=13){open(Page.HISTORY)}.apply {background=outline(surface,10,hair)},36,74)
                 Page.SNAPSHOT->bar.put(dangerButton("删除"){deleteSnapshot(route.id)},36,58)
                 else->Unit
             }

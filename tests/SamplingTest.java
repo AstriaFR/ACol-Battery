@@ -152,18 +152,42 @@ public final class SamplingTest {
         check(ChargingLog.apply(r,null,"/vendor/",path->{throw new AssertionError("Read while unplugged");})==null);
         r.online=true;r.onlineKnown=false;
         check(ChargingLog.apply(r,null,"/vendor/",path->{throw new AssertionError("Read while power is unknown");})==null);
-        r.onlineKnown=true;AtomicInteger headerReads=new AtomicInteger();
+        r.onlineKnown=true;r.temp=30;AtomicInteger headerReads=new AtomicInteger();
         ChargingLog.Reader reader=path->{
-            if(path.endsWith("battery_log_head")){headerReads.incrementAndGet();return ",fv_mv,batt_full,mmi_chg";}
-            if(path.endsWith("battery_log_content"))return ",4490,1,1";
+            if(path.endsWith("battery_log_head")){headerReads.incrementAndGet();return ",fv_mv,batt_full,mmi_chg,batt_temp";}
+            if(path.endsWith("battery_log_content"))return ",4490,1,1,367";
             throw new AssertionError("Unexpected tail interface: "+path);
         };
         String[] header=ChargingLog.apply(r,null,"/vendor/",reader);
         check(r.full&&r.enabled&&r.vendorLogRead&&r.fv==4490&&headerReads.get()==1);
         ChargingLog.apply(r,header,"/vendor/",reader);check(headerReads.get()==1);
+        Core.Reading unplugged=new Core.Reading();unplugged.temp=30;unplugged.tempSource="bcc";
+        for(String invalid:new String[]{"","bad","2550"}){
+            ChargingLog.Sample sample=ChargingLog.sample(header,"/vendor/",path->",4490,1,1,"+invalid);
+            Core.preferBatteryLogTemperature(unplugged,sample.temperature());
+            check(unplugged.temp==30&&unplugged.tempSource.equals("bcc"));
+        }
+        ChargingLog.Sample sample=ChargingLog.sample(header,"/vendor/",reader);
+        Core.preferBatteryLogTemperature(unplugged,sample.temperature());
+        sample.applyCharging(unplugged);
+        check(unplugged.temp==36.7&&unplugged.tempSource.equals("batt_temp")&&!unplugged.full&&!unplugged.vendorLogRead);
+        Core.preferBatteryLogTemperature(r,sample.temperature());
+        check(r.temp==36.7&&r.tempSource.equals("batt_temp")&&r.full&&r.vendorLogRead);
         ChargingLog.apply(r,new String[]{"stale"},"/vendor/",reader);check(r.full&&headerReads.get()==2);
         r=electrical(0);ChargingLog.apply(r,null,"/vendor/",path->{throw new java.io.IOException("missing vendor interface");});
         check(!r.full&&!r.enabled&&!r.vendorLogRead&&!Core.finite(r.fv)&&r.error.isEmpty());
+        // A usable protocol does not depend on tail detection or acceleration.
+        ChargingLog.Sample charging=ChargingLog.sample(null,"/vendor/",path->
+            path.endsWith("_head")?"batt_temp, charge_type":"380, 14");
+        charging.applyCharging(r);
+        check("SUPERVOOC".equals(r.chargingProtocol)&&!r.vendorLogRead);
+        r.online=false;charging.applyCharging(r);check(r.chargingProtocol==null);
+        r.online=true;r.onlineKnown=false;charging.applyCharging(r);check(r.chargingProtocol==null);
+        r.onlineKnown=true;
+        for(String type:new String[]{"0","-1","16","bad",""}){
+            ChargingLog.sample(null,"/vendor/",path->path.endsWith("_head")?"charge_type":type).applyCharging(r);
+            check(r.chargingProtocol==null);
+        }
     }
 
     static void powerInputFallback()throws Exception{
@@ -352,7 +376,51 @@ public final class SamplingTest {
             check(MemoryStats.parse(invalid)==null);
     }
 
+    static void monitorSize()throws Exception{
+        for(int size=50;size<=200;size+=5){
+            MonitorAppearance selected=MonitorAppearance.parse(MonitorAppearance.DEFAULT.values().put(15,size));
+            check(selected.sizePercent==size);
+            check(MonitorAppearance.load(selected.appearanceValues().toString(),false).sizePercent==size);
+        }
+        for(int size:new int[]{45,49,51,199,201,205}){
+            try{
+                MonitorAppearance.parse(MonitorAppearance.DEFAULT.values().put(15,size));
+                throw new AssertionError("Accepted invalid monitor size: "+size);
+            }catch(IllegalArgumentException expected){}
+        }
+    }
+
+    static void monitorTint()throws Exception{
+        String black="    DarkIconDispatcher: \n      mIconTint: 0xe6000000\n      mContrastTint: 0xccffffff\n      mDarkIntensity: 1.0f\n      mTintAreas: ";
+        check(MonitorTint.statusBlack(black+"[]\n",400,200));
+        check(!MonitorTint.statusBlack(black.replace("0xe6000000","0xffffffff")+"[]",400,200));
+        check(!MonitorTint.statusBlack(black+"[Rect(0, 0 - 500, 96)]",400,200));
+        check(MonitorTint.statusBlack(black+"[Rect(0, 0 - 50, 96), Rect(200, 0 - 501, 100)]",400,200));
+        check(!MonitorTint.statusBlack(black+"[Rect(0, 1 - 800, 100)]",400,200));
+        for(String unknown:new String[]{"Permission denied",black,black+"[invalid]",black+"[]\n"+black+"[]",
+                black.replace("0xe6000000","0x00000000")+"[]",black+"[Rect(0, 0 - 9999999999999, 96)]"})
+            check(MonitorTint.statusBlack(unknown,400,200)==null);
+
+        MonitorAppearance manual=MonitorAppearance.DEFAULT;
+        MonitorAppearance auto=MonitorAppearance.parse(manual.values().put(13,1));
+        AtomicBoolean theme=new AtomicBoolean(false);
+        AtomicReference<Boolean> status=new AtomicReference<>(true);
+        java.util.concurrent.Semaphore redraws=new java.util.concurrent.Semaphore(0);
+        try(MonitorTint tint=new MonitorTint((x,w)->status.get(),theme::get,redraws::release)){
+            tint.blackText(auto,400,200);
+            check(redraws.tryAcquire(3,java.util.concurrent.TimeUnit.SECONDS)&&tint.blackText(auto,400,200));
+            status.set(null); // Dropping the source must drop its old color, even without a broadcast.
+            check(redraws.tryAcquire(3,java.util.concurrent.TimeUnit.SECONDS)&&!tint.blackText(auto,400,200));
+            theme.set(true);
+            check(redraws.tryAcquire(3,java.util.concurrent.TimeUnit.SECONDS)&&tint.blackText(auto,400,200));
+            check(tint.blackText(manual,400,200)==manual.blackText);
+            theme.set(false);status.set(false);
+            check(!redraws.tryAcquire(750,java.util.concurrent.TimeUnit.MILLISECONDS));
+        }
+    }
+
     public static void main(String[] args)throws Exception{
+        monitorSize();monitorTint();
         reuseGameCharge();chargeTail();electricalTail();resumeAfterTail();optionalChargingLog();
         screenFallback();powerInputFallback();systemPowerFallback();usageCaptureCadence();
         alternateBatteryAndGaugeFallback();performanceAndMemoryMetrics();

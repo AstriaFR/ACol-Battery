@@ -1,0 +1,29 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="121dp" android:height="32dp"
+    android:viewportWidth="121" android:viewportHeight="32">
+    <!-- The launcher mark supplies the initial A. The remaining strokes share a 1:7 lean. -->
+    <path android:fillColor="#123F37"
+        android:pathData="M26.5,3 L22.4,9 H13.5 C10.6,9 9.2,10.2 8.7,13.1 L8,18 C7.6,20.9 8.8,22 11.7,22 H23.2 L19.1,28 H10 C2.6,28 -0.2,24.2 0.8,17.2 L1.5,12.9 C2.4,6.5 6.1,3 13.5,3 Z"/>
+    <path android:fillColor="#123F37" android:fillType="evenOdd"
+        android:pathData="M34.1,9 H39.9 C45,9 47.9,12.1 47.2,17.1 L46.7,20.5 C46,25.3 42.5,28 37.5,28 H31.5 C26.2,28 23.5,24.9 24.2,20 L24.7,16.6 C25.4,11.7 28.8,9 34.1,9 Z
+        M34.5,14.2 C32.7,14.2 31.7,15.2 31.4,16.9 L31,20 C30.7,21.8 31.6,22.8 33.4,22.8 H37.1 C38.9,22.8 39.9,21.9 40.2,20 L40.6,17.1 C40.9,15.2 40,14.2 38.2,14.2 Z"/>
+    <path android:fillColor="#123F37"
+        android:pathData="M51.9,3 H58.9 L56.3,21.2 Q56.1,22.6 57.7,22.6 H61 L57.3,28 H54.8 Q48,28 48.9,21.8 Z"/>
+    <group android:translateX="4">
+    <!-- 电 -->
+    <path android:fillColor="#123F37" android:fillType="evenOdd"
+        android:pathData="M65.5,6.8 H87.6 L85.5,21.6 H75.8 L75.5,23.7 Q75.3,25.1 76.9,25.1 H84 L87.4,22.2 L86.9,25.9 L84.2,28.2 H75.7 Q71.4,28.2 72,24.1 L72.3,21.6 H63.4 Z
+        M68.5,9.8 L68.1,12.7 H73.6 L74,9.8 Z M77.5,9.8 L77.1,12.7 H83.4 L83.8,9.8 Z
+        M67.7,15.6 L67.3,18.6 H72.7 L73.2,15.6 Z M76.7,15.6 L76.2,18.6 H82.5 L83,15.6 Z"/>
+    <path android:fillColor="#123F37" android:pathData="M75,3 H78.5 L77.8,7.3 H74.3 Z"/>
+    </group>
+    <group android:translateX="5">
+    <!-- 池 -->
+    <path android:fillColor="#123F37"
+        android:pathData="M92.2,3.7 L97.3,6 L96.8,9.5 L91.7,7.2 Z M90.6,10.8 L95.7,13.1 L95.2,16.6 L90.1,14.3 Z
+        M92.7,18.8 H96.3 L91.4,28 H87.6 Z
+        M99.4,5.8 H102.8 L100.3,23.5 Q100.1,25 101.7,25 H110.8 L114.4,21.9 L113.8,25.8 L111.1,28.2 H100.4 Q96.1,28.2 96.7,24.1 Z
+        M105.9,3 H109.3 L106.5,22.5 H103.1 Z
+        M96.8,12.6 L115.5,7.2 L114.1,17.4 L111.2,20 H108.4 L108.9,17 H110.9 L111.6,11.6 L96.3,16 Z"/>
+    </group>
+</vector>

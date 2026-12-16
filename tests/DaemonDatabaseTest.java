@@ -126,12 +126,25 @@ public final class DaemonDatabaseTest {
         Main logged=open(logDir,"boot-a");
         try{
             logged.normalTrack.state=1;Core.Reading observed=reading(10000,5000,true);Core.applyTail(observed,4490,0,1);
+            observed.chargingProtocol="DCP";
             logged.recorder.begin(logged.normalTrack,observed);loggedId=logged.normalTrack.session;check(logged.normalTrack.fullGate.vendorLogSeen);
+            check("DCP".equals(logged.store.detailRecord(loggedId).getString("charging_protocol")));
+            Core.Reading negotiated=reading(11000,5001,true);negotiated.chargingProtocol="UFCS";
+            logged.recorder.observeProtocol(logged.normalTrack,negotiated);
         }finally{release(logged);}
         Main restored=open(logDir,"boot-a");
         try{
             restored.recorder.recover(restored.normalTrack,reading(12000,5001,true));
             check(restored.normalTrack.session==loggedId&&restored.normalTrack.fullGate.vendorLogSeen&&restored.normalTrack.fullGate.electricalDuration()==600000);
+            check("UFCS".equals(restored.store.detailRecord(loggedId).getString("charging_protocol")));
+            Core.Reading changed=reading(13000,5200,true);changed.chargingProtocol="USB PD PPS";
+            restored.recorder.append(restored.normalTrack,changed);
+            restored.recorder.append(restored.normalTrack,reading(14000,5300,false));
+            restored.recorder.finish(restored.normalTrack,"unplugged");
+            check("USB PD PPS".equals(restored.store.detailRecord(loggedId).getString("charging_protocol")));
+            restored.normalTrack.state=0;
+            restored.recorder.begin(restored.normalTrack,reading(15000,5300,false));
+            check(restored.store.detailRecord(restored.normalTrack.session).isNull("charging_protocol"));
         }finally{release(restored);}
     }
 
@@ -306,8 +319,10 @@ public final class DaemonDatabaseTest {
             long base=SystemClock.elapsedRealtime()+10000;
             Core.Reading first=reading(base,5000,true);m.recorder.begin(m.normalTrack,first);m.normalTrack.sampling.sampled(1,base);m.collectGame(first,false,base);
             long charge=m.normalTrack.session,game=m.gameTrack.session;
-            Core.Reading cached=reading(base+1600,5000,true);cached.current=-350;
+            Core.Reading cached=reading(base+1600,5000,true);cached.current=-350;cached.chargingProtocol="SUPERVOOC";
             m.collectGame(cached,false,cached.elapsed);m.collectStable(null,false,base+2000);
+            check("SUPERVOOC".equals(m.store.detailRecord(charge).getString("charging_protocol")));
+            check(m.store.detailRecord(game).isNull("charging_protocol"));
             check(m.normalTrack.previous==cached&&m.gameTrack.previous==cached&&m.normalTrack.sampling.next==base+4000&&m.gameTrack.sampling.next==base+2100);
             check(scalar(m,"SELECT COUNT(*) FROM samples WHERE session="+charge)==2&&scalar(m,"SELECT COUNT(*) FROM samples WHERE session="+game)==2);
         }finally{release(m);}
@@ -339,11 +354,13 @@ public final class DaemonDatabaseTest {
             long perfNext=m.performanceCadence.next;
             save(m,gameSettings(3,5));check(m.normalTrack.session==id&&m.performanceCadence.next==perfNext&&m.gameTrack.sampling.next==now+3000);
             save(m,new JSONArray("[5,30,560,1,300,450,50,60,2,15,3,1,2]"));check(m.settings.getInt("performanceSeconds")==5);
-            m.db.execSQL("ALTER TABLE sessions DROP COLUMN performance_seconds");m.db.setVersion(10);
+            m.db.execSQL("ALTER TABLE sessions DROP COLUMN performance_seconds");
+            m.db.execSQL("ALTER TABLE sessions DROP COLUMN charging_protocol");m.db.setVersion(10);
         }finally{release(m);}
         m=open(directory,"game-test");
         try{
             check(m.settings.getInt("performanceSeconds")==5&&!m.settings.getBoolean("gaugeIntervalOverride")&&scalar(m,"SELECT performance_seconds FROM sessions WHERE fast_seconds>0")==3);
+            check(scalar(m,"SELECT COUNT(*) FROM sessions WHERE charging_protocol IS NOT NULL")==0);
             check(!m.cellProfile.doubleCellCurrent);
         }finally{release(m);}
     }

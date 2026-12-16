@@ -33,6 +33,9 @@ public final class DaemonBridgeTest {
         }catch(IOException expected){check("stop failed".equals(expected.getMessage()));}
 
         String client=AppBridge.ROOT+"bin/curve-client ";
+        check(Arrays.equals(AppBridge.parse(client+"set_charge_thermal temperature 0"),
+            new String[]{"api","set_charge_thermal","temperature","0"}));
+        rejected(client+"set_charge_thermal temperature 2");
         check(Arrays.equals(AppBridge.parse(client+"default_settings"),new String[]{"api","default_settings"}));
         check(AppBridge.parse(client+"reset_settings")[1].equals("reset_settings"));
         rejected(client+"reset_settings 1");
@@ -130,7 +133,7 @@ public final class DaemonBridgeTest {
         ForceState input=new ForceState(false,0),battery=new ForceState(true,1600);
         class Driver implements Pd20W.Driver {
             final EnumMap<Node,ForceState> values=new EnumMap<>(Node.class);
-            boolean missing,failApply,failRestore;
+            boolean missing,failApply,failRestore,failDefault;
             int writes;
             Driver(){values.put(Node.WIRED_ICL,input);values.put(Node.WIRED_FCC,battery);}
             public ForceState read(Node node,boolean preflight)throws IOException{
@@ -140,6 +143,7 @@ public final class DaemonBridgeTest {
             public void write(Node node,ForceState value)throws IOException{
                 writes++;
                 if(failRestore&&node==Node.WIRED_FCC&&value.matches(battery))throw new IOException("restore failed");
+                if(failDefault&&node==Node.WIRED_FCC&&!value.active)throw new IOException("release failed");
                 values.put(node,value);
                 if(failApply&&node==Node.WIRED_FCC&&value.value==4400)throw new IOException("readback failed");
             }
@@ -160,14 +164,29 @@ public final class DaemonBridgeTest {
             Pd20W restarted=new Pd20W(path.toFile(),"boot-a",driver);
             check(restarted.ownsWiredVotes()&&!restarted.snapshot(1).getBoolean("available"));
             driver.failApply=false;driver.failRestore=false;
-            restarted.observe(1000,false,50);
+            restarted.observe(1000,false,50,()->{throw new AssertionError("rollback cleared saved values");});
             check(!restarted.ownsWiredVotes()&&driver.values.get(Node.WIRED_FCC).matches(battery));
             restarted.enable(1,true,89);
             check(restarted.snapshot(1).getBoolean("enabled")&&driver.values.get(Node.WIRED_FCC).matches(new ForceState(true,4400)));
-            restarted.observe(2000,false,90);
+            restarted.observe(2000,false,90,()->{throw new AssertionError("offline reset");});
             check(restarted.snapshot(1).getBoolean("enabled"));
-            restarted.observe(3000,true,90);
-            check(!restarted.snapshot(1).getBoolean("enabled")&&driver.values.get(Node.WIRED_ICL).matches(input)&&driver.values.get(Node.WIRED_FCC).matches(battery));
+            restarted.observe(3000,true,90,()->{throw new IOException("save failed");});
+            check(restarted.ownsWiredVotes()&&driver.values.get(Node.WIRED_FCC).active&&driver.values.get(Node.WIRED_ICL).active);
+            Pd20W finishing=new Pd20W(path.toFile(),"boot-a",driver);
+            int[] clears={0};
+            driver.failDefault=true;
+            finishing.observe(4000,true,90,()->clears[0]++);
+            check(clears[0]==1&&finishing.ownsWiredVotes()&&driver.values.get(Node.WIRED_FCC).active&&!driver.values.get(Node.WIRED_ICL).active);
+            driver.failDefault=false;
+            finishing.observe(5000,true,90,()->clears[0]++);
+            check(clears[0]==2&&finishing.ownsWiredVotes()&&!finishing.snapshot(1).getBoolean("enabled"));
+            check(!driver.values.get(Node.WIRED_ICL).active&&!driver.values.get(Node.WIRED_FCC).active);
+            finishing.close();
+            restarted=new Pd20W(path.toFile(),"boot-a",driver);
+            restarted.observe(6000,null,90,()->{throw new AssertionError("cleared twice");});
+            check(restarted.ownsWiredVotes()&&!driver.values.get(Node.WIRED_FCC).active);
+            restarted.observe(7000,false,90,()->{throw new AssertionError("cleared after unplug");});
+            check(!restarted.ownsWiredVotes()&&driver.values.get(Node.WIRED_ICL).matches(input)&&driver.values.get(Node.WIRED_FCC).matches(battery));
             restarted.enable(2,true,89);
             check(driver.values.get(Node.WIRED_ICL).matches(new ForceState(true,2200))&&driver.values.get(Node.WIRED_FCC).matches(new ForceState(true,2200)));
             restarted.disable();

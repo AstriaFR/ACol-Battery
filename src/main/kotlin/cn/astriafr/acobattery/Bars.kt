@@ -9,6 +9,8 @@ import android.view.animation.AccelerateDecelerateInterpolator
 import kotlin.math.*
 
 internal class Bars(val ui:Front,private val select:(Int)->Unit):View(ui.app){
+    var dashboard=false
+    private var barFill:LinearGradient?=null
     var picked=-1
     var detailOpen=false
     var inspect:((Int)->Unit)?=null
@@ -122,17 +124,26 @@ internal class Bars(val ui:Front,private val select:(Int)->Unit):View(ui.app){
         removeCallbacks(hold);cancelAnimation();super.onDetachedFromWindow()
     }
 
+    override fun onSizeChanged(w:Int,h:Int,oldw:Int,oldh:Int){
+        super.onSizeChanged(w,h,oldw,oldh)
+        if(dashboard&&h>33*ui.unit){
+            barFill=LinearGradient(0f,9*ui.unit,0f,h-24*ui.unit,
+                ui.mint,color(if(ui.dark)"388D7C" else "51B89F"),Shader.TileMode.CLAMP)
+        }
+    }
+
     override fun onDraw(c:Canvas){
         val current=page?:return
         val axis=captionPage?:current
         val w=plotWidth
-        val base=height-ui.unit*(if(current.size==7)49 else 30)
+        val base=height-ui.unit*(when{dashboard->24;current.size==7->49;else->30})
         val top=ui.unit*(if(current.size==24)9 else 23)
         val tone=(ui.muted and 0xffffff) or ((255*opacity).roundToInt() shl 24)
-        paint.strokeWidth=ui.unit*.9f;paint.pathEffect=grid
+        paint.strokeWidth=ui.unit*if(dashboard).7f else .9f;paint.pathEffect=grid
         paint.textSize=ui.unit*10;paint.textAlign=Paint.Align.RIGHT
         for(i in 0..3){
             val y=top+(base-top)*i/3
+            if(dashboard&&i==3)paint.pathEffect=null
             paint.color=ui.hair
             c.drawLine(0f,y,w,y,paint)
             paint.color=tone;c.drawText(axis.labels[i],width-3*ui.unit,y+ui.unit*3,paint)
@@ -161,7 +172,7 @@ internal class Bars(val ui:Front,private val select:(Int)->Unit):View(ui.app){
         val step=plotWidth/plot.size
         val radius=min(step*.29f,ui.unit*3)
         paint.pathEffect=grid;paint.color=ui.hair
-        for(i in plot.values.indices)if(plot.size!=24||i%3==0||i==23){
+        if(!dashboard)for(i in plot.values.indices)if(plot.size!=24||i%3==0||i==23){
             val x=step*(i+.5f)
             c.drawLine(x,top,x,base,paint)
         }
@@ -175,10 +186,15 @@ internal class Bars(val ui:Front,private val select:(Int)->Unit):View(ui.app){
             val value=plot.values[i]
             if(value<=0)continue
             val h=(value/plot.maximum).coerceAtMost(1f)*(base-top)
-            val r=step*.29f
+            val r=step*if(dashboard).32f else .29f
             val y=base-max(h,1f)
             paint.color=plot.color?:if(plot.stacks.isNotEmpty())ui.rankColor(3) else if(i==selected)ui.mint else (ui.mint and 0xFFFFFF) or 0xC2000000.toInt()
+            if(dashboard&&i!=selected){
+                paint.alpha=255
+                paint.shader=barFill
+            }
             c.drawRoundRect(x-r,y,x+r,base,radius,radius,paint)
+            if(dashboard)paint.shader=null
             if(plot.stacks.isNotEmpty()){
                 c.save();clip.rewind();clip.addRoundRect(x-r,y,x+r,base,radius,radius,Path.Direction.CW);c.clipPath(clip)
                 var bottom=base

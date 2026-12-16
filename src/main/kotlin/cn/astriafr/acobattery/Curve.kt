@@ -11,7 +11,7 @@ internal data class Signal(val key:String,val index:Int,val name:String,val unit
 internal val batterySignals=listOf(
     Signal("pct",2,"系统电量","%",0),Signal("rm",1,"剩余容量","mAh",0),
     Signal("voltage",4,"电压","mV"),Signal("current",3,"电流","mA",0),Signal("power",5,"功率","W",2),
-    Signal("temp",10,"温度","℃"),Signal("energy",11,"剩余能量","Wh",2),Signal("ram",14,"内存","GB",2)
+    Signal("temp",10,"电池温度","℃"),Signal("energy",11,"剩余能量","Wh",2),Signal("ram",14,"内存","GB",2)
 )
 internal fun performanceSignals(meta:JSONObject?)=buildList {
     add(Signal("fps",1,"帧率","FPS"))
@@ -49,7 +49,6 @@ internal class Curve(val ui:Front,val signals:List<Signal>,val kind:String,val t
     }
     val captions=signals.map{when{
         it.key=="power"&&kind=="discharge"->"功耗"
-        it.key=="temp"&&kind=="charge"->"温度"
         else->axisNames[it.key]?:it.name
     }}
     val labels=Array(signals.size){""}
@@ -243,6 +242,7 @@ internal class Curve(val ui:Front,val signals:List<Signal>,val kind:String,val t
         override fun dot(x:Double,y:Double){dots[index].add(PointF(x(x),y(y)))}
     }
     private val trace=CurveTrace(sink)
+    private val extrema=if(!history&&ui.showChartExtrema)CurveExtrema(this) else null
     private val validPath=BooleanArray(signals.size)
     private var cachedTop=0f;private var cachedBottom=0f
     private var cachedReverse=false
@@ -407,7 +407,9 @@ internal class Curve(val ui:Front,val signals:List<Signal>,val kind:String,val t
                 sink.path=path;sink.index=i
                 sink.yScale=-100.0*(bottom-top)/((hi-lo)*(high[i]-low[i]))
                 sink.yOffset=ordinate(0f)-low[i]*sink.yScale
-                trace.draw(rows,first,last,s.index,s.key,s.unit=="℃",kind=="discharge",gapMask,screen)
+                trace.draw(rows,first,last,s.index,s.key,s.unit=="℃",kind=="discharge",gapMask,screen,
+                    extrema?.begin(i,from,until))
+                extrema?.bind(i,sink.xScale,sink.xOffset,sink.yScale,sink.yOffset)
                 validPath[i]=true
             }
             c.drawPath(path,pen)
@@ -418,6 +420,7 @@ internal class Curve(val ui:Front,val signals:List<Signal>,val kind:String,val t
             }
         }
         c.restore()
+        extrema?.draw(c,left,right,top,bottom)
         if(cursor in rows.indices){
             markerX=x(rows[cursor][0]).coerceIn(left,right)
             inspection.render(c,markerX,top,bottom,width)
@@ -475,6 +478,19 @@ internal class Curve(val ui:Front,val signals:List<Signal>,val kind:String,val t
         return true
     }
     override fun performClick():Boolean{super.performClick();return true}
+}
+
+private fun Design.styleFollow(button:TextView,kind:String,on:Boolean,wide:Boolean=false){
+    val accent=recordAccent(kind)
+    val fill=when{
+        !on->surface
+        kind!="charge"->(accent and 0xffffff) or (if(dark)0x38000000 else 0x20000000)
+        wide->tint
+        else->color(if(dark)"193D2D" else "D9F1E9")
+    }
+    button.isSelected=on
+    button.setTextColor(if(on)accent else ink)
+    button.background=if(wide)outline(fill,8,hair) else if(on)round(fill,9) else null
 }
 
 internal fun Front.plot(rows:List<DoubleArray>,signals:List<Signal>,kind:String,export:(()->Unit)?=null,active:Boolean=false,container:LinearLayout=body,clock:(Long)->String):Curve {
@@ -548,9 +564,7 @@ internal fun Front.plot(rows:List<DoubleArray>,signals:List<Signal>,kind:String,
                     setPadding(dp(7),0,dp(7),0)
                     put(CheckIcon(chart.ui),13,13)
                     put(Space(app),1,4)
-                    put(text(chart.captions.getOrNull(i)?:"息屏投影",11,tone,true).apply{
-                        maxLines=1;ellipsize=android.text.TextUtils.TruncateAt.END
-                    },-2,0,1f)
+                    put(buttonText(chart.captions.getOrNull(i)?:"息屏投影",11,tone,true),-1,0,1f)
                     put(text("",10,tone).apply{letterSpacing=-.015f;gravity=Gravity.END or Gravity.CENTER_VERTICAL},-2,-2)
                     press {
                         if(!selected.add(keys[i])){selected.remove(keys[i]);if(chart.axis==i)chart.axis=-1}
@@ -576,16 +590,17 @@ internal fun Front.plot(rows:List<DoubleArray>,signals:List<Signal>,kind:String,
         if(actions.childCount>0)actions.put(View(app).apply{setBackgroundColor(hair)},13,1)
         val dense=active&&(kind=="game"||kind=="charge")
         val w=if(label.length==4)if(dense)54 else 60 else if(dense)34 else 39
-        return actions.put(text(label,11,ink,true).apply{
+        return actions.put(buttonText(label,11,ink,true).apply{
             gravity=Gravity.CENTER
-            setSingleLine()
             press(click)
         },32,w).also{if(label!="反向"&&label!="导出")toolbar.add(it)}
     }
     var follow:TextView?=null
     fun following(on:Boolean){
-        follow?.update(if(on)"实时跟随" else "回到实时")
-        follow?.highlight(on)
+        follow?.let{
+            it.update(if(on)"实时跟随" else "回到实时")
+            styleFollow(it,kind,on)
+        }
     }
     if(active){
         follow=tool("实时跟随"){following(chart.toggleFollow())}
@@ -603,7 +618,7 @@ internal fun Front.plot(rows:List<DoubleArray>,signals:List<Signal>,kind:String,
     }
     if(export!=null)tool("导出",export)
     tool("复位"){chart.reset();if(active)following(true)}
-    tool("横屏全屏"){if(!expanded)expandPlot(chart,title,toolbar,cells,normalHeight)}
+    tool("横屏全屏"){if(!expanded)expandPlot(chart,title,toolbar,cells,normalHeight,follow)}
     chart.onRange=::paintLegend
     chart.update(rows,selected)
     if(battery)request("settings"){packet->
@@ -687,7 +702,7 @@ private fun Front.plotHeader(title:TextView,tools:LinearLayout,cells:List<Linear
 }
 
 // Rotate the plot only. Keep the Activity, watch and current zoom alive.
-private fun Front.expandPlot(chart:Curve,heading:String,toolbar:List<TextView>,cells:List<LinearLayout>,height:Int){
+private fun Front.expandPlot(chart:Curve,heading:String,toolbar:List<TextView>,cells:List<LinearLayout>,height:Int,follow:TextView?){
     chart.clearPoint()
     val host=chart.parent as LinearLayout
     val pos=host.indexOfChild(chart)
@@ -703,14 +718,16 @@ private fun Front.expandPlot(chart:Curve,heading:String,toolbar:List<TextView>,c
     for(button in toolbar){
         tools.put(Space(app),1,5)
         val exit=button.text=="横屏全屏"
-        val copy=tools.put(action(if(exit)"退出" else button.text.toString()){
+        val copy=tools.put(action(if(exit)"退出" else button.text.toString(),size=10){
             if(exit)dlg.dismiss() else button.performClick()
-        }.apply{cssSize(10f);background=outline(if(button.text=="实时跟随")tint else surface,8,hair)},28,-2)
+        }.apply{background=outline(surface,8,hair)},28,-2)
+        if(button===follow)styleFollow(copy,chart.kind,button.isSelected,true)
         if(!exit)mirrors+=button to copy
     }
     val sync=ViewTreeObserver.OnPreDrawListener{
         for((button,copy) in mirrors)if(copy.text!=button.text){
-            copy.update(button.text.toString());copy.background=outline(if(button.text=="实时跟随")tint else surface,8,hair)
+            copy.update(button.text.toString())
+            if(button===follow)styleFollow(copy,chart.kind,button.isSelected,true)
         }
         true
     }

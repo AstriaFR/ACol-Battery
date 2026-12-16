@@ -2,57 +2,151 @@ package cn.astriafr.acobattery
 
 import android.graphics.*
 import android.graphics.drawable.GradientDrawable
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
+import android.text.style.RelativeSizeSpan
 import android.view.*
 import android.widget.*
 import java.time.*
 import kotlin.math.*
 
-internal val Design.brandFont:Typeface? get()=brandFonts.getOrPut(app.assets){
-    fun font(path:String)=android.graphics.fonts.FontFamily.Builder(android.graphics.fonts.Font.Builder(app.assets,"branding/$path").setWeight(700).build()).build()
-    runCatching { Typeface.CustomFallbackBuilder(font("acol-brand.ttf")).addCustomFallback(font("acol-cjk.otf")).setStyle(android.graphics.fonts.FontStyle(700,0)).build() }.getOrNull()
+/** The launcher A and the custom Col 电池 paths share an optical baseline. */
+private class HomeWordmark(private val ui:Design):View(ui.app){
+    private val mark=requireNotNull(context.getDrawable(R.drawable.acol_mark))
+    private val tail=requireNotNull(context.getDrawable(R.drawable.acol_wordmark_tail)).mutate()
+    init{
+        contentDescription="ACol 电池"
+        if(ui.dark)tail.setTint(color("D8F8EA"))
+    }
+    override fun onSizeChanged(w:Int,h:Int,oldw:Int,oldh:Int){
+        val scale=minOf(ui.unit,w/154f,h/32f)
+        val top=(h-32*scale)/2
+        // The 108-unit adaptive icon has a transparent safe zone around its 51 × 43 mark.
+        fun x(n:Int)=(scale*n).roundToInt()
+        fun y(n:Int)=(top+scale*n).roundToInt()
+        mark.setBounds(x(-16),y(-15),x(48),y(49))
+        tail.setBounds(x(33),y(0),x(154),y(32))
+    }
+    override fun onDraw(canvas:Canvas){
+        mark.draw(canvas)
+        tail.draw(canvas)
+    }
 }
-private val brandFonts=java.util.WeakHashMap<android.content.res.AssetManager,Typeface?>()
+
+private fun Front.homeLink(label:String,click:()->Unit)=box(true).apply{
+    gravity=Gravity.CENTER
+    background=outline(surface,12,if(dark)color("284638") else color("D5EAE2"))
+    setPadding(dp(5),0,dp(5),0)
+    put(buttonText(label,12,mint,true).apply{gravity=Gravity.CENTER},-1,0,1f)
+    put(NavMark(app,5).apply{tone=mint;rotation=90f},18,18)
+    contentDescription=label
+    press(click)
+}
 
 internal fun Front.homePage(){
     mode=5
-    val names=listOf("百分比","电量 · mAh","电流","电压","温度","功耗")
-    val units=listOf("%","","mA","V","℃","W")
-    val digits=ArrayList<TextView>()
-    val suffix=ArrayList<TextView>()
-    val valueColor=if(dark)ink else color("182D23")
+    val gauge=HomeBatteryGauge(this)
+    lateinit var current:TextView
+    lateinit var powerLabel:TextView
+    lateinit var powerValue:TextView
+    lateinit var voltage:TextView
+    lateinit var temperature:TextView
     lateinit var warning:TextView
-    body.card(0){
-        setPadding(px(16.86f),px(26.41f),px(16.86f),px(18.86f))
-        background=GradientDrawable(GradientDrawable.Orientation.TL_BR,if(dark)intArrayOf(paper,paper) else intArrayOf(color("EDF8F1"),color("FBFEFC"),Color.WHITE)).apply {
-            setStroke(dp(1),color(if(dark)"214A32" else "CDE6D8"));cornerRadius=dp(18).toFloat()
+    lateinit var energy:TextView
+    lateinit var screen:TextView
+    lateinit var showEstimates:(Boolean)->Unit
+    val flowIcons=ArrayList<SummaryIcon>(2)
+    fun cardFill(charging:Boolean):GradientDrawable{
+        val shades=when{
+            charging&&dark->intArrayOf(color("102A20"),color("0B1814"),surface)
+            charging->intArrayOf(color("E6F8F0"),color("F5FCF9"),surface)
+            dark->intArrayOf(color("12191D"),color("0D1214"),surface)
+            else->intArrayOf(color("F5F8FB"),color("FCFDFE"),surface)
         }
+        return GradientDrawable(GradientDrawable.Orientation.TL_BR,shades).apply {
+            setStroke(dp(1),if(charging)color(if(dark)"214A32" else "CDE6D8") else hair)
+            cornerRadius=dp(18).toFloat()
+        }
+    }
+    val neutral=cardFill(false)
+    val charging=cardFill(true)
+    val overviewCard=body.card(0){
+        background=neutral
+        setPadding(dp(16),dp(15),dp(16),dp(15))
         row{
-            val brand=text("ACol 电池",34,mint,true)
-            brand.letterSpacing=.009f
-            brand.setSingleLine()
-            brandFont?.let {brand.typeface=it}
-            brand.cssSize(34.2f)
-            put(brand,38,0,1f).layoutParams.height=px(37.62f)
-            put(action("电池信息"){open(Page.BATTERY)}.apply{cssSize(12f);setPadding(0,0,0,0)},35,72);put(Space(app),1,5)
+            put(HomeWordmark(this@homePage),36,0,1f)
+            put(homeLink("电池信息"){open(Page.BATTERY)},33,82)
         }
-        space(29)
-        repeat(2){r->
-            if(r>0)space(20)
-            row {
-                for(i in r*3..r*3+2){
-                    if(i%3!=0)put(View(app).apply {setBackgroundColor(color(if(dark)"203126" else "DFECE4"))},48,1)
-                    val col=box()
-                    col.row {
-                        gravity=Gravity.CENTER
-                        digits+=put(text("—",22,valueColor,true).apply {cssSize(22.32f);letterSpacing=-.03136f;setSingleLine()},27,-2)
-                        suffix+=put(text(units[i],10,valueColor).apply {if(units[i].isNotBlank())setPadding(dp(3),0,0,0)},-2,-2)
-                    }
-                    col.put(text(names[i],9,if(dark)muted else color("64796E")).apply{gravity=Gravity.CENTER},14,gap=8)
-                    put(col,49,0,1f).layoutParams.height=px(48.3f)
+        val overview=put(box(true),132,gap=12)
+        (scroll as HomeScroll).overview=overview
+        overview.put(gauge,-1,0,.43f)
+        overview.put(Space(app),1,14)
+        val estimates=overview.put(box(),-1,0,.57f).apply{
+            visibility=View.GONE
+            background=round(color(if(dark)"102329" else "EAF5F5"),14)
+            setPadding(dp(13),0,dp(13),0)
+        }
+        val teal=color(if(dark)"79DACC" else "176F70")
+        fun estimate(mark:SummaryMark,name:String):TextView{
+            val block=estimates.put(box(),0,-1,1f)
+            block.gravity=Gravity.CENTER_VERTICAL
+            block.row{
+                put(SummaryIcon(this@homePage,mark,teal),14,14)
+                put(Space(app),1,5)
+                put(text(name,11,teal,true),16)
+            }
+            return block.put(summaryNumber(20),25,gap=2)
+        }
+        energy=estimate(SummaryMark.ENERGY,"估算剩余能量")
+        estimates.line().setBackgroundColor(color(if(dark)"264049" else "D1E7E7"))
+        screen=estimate(SummaryMark.SCREEN,"估算亮屏时长")
+        val readouts=overview.put(box(),-1,0,.57f)
+        val blocks=ArrayList<LinearLayout>(4)
+        fun LinearLayout.metric(mark:SummaryMark,name:String):TextView{
+            val block=put(box(),-1,0,1f)
+            blocks.add(block)
+            block.gravity=Gravity.CENTER_VERTICAL
+            block.put(box(true),16,-2).apply {
+                val icon=put(SummaryIcon(this@homePage,mark,mint),13,13)
+                if(mark==SummaryMark.CURRENT||mark==SummaryMark.POWER)flowIcons.add(icon)
+                put(Space(app),1,4)
+                val caption=put(text(name,11,muted),16,-2)
+                if(mark==SummaryMark.POWER)powerLabel=caption
+            }
+            return block.put(summaryNumber(20),26,gap=3)
+        }
+        val upper=readouts.put(box(true),0,-1,1f)
+        current=upper.metric(SummaryMark.CURRENT,"电流")
+        upper.put(Space(app),1,7)
+        powerValue=upper.metric(SummaryMark.POWER,"功耗")
+        val separator=readouts.line()
+        val lower=readouts.put(box(true),0,-1,1f)
+        voltage=lower.metric(SummaryMark.VOLTAGE,"电压")
+        lower.put(Space(app),1,7)
+        temperature=lower.metric(SummaryMark.TEMPERATURE,"电池温度")
+        // In discharge mode move the four existing fields into a single row below the gauge.
+        val footer=put(box(),gap=12).apply{visibility=View.GONE}
+        footer.line()
+        showEstimates={show->
+            if(show!=(estimates.visibility==View.VISIBLE)){
+                (readouts.parent as LinearLayout).removeView(readouts)
+                estimates.visibility=if(show)View.VISIBLE else View.GONE
+                footer.visibility=estimates.visibility
+                readouts.orientation=if(show)LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+                for(group in listOf(upper,lower)){
+                    group.layoutParams.width=if(show)0 else -1
+                    group.layoutParams.height=if(show)-1 else 0
                 }
+                separator.layoutParams.width=if(show)dp(7) else -1
+                separator.visibility=if(show)View.INVISIBLE else View.VISIBLE
+                blocks.forEach{it.gravity=if(show)Gravity.CENTER else Gravity.START or Gravity.CENTER_VERTICAL}
+                for(field in listOf(current,powerValue,voltage,temperature)){
+                    field.gravity=if(show)Gravity.CENTER else Gravity.START or Gravity.CENTER_VERTICAL
+                }
+                if(show)footer.put(readouts,46,gap=9) else overview.put(readouts,-1,0,.57f)
             }
         }
-        warning=label("",12,if(dark)danger else color("915915"))
+        warning=label("",12,if(dark)danger else color("915915"),gap=8)
         warning.visibility=View.GONE
     }
     val active=RecordTile(this)
@@ -65,34 +159,53 @@ internal fun Front.homePage(){
     live={packet->
         val s=packet.getJSONObject("status")
         val r=s.optJSONObject("reading")?:org.json.JSONObject()
+        val discharge=s.hasDischargeRecord
+        showEstimates(discharge)
+        if(discharge){
+            val knownCells=r.optInt("cellCount",s.optInt("cellCount"))>0
+            bindEstimates(energy,screen,DischargeEstimate(r,s.optBoolean("highDesignCapacity"),
+                packet.optDouble("screenOnAvgPower"),knownCells))
+        }
         val two=r.optInt("cellCount",s.optInt("cellCount"))==2
         val a=r.optDouble("cell1");val b=r.optDouble("cell2")
         val v=when{two&&a.isFinite()&&b.isFinite()->(a+b)/2;!two&&a.isFinite()->a;else->r.optDouble("voltage")}
         val ma=r.optDouble("displayCurrent",r.optDouble("current")*(if(two)2 else 1))
-        val power=r.optDouble("power")
-        digits[0].update(r.num("pct"));digits[1].update(if(r.optDouble("rm").isFinite())String.format(java.util.Locale.US,"%,d",r.optLong("rm")) else "—")
-        digits[2].update(if(abs(ma)>=1000)(abs(ma)/1000).f(2) else abs(ma).f())
-        suffix[2].update(if(abs(ma)>=1000)"A" else "mA")
-        digits[3].update((v/1000).f(2));digits[4].update(r.num("temp",1));digits[5].update(abs(power).f(2))
-        fun flow(i:Int,value:Double){
-            val tone=when{value>0->if(dark)mint else color("509B80");value<0->danger;else->valueColor}
-            if(digits[i].currentTextColor!=tone){digits[i].setTextColor(tone);suffix[i].setTextColor(tone)}
+        val watts=abs(r.optDouble("power"))
+        val connected=if(r.optBoolean("onlineKnown",true)&&!r.isNull("online"))r.optBoolean("online") else null
+        val state=HomePowerState.from(ma,connected,r.optBoolean("driverFull"))
+        gauge.bind(r.optDouble("pct"),r.optDouble("rm"),state)
+        val fill=if(state.mintBackground)charging else neutral
+        if(overviewCard.background!==fill)overviewCard.background=fill
+        val iconTone=when(state){
+            HomePowerState.DISCHARGING->homeCoral
+            HomePowerState.IDLE,HomePowerState.UNKNOWN->muted
+            else->mint
         }
-        flow(2,ma);flow(5,power)
+        flowIcons.forEach{it.tint(iconTone)}
+        val numberTone=if(state.mintBackground)color(if(dark)"86DDBA" else "0B6754") else ink
+        fun TextView.reading(value:Double,n:Int,unit:String,tone:Int=ink){
+            measurement(if(value.isFinite())value.f(n)+" "+unit else "—",tone,unit)
+        }
+        if(abs(ma)>=1000)current.reading(abs(ma)/1000,2,"A",numberTone)
+        else current.reading(abs(ma),0,"mA",numberTone)
+        powerLabel.update(state.powerLabel)
+        powerValue.reading(watts,if(watts>=100.0)1 else 2,"W",numberTone)
+        voltage.reading(v/1000,2,"V")
+        temperature.reading(r.optDouble("temp"),1,"℃")
         val issues=buildList {
             if(!s.optBoolean("recordingEnabled",true))add(s.optString("recordingProblem"))
             if(s.has("capabilities")){
                 val flags=s.getInt("capabilities")
-                if(flags and 1==0)add("休眠采样受限，不能保证深度休眠期间准时采样。")
-                if(flags and 2==0)add("电源检测可能延迟。")
-                if(flags and 4==0)add("唤醒锁不可用。")
+                if(flags and 1==0)add("休眠采样受限，不能保证深度休眠期间准时采样")
+                if(flags and 2==0)add("电源检测可能延迟")
+                if(flags and 4==0)add("唤醒锁不可用")
             }
-            if(!s.optBoolean("frameworkHealthy",true))add("系统服务已断开，后台正在自动恢复。")
-            if(!s.optBoolean("powerStateAvailable",true)||!r.optBoolean("onlineKnown",true))add("充电连接状态待确认，采样暂停并自动重试。")
-            if(s.optString("error").isNotEmpty())add("采样异常。")
-            if(r.optString("error").isNotEmpty())add("电池数据读取失败。")
-            if(s.optString("usageError").isNotEmpty()&&s.optInt("state")==0)add("应用统计暂不可用。")
-            if(!s.optBoolean("screenStateAvailable",true))add("屏幕状态暂不可用，等待状态恢复。")
+            if(!s.optBoolean("frameworkHealthy",true))add("系统服务已断开，后台正在自动恢复")
+            if(!s.optBoolean("powerStateAvailable",true)||!r.optBoolean("onlineKnown",true))add("充电连接状态待确认，采样暂停并自动重试")
+            if(s.optString("error").isNotEmpty())add("采样异常")
+            if(r.optString("error").isNotEmpty())add("电池数据读取失败")
+            if(s.optString("usageError").isNotEmpty()&&s.optInt("state")==0)add("应用统计暂不可用")
+            if(!s.optBoolean("screenStateAvailable",true))add("屏幕状态暂不可用，等待状态恢复")
             add(s.optString("readingRecoveryProblem"))
         }
         warning.update(issues.filter{it.isNotBlank()}.joinToString("\n"))
@@ -113,6 +226,24 @@ internal fun rounded(ms:Long):String {
     val m=(ms+30000)/60000
     return (if(m>=60)"${m/60}时" else "")+(if(m<60||m%60>0)"${m%60}分" else "")
 }
+private val usageDurationUnit=Regex("(?<=\\d)[时分]")
+private fun Design.styledUsageDuration(value:String):CharSequence {
+    val units=usageDurationUnit.findAll(value).toList()
+    if(units.isEmpty())return value
+    val formatted=android.text.SpannableStringBuilder()
+    var start=0
+    for(unit in units){
+        val i=unit.range.first
+        formatted.append(value,start,i).append('\u202F')
+        val unitStart=formatted.length
+        formatted.append(value[i])
+        formatted.setSpan(RelativeSizeSpan(.54f),unitStart,unitStart+1,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        formatted.setSpan(ForegroundColorSpan(muted),unitStart,unitStart+1,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        if(value.getOrNull(i+1)?.isDigit()==true)formatted.append('\u202F')
+        start=i+1
+    }
+    return formatted.append(value,start,value.length)
+}
 internal fun Front.usagePage()=usagePanel(false)
 private fun Front.usagePanel(home:Boolean){
     val zone=ZoneId.systemDefault()
@@ -124,17 +255,17 @@ private fun Front.usagePanel(home:Boolean){
         homeButton?.visibility=if(p==0&&pkg==null&&day==LocalDate.now(zone))View.GONE else View.VISIBLE
     }
     val title=text("",if(p==0)15 else 14,ink,false).apply{setSingleLine();ellipsize=android.text.TextUtils.TruncateAt.END}
-    val total=text("",when{home->22;p==0->24;else->28},ink,true)
+    val total=text("",when{home->29;p==0->24;else->28},ink,true)
     val sum=text("",14,muted)
     val days=text("",11,muted)
     val badge=text("",11,mint).apply{gravity=Gravity.CENTER;background=outline(tint,10,if(dark)hair else color("C2ECD9"))}
     val apps=box()
-    val hint=text("",if(home)13 else 12,muted)
+    val hint=text("",12,muted)
     var requestId=0
     var first=state.date
     lateinit var pager:BarPager<LocalDate,FrontStore.PeriodData>
     var info:FrontStore.PeriodData?=null
-    val remove=text(if(p==0)"删除当天数据" else "删除整周数据",11,danger).apply{gravity=Gravity.CENTER;visibility=View.GONE}
+    val remove=buttonText(if(p==0)"删除当天数据" else "删除整周数据",11,danger).apply{gravity=Gravity.CENTER;visibility=View.GONE}
     lateinit var graph:Bars
     var selectionTicket=0
     val byHour=mutableMapOf<Int,Pair<List<HourLine>,String>>()
@@ -172,6 +303,7 @@ private fun Front.usagePanel(home:Boolean){
         graph.picked=i;graph.invalidate()
         if(p==0)selectHour(i) else showDay(i)
     }
+    graph.dashboard=home
     graph.captions=listOf(title,badge,total,days,sum,hint,apps,remove)
     graph.inspect={i->
         if(p==0)inspect(i) else {
@@ -209,7 +341,7 @@ private fun Front.usagePanel(home:Boolean){
                         put(row,64)
                     }
                     if(offset+30<visible.size){
-                        val more=put(text("加载更多",14,mint),44)
+                        val more=put(buttonText("加载更多",14,mint),44)
                         more.press{removeView(more);append(offset+30)}
                     }
                 }
@@ -232,11 +364,12 @@ private fun Front.usagePanel(home:Boolean){
             })
             hint.update(when{home->"每日亮屏时长 · 长按小时查看应用";pkg!=null&&p==0->"左右滑动切页 · 当天应用时长";p==0->"左右滑动切页 · 长按小时查看应用";else->"左右滑动切页 · 短按查看，长按打开"})
             if(p==0){
-                total.update(if(!u.cached)"—" else rounded(u.bars.sum()))
+                val duration=if(!u.cached)"—" else rounded(u.bars.sum())
+                total.text=styledUsageDuration(duration)
                 if(!u.cached)hint.update("尚无已缓存的使用数据")
             }else{
                 val complete=data.complete
-                total.update(if(complete.isEmpty())"—" else rounded(complete.sumOf{u.bars[it]}/complete.size))
+                total.text=styledUsageDuration(if(complete.isEmpty())"—" else rounded(complete.sumOf{u.bars[it]}/complete.size))
                 days.update((if(complete.isEmpty())"" else complete.size.toString())+"日均")
                 sum.update("总计 "+if(!u.cached)"—" else rounded(u.bars.sum()))
                 data.known.minOrNull()?.let(::showDay)
@@ -263,22 +396,27 @@ private fun Front.usagePanel(home:Boolean){
         selected={start->state.date=start;state.follow=start==LocalDate.now(zone)}
     )
     body.card(0){
-        setPadding(px(if(home)14.86f else 16.86f),dp(17),px(if(home)14.86f else 16.86f),dp(if(home)13 else 16))
+        if(home)setPadding(dp(16),dp(12),dp(16),dp(12))
+        else setPadding(px(16.86f),dp(17),px(16.86f),dp(16))
         row{
-            if(home)put(text("亮屏使用时长",13,ink,true),-2,0,1f)
-            else{
+            if(home){
+                put(SummaryIcon(this@usagePanel,SummaryMark.SCREEN,mint),18,18)
+                put(Space(app),1,6)
+                put(text("亮屏使用时长",15,ink,true),-2,0,1f)
+                put(homeLink("详情"){openUsage(state.date)},33,58)
+            }else{
                 val grow=p==2||pkg!=null
                 put(title,34,if(grow)0 else -2,if(grow)1f else 0f)
                 put(Space(app),1,7);put(badge,20,40)
                 if(grow)put(Space(app),1,8) else put(Space(app),1,0,1f)
+                if(p==0||p==1&&pkg==null)put(action(if(p==0)"周视图" else "月视图",size=13){
+                    openUsage(state.date,p+1,pkg,state.label)
+                }.apply{background=outline(surface,9,hair);setPadding(0,0,0,0)},34,64)
             }
-            if(home||p==0||p==1&&pkg==null)put(action(when{home->"详情";p==0->"周视图";else->"月视图"}){
-                openUsage(state.date,if(home)0 else p+1,pkg,state.label)
-            }.apply{background=outline(surface,9,hair);cssSize(13f);setPadding(0,0,0,0)},34,if(home)62 else 64)
         }
-        space(if(home)8 else 10)
+        space(if(home)3 else 10)
         row{
-            if(p==0)put(total,32,0,1f)
+            if(p==0)put(total,if(home)38 else 32,0,1f)
             else{
                 val totals=put(box(),-2,0,1f)
                 totals.row{put(total,36,-2);put(Space(app),1,5);put(days,-2,-2)}
@@ -286,7 +424,7 @@ private fun Front.usagePanel(home:Boolean){
             }
         }
         graph.trackPanel(this)
-        put(graph,when{home->156;p==0->166;p==1->234;else->219},gap=10)
+        put(graph,when{home->200;p==0->166;p==1->234;else->219},gap=if(home)6 else 10)
         row{put(hint,if(home)20 else 27,0,1f,gap=7);put(remove,32,-2,gap=7)}
         if(home)(scroll as HomeScroll).graph=graph
     }

@@ -122,12 +122,13 @@ internal open class Design(val app:MainActivity) {
         put(card,gap=10);card.build();return card
     }
     fun LinearLayout.row(build:LinearLayout.()->Unit)=put(box(true).apply(build))
-    fun action(title:String,selected:Boolean=false,click:()->Unit)=text(title,14,mint,true).apply {
+    fun buttonText(s:String,size:Int,c:Int=ink,bold:Boolean=false)=ButtonText.fit(text(s,size,c,bold))
+    fun action(title:String,selected:Boolean=false,size:Int=14,click:()->Unit)=buttonText(title,size,mint,true).apply {
         gravity=Gravity.CENTER
         setPadding(dp(10),dp(5),dp(10),dp(5))
         minHeight=dp(36);background=outline(if(selected)tint else surface,10,if(dark)color("28563A") else color("C7E8DC"));press(click)
     }
-    fun dangerButton(title:String,action:()->Unit)=action(title,false,action).apply{
+    fun dangerButton(title:String,action:()->Unit)=action(title,click=action).apply{
         setTextColor(danger);background=outline(surface,10,hair)
     }
     fun LinearLayout.buttons(labels:List<String>,selected:Int=-1,choose:(Int)->Unit){
@@ -155,7 +156,7 @@ internal open class Design(val app:MainActivity) {
     }
     fun LinearLayout.heading(name:String,info:(()->Unit)?=null){
         val title=box(true)
-        title.put(text(name,15,ink,true),-2,-2)
+        title.put(buttonText(name,15,ink,true),-2,-2)
         if(info!=null){
             title.put(Space(app),1,6)
             title.put(InfoIcon(this@Design).apply{
@@ -165,8 +166,8 @@ internal open class Design(val app:MainActivity) {
         put(title,-2,0,1f)
     }
     fun LinearLayout.customize(click:()->Unit){
-        put(action("自定义",false,click).apply {
-            setPadding(0,0,0,0);minHeight=0;cssSize(11f);background=outline(surface,8,if(dark)hair else color("BFE9DB"))
+        put(action("自定义",size=11,click=click).apply {
+            setPadding(0,0,0,0);minHeight=0;background=outline(surface,8,if(dark)hair else color("BFE9DB"))
         },25,51)
         put(Space(app),1,8)
     }
@@ -201,7 +202,7 @@ internal open class Design(val app:MainActivity) {
         host.space(6)
         host.row{
             fun key(name:String,w:Int,c:Int,click:()->Unit){
-                put(text(name,12,c,true).apply{
+                put(buttonText(name,12,c,true).apply{
                     gravity=Gravity.CENTER
                     background=if(name=="确认")round(mint,10) else outline(surface,10,hair)
                     press(click)
@@ -233,7 +234,7 @@ internal open class Design(val app:MainActivity) {
             host.row{
                 row.forEachIndexed{i,label->
                     if(i>0)put(Space(app),1,6)
-                    val button=text(label,if(label=="清空")13 else 21,ink).apply{
+                    val button=buttonText(label,if(label=="清空")13 else 21,ink).apply{
                         gravity=Gravity.CENTER;background=outline(if(index==0)paper else surface,9,hair)
                     }
                     if(label=="−"&&!signed||label=="."&&digits==0)button.alpha=.25f

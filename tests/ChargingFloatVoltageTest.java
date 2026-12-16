@@ -120,11 +120,11 @@ public final class ChargingFloatVoltageTest {
         check(Table.normalRecommendation(node,"other")==4528,"recommend factory FV plus hardware increment");
         Path alternate=Files.createDirectory(node.resolve("alternate"));
         cells(alternate,"fv-mv",4100,4100,4300,4400,4450,4475,4517,4480,4140,4140);
-        check(Table.normalRecommendation(node,"alternate")==4535,"FV only, ten regions");
+        check(Table.normalRecommendation(node,"alternate")==4532,"FV only, ten regions");
         cells(alternate,"hw-fv-inc-mv",0,0,10,10,10,10,13,10,0,0);
         check(Table.normalRecommendation(node,"alternate")==4530,"use model-specific hardware increment without decrement");
         cells(alternate,"fv-mv",4100,4100,4300,4400,4450,4481,4140,4140);
-        check(Table.normalRecommendation(node,"alternate")==4499,"mismatched array uses stock plus 18");
+        check(Table.normalRecommendation(node,"alternate")==4496,"mismatched array uses stock plus 15");
         cells(alternate,"fv-mv",4100,4100,4300,4400,4450,0,4140,4140);
         check(Table.normalRecommendation(node,"alternate")==null,"no valid normal FV");
         Path specific=Files.createDirectory(node.resolve("test_cell"));

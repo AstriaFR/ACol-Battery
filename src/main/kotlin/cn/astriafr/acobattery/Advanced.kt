@@ -46,7 +46,7 @@ internal fun Front.advanced(data:JSONObject){
         setPadding(dp(12),dp(9),dp(12),dp(12))
         row{
             put(text("当前生效值",15,mint,true),-2,0,1f)
-            put(action("参数说明"){open(Page.HELP)}.apply{cssSize(12f);setPadding(0,0,0,0)},24,70)
+            put(action("参数说明",size=12){open(Page.HELP)}.apply{setPadding(0,0,0,0)},24,70)
         }
         space(3)
         fun LinearLayout.grid(group:List<String>,capacity:Boolean){
@@ -99,6 +99,7 @@ internal fun Front.advanced(data:JSONObject){
     }
     val ufcs=ufcsDisabled(nodes)
     val enabled=thermal.optBoolean("enabled")
+    val temperatureControl=thermal.optBoolean("temperatureControl",true)
     val available=thermal.optBoolean("available")
     val lowProfile=data.optBoolean("highDesignCapacity")
     fun LinearLayout.field(key:String){
@@ -111,14 +112,14 @@ internal fun Front.advanced(data:JSONObject){
         val source=if(forced)"forceValue" else "effective"
         val raw=node?.takeUnless{it.isNull(source)}?.optInt(source)
         val missing=node==null||node.optBoolean("missing")||node.optBoolean("controlMissing")
-        val managed=key=="COOL_DOWN"&&enabled||key=="FV_MAX"&&thermal.optBoolean("floatVoltageOwned")
+        val managed=key=="COOL_DOWN"&&enabled&&temperatureControl||key=="FV_MAX"&&thermal.optBoolean("floatVoltageOwned")
         val canEdit=!missing&&!node.isNull("forced")&&(forced||limit>0)&&!managed
         row{
             minimumHeight=dp(if(key=="COOL_DOWN")40 else 46)
             val name=put(box(),-2,0,1f)
             name.label(field.name,14,ink,true);name.label(key,10,muted)
             val label=when{missing->"接口缺失";forced&&raw!=null->(show(key,raw)+" "+field.unit).trim();else->"厂商策略"}
-            val v=put(text(label,14,if(forced||canEdit)mint else muted).apply{gravity=Gravity.CENTER;background=outline(surface,10,hair)},34,108)
+            val v=put(buttonText(label,14,if(forced||canEdit)mint else muted).apply{gravity=Gravity.CENTER;background=outline(surface,10,hair)},34,108)
             if(managed)v.alpha=.4f
             if(canEdit)v.press{
                 val range=if(limit>0)show(key,min)+"–"+show(key,limit)+" "+field.unit else ""
@@ -143,7 +144,7 @@ internal fun Front.advanced(data:JSONObject){
         row{
             put(text("推荐  "+preset.summary,12,muted),30,0,1f)
             val slot=put(FrameLayout(app),30,108)
-            slot.addView(action("一键应用"){
+            slot.addView(action("一键应用",size=11){
                 read({
                     for((key,value) in preset.pending){
                         if(key!="FV_MAX")api("set_oplus_vote $key $value")
@@ -155,12 +156,12 @@ internal fun Front.advanced(data:JSONObject){
                     }
                 }){reload()}
             }.apply{
-                cssSize(11f);minHeight=0;setPadding(0,0,0,0)
+                minHeight=0;setPadding(0,0,0,0)
                 if(preset.pending.isEmpty()){isEnabled=false;alpha=.45f}
             },FrameLayout.LayoutParams(dp(68),dp(26),Gravity.CENTER))
         }
         field("GAUGE_TERM_VOLTAGE");field("GAUGE_SHUTDOWN_VOLTAGE")
-        val note="进入超级省电取决于电量计截止电压"+(fastDropMv?.let{"\n实际还受到内核的快速归零电压限制：${it}mV"}?:"")
+        val note="进入超级省电取决于电量计截止电压"+(fastDropMv?.let{"\n关机实际还受到内核的快速归零电压限制：${it}mV"}?:"")
         label(note,11,muted,gap=3).setLineSpacing(0f,1.35f)
         space(6);line();field("DEC_DELTA");line();field("FV_MAX")
     }
@@ -197,6 +198,9 @@ internal fun Front.advanced(data:JSONObject){
             }
         }
         readings(thermal)
+        if(thermal.has("temperatureControl")){
+            toggle("额外温度控制",temperatureControl){write("set_charge_thermal temperature "+it.bit)}
+        }
         if(available){
             val params=listOf("target","originalMaxCurrent","thirdPartyMaxCurrent","originalVoltage","thirdPartyVoltage")
             val titles=listOf("目标温度","原厂适配器最大电流","第三方适配器最大电流","原厂适配器电压","第三方适配器电压")
@@ -220,7 +224,7 @@ internal fun Front.advanced(data:JSONObject){
             }
             for(i in params.indices){
                 val key=params[i]
-                if(thermal.isNull(key))continue
+                if(i==0&&!temperatureControl||thermal.isNull(key))continue
                 val raw=thermal.getInt(key)
                 val u=if(i==0)"℃" else if(i<3)"A" else "V"
                 val digits=when{ i<3->1; limits[i].last%10==0->2; else->3 }
@@ -231,7 +235,7 @@ internal fun Front.advanced(data:JSONObject){
                         val stepper=put(box(true),34,108)
                         stepper.background=outline(surface,10,hair)
                         for(by in listOf(-10,0,10)){
-                            val b=stepper.put(text(when(by){0->"$value $u";10->"+";else->"−"},14,if(by==0)ink else mint,true).apply{gravity=Gravity.CENTER},32,if(by==0)48 else 30)
+                            val b=stepper.put(buttonText(when(by){0->"$value $u";10->"+";else->"−"},14,if(by==0)ink else mint,true).apply{gravity=Gravity.CENTER},32,if(by==0)48 else 30)
                             if(by!=0){if(raw+by in limits[0])b.press{applyValue(0,raw+by)}else b.alpha=.4f}
                         }
                     }else{
@@ -247,7 +251,7 @@ internal fun Front.advanced(data:JSONObject){
         }
         field("COOL_DOWN")
         toggle("PD20W",pd.first,enabled=pd.second){write("set_pd20w "+it.bit)}
-        label("启用临时9V2.2A快充，90%电量自动关闭。",11,muted)
+        label("启用临时9V2.2A快充，90%电量自动关闭",11,muted)
     }
     var pollId=0
     fun poll(){
@@ -261,7 +265,7 @@ internal fun Front.advanced(data:JSONObject){
             val floatChanged=t.optBoolean("floatVoltageOwned")!=thermal.optBoolean("floatVoltageOwned")||
                 updatedNodes.optJSONObject("FV_MAX")?.optInt("forceValue")!=nodes.optJSONObject("FV_MAX")?.optInt("forceValue")
             if(fresh.str("batteryType")!=data.str("batteryType")||floatChanged||voltageChanged||pdState(fresh)!=pd||ufcsDisabled(updatedNodes)!=ufcs||
-                t.optBoolean("enabled")!=enabled||t.optBoolean("voltageLocked")!=thermal.optBoolean("voltageLocked")||t.optBoolean("available")!=available)reload()
+                t.optBoolean("temperatureControl",true)!=temperatureControl||t.optBoolean("enabled")!=enabled||t.optBoolean("voltageLocked")!=thermal.optBoolean("voltageLocked")||t.optBoolean("available")!=available)reload()
             else {paintReadings(fresh.getJSONObject("nodes"));readings(t);later(2000){if(check==pollId)poll()}}
         }
     }
@@ -301,12 +305,12 @@ internal fun Front.advanced(data:JSONObject){
             label("",11,muted).text=value
         }
         field("WIRED_FCC");field("WIRED_ICL")
-        warning("不建议直接修改，可能干扰浮充导致无法充满。")
+        warning("不建议直接修改，可能干扰浮充导致无法充满")
         space(7);line()
         field("PPS_CURR");field("UFCS_CURR");field("VOOC_CURR")
         warning("不建议直接修改，会因触发电压或温度保护而中断充电")
         space(7);line()
-        field("FV_MIN");warning("不建议强行设定，可能导致无法充满。")
+        field("FV_MIN");warning("不建议强行设定，可能导致无法充满")
     }
 }
 internal fun Front.resetVotes(){

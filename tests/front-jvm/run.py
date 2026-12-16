@@ -14,7 +14,7 @@ jars = [lib / "kotlin-stdlib-2.3.21.jar", deps / "sqlite-jdbc-3.49.1.0.jar",
 for jar in jars:
     if not jar.exists():
         raise SystemExit(f"Missing {jar}. See tests/README.md")
-files = [src / name for name in ("FrontStore.kt", "ReadingRules.kt", "ImportStream.kt",
+files = [src / name for name in ("FrontStore.kt", "ReadingRules.kt", "RecordSummaryValues.kt", "CurveTrace.kt", "ImportStream.kt",
                                   "UsagePeriod.kt", "BarPager.kt", "CoolingTables.kt", "CapacityPreset.kt", "RecordRetentionClient.kt")]
 files += [root / "tests/FrontStoreTest.kt", root / "tests/ReadingRulesTest.kt"]
 files += sorted(Path(__file__).parent.glob("*.kt"))
@@ -27,6 +27,6 @@ with tempfile.TemporaryDirectory(dir=deps) as folder:
     cp = os.pathsep.join(map(str, jars))
     subprocess.run([java, "-cp", lib / "*", "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler",
                     "-no-stdlib", "-no-reflect", "-cp", cp, "-d", work, *files], check=True)
-    for main in ("ReadingRulesTestKt", "MigrationTestKt", "PagerTestKt", "CapacityPresetTestKt", "RetentionClientTestKt"):
+    for main in ("ReadingRulesTestKt", "CurveTraceTestKt", "MigrationTestKt", "PagerTestKt", "CapacityPresetTestKt", "RetentionClientTestKt"):
         subprocess.run([java, "-cp", cp + os.pathsep + folder,
                         "cn.astriafr.acobattery." + main, work, trace], check=True)

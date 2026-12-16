@@ -39,6 +39,9 @@ internal class FrontStore(ctx:Context, name:String="acol-front.db"):
     private fun query(sql:String,vararg args:Any)=db.rawQuery(sql,args.map { it.toString() }.toTypedArray())
     fun pref(key:String)=query("SELECT v FROM prefs WHERE k=?",key).use { if(it.moveToFirst()) it.getString(0) else null }
     fun save(key:String,value:String)=exec("INSERT OR REPLACE INTO prefs VALUES(?,?)",key,value)
+    var chartExtrema:Boolean
+        get()=pref("battery_curves.extrema")!="0"
+        set(value)=save("battery_curves.extrema",if(value)"1" else "0")
     // The empty suffix is the existing legacy namespace. A rebuilt backend can
     // reuse numeric IDs, so select a new namespace without erasing the old one.
     private val binding="native.record.generation"

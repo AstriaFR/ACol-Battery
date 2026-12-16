@@ -75,6 +75,7 @@ final class RecordStore {
             Set<String> sessionColumns=new HashSet<>();
             try(Cursor c=db.rawQuery("PRAGMA table_info(sessions)",null)){while(c.moveToNext())sessionColumns.add(c.getString(1));}
             if(!sessionColumns.contains("cell_count"))db.execSQL("ALTER TABLE sessions ADD COLUMN cell_count INTEGER NOT NULL DEFAULT 2");
+            if(!sessionColumns.contains("charging_protocol"))db.execSQL("ALTER TABLE sessions ADD COLUMN charging_protocol TEXT");
             if(!sessionColumns.contains("tail_cycles"))db.execSQL("ALTER TABLE sessions ADD COLUMN tail_cycles INTEGER");
             if(!sessionColumns.contains("tail_float_voltage_max_mv"))db.execSQL("ALTER TABLE sessions ADD COLUMN tail_float_voltage_max_mv INTEGER");
             if(!sessionColumns.contains("fast_seconds"))db.execSQL("ALTER TABLE sessions ADD COLUMN fast_seconds INTEGER NOT NULL DEFAULT 0");
@@ -160,7 +161,8 @@ final class RecordStore {
             new String[]{""+id,""+duration})){
             while(c.moveToNext())integral.sample(c.getLong(0),c.isNull(1)?Double.NaN:c.getDouble(1),c.getInt(2));
         }
-        return new JSONObject().put("ok",true).put("mah",jsonValue(nullable(integral.value())));
+        return new JSONObject().put("ok",true).put("mah",jsonValue(nullable(integral.value())))
+            .put("displayMah",jsonValue(nullable(integral.displayValue())));
     }
     /** Charging is transmitted without decimation. Pages limit IPC size, not data fidelity. */
     void rawPoints(JSONObject out,long id,long from,long to,long after)throws Exception {

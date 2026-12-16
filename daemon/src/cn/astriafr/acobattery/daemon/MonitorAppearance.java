@@ -115,7 +115,7 @@ final class MonitorAppearance {
         int blackOpacity=length>=15?numbers[14]:DEFAULT_OPACITY;
         int sizePercent=length>=16?numbers[15]:DEFAULT_SIZE_PERCENT;
         if(metrics>(PERFORMANCE|BATTERY)||numbers[3]>100||opacity>100||blackOpacity>100||numbers[5]>1||landscape>1||followSystem>1)throw invalid();
-        if(sizePercent<75||sizePercent>125||sizePercent%5!=0)throw invalid();
+        if(sizePercent<50||sizePercent>200||sizePercent%5!=0)throw invalid();
         Thresholds cpu=new Thresholds(numbers[1],numbers[2],numbers[3]);
         Thresholds power=length>=13?new Thresholds(numbers[7],numbers[8],numbers[9]):DEFAULT.power;
         Thresholds temperature=length>=13?new Thresholds(numbers[10],numbers[11],numbers[12]):DEFAULT.temperature;

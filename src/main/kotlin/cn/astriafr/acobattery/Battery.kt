@@ -82,8 +82,8 @@ private fun Front.batteryCards(snapshot:JSONObject?=null):(JSONObject)->Unit {
             row {
                 val temperatures=put(box(),-2,0,1f)
                 temperatures.field("temperature","电池温度 / 壳温")
-                put(action("参数设置"){open(Page.ADVANCED)}.apply{
-                    cssSize(11f);setPadding(dp(7),0,dp(7),0);background=outline(surface,9,if(dark)hair else color("D9E8E1"))
+                put(action("参数设置",size=11){open(Page.ADVANCED)}.apply{
+                    setPadding(dp(7),0,dp(7),0);background=outline(surface,9,if(dark)hair else color("D9E8E1"))
                 },31,64)
             }
         }
@@ -170,7 +170,7 @@ internal fun Front.battery(){
                 put(action("手动记录"){confirm("是否手动记录电池信息？","尾充完成时会自动记录较精确的数值"){write("battery_history_record")}}.apply{background=outline(surface,10,hair)},41,0,1f)
             }
             val list=body.put(box())
-            val more=body.label("正在加载…",14,mint,gap=12)
+            val more=body.put(buttonText("正在加载…",14,mint),gap=12)
             more.minHeight=dp(45);more.gravity=Gravity.CENTER
             var latest=0L
             fun add(item:JSONObject,head:Boolean){

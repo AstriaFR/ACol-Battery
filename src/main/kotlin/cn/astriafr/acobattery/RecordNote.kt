@@ -24,7 +24,7 @@ internal fun Front.recordNote(id:Long):RecordNote {
         ellipsize=TextUtils.TruncateAt.END
         setPadding(dp(10),0,dp(8),0)
     },-2,0,1f)
-    val edit=bar.put(text("编辑",11,mint,true),-2,-2)
+    val edit=bar.put(buttonText("编辑",11,mint,true),-2,-2)
     var value=""
     fun bind(note:String){
         value=note

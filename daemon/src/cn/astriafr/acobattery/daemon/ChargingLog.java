@@ -3,7 +3,7 @@ package cn.astriafr.acobattery.daemon;
 import java.util.HashMap;
 import java.util.Map;
 
-/** Optional tail data, read only after external power is confirmed connected. */
+/** Vendor battery log. Tail data applies only when external power is confirmed. */
 final class ChargingLog {
     interface Reader {String read(String path)throws Exception;}
     private static String read(Reader reader,String path){
@@ -14,16 +14,34 @@ final class ChargingLog {
         if(head.length==values.length)for(int i=0;i<head.length;i++)result.put(head[i].trim(),values[i].trim());
         return result;
     }
-    static String[] apply(Core.Reading r,String[] knownHeader,String directory,Reader reader){
-        if(!r.onlineKnown||!r.online)return knownHeader;
+    static final class Sample {
+        private final String[] header;
+        private final Map<String,String> data;
+        Sample(String[] header,Map<String,String> data){this.header=header;this.data=data;}
+        String[] header(){return header;}
+        double temperature(){return Core.parse(data.getOrDefault("batt_temp",""))/10.0;}
+        void applyCharging(Core.Reading r){
+            r.chargingProtocol=null;
+            if(!r.onlineKnown||!r.online)return;
+            Integer type=BatteryService.integer(data.get("charge_type"));
+            if(type!=null&&type>0)r.chargingProtocol=BatteryService.chargingProtocolName(type);
+            Core.applyTail(r,Core.parse(data.getOrDefault("fv_mv","")),
+                Core.parse(data.getOrDefault("batt_full","")),Core.parse(data.getOrDefault("mmi_chg","")));
+        }
+    }
+    static Sample sample(String[] knownHeader,String directory,Reader reader){
         String[] head=knownHeader==null?read(reader,directory+"battery_log_head").split(",",-1):knownHeader;
         String[] values=read(reader,directory+"battery_log_content").split(",",-1);
         Map<String,String> data=fields(head,values);
         if(knownHeader!=null&&(!data.containsKey("fv_mv")||!data.containsKey("batt_full")||!data.containsKey("mmi_chg"))){
             head=read(reader,directory+"battery_log_head").split(",",-1);data=fields(head,values);
         }
-        Core.applyTail(r,Core.parse(data.getOrDefault("fv_mv","")),
-            Core.parse(data.getOrDefault("batt_full","")),Core.parse(data.getOrDefault("mmi_chg","")));
-        return head;
+        return new Sample(head,data);
+    }
+    static String[] apply(Core.Reading r,String[] knownHeader,String directory,Reader reader){
+        if(!r.onlineKnown||!r.online)return knownHeader;
+        Sample log=sample(knownHeader,directory,reader);
+        log.applyCharging(r);
+        return log.header();
     }
 }

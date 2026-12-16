@@ -1,10 +1,7 @@
 package cn.astriafr.acobattery.daemon;
 
 import android.app.ActivityManager;
-import android.content.BroadcastReceiver;
 import android.content.Context;
-import android.content.Intent;
-import android.content.IntentFilter;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
@@ -48,8 +45,7 @@ final class PowerIndicator implements AutoCloseable {
     private Paint paint;
     private int foreground=FOREGROUND;
     private final Context context;
-    private final BroadcastReceiver themeReceiver;
-    private boolean themeChanged=true,systemDark;
+    private final MonitorTint tint;
     private volatile MonitorAppearance appearance;
     private Path background;
     private float backgroundWidth;
@@ -92,18 +88,7 @@ final class PowerIndicator implements AutoCloseable {
         state=new PowerDisplayState(enabled);
         this.context=context;
         this.appearance=appearance;
-        themeReceiver=new BroadcastReceiver(){
-            @Override public void onReceive(Context context,Intent intent){
-                if(!Intent.ACTION_CONFIGURATION_CHANGED.equals(intent.getAction()))return;
-                synchronized(PowerIndicator.this){
-                    themeChanged=true;
-                    if(state.enabled&&PowerIndicator.this.appearance.followSystem)queue();
-                }
-            }
-        };
-        try{
-            context.registerReceiver(themeReceiver,new IntentFilter(Intent.ACTION_CONFIGURATION_CHANGED),null,ui,Context.RECEIVER_EXPORTED);
-        }catch(Exception ignored){}
+        tint=new MonitorTint(new MonitorTint.SystemBar(),()->!readSystemDark(),this::queue);
         displays=context.getSystemService(DisplayManager.class);
         displayListener=new DisplayManager.DisplayListener(){
             public void onDisplayAdded(int id){}
@@ -119,7 +104,6 @@ final class PowerIndicator implements AutoCloseable {
     String error(){return error;}
     MonitorAppearance appearance(){return appearance;}
     synchronized void appearance(MonitorAppearance value){
-        if(value.followSystem&&!appearance.followSystem)themeChanged=true;
         if(value.metrics!=appearance.metrics)resetSamples();
         appearance=value;
         if(state.enabled)queue();
@@ -148,6 +132,7 @@ final class PowerIndicator implements AutoCloseable {
         }catch(Exception e){FallbackDiagnostics.record("清理旧功耗通知",FrameworkWatch.cause(e));}
     }
     private void removeLayer()throws Exception{
+        tint.stop();
         drawnContent=null;drawnAppearance=null;
         releaseLandscapeBitmap();
         if(surface!=null){surface.release();surface=null;}
@@ -236,7 +221,7 @@ final class PowerIndicator implements AutoCloseable {
         PerformanceCollector.MonitorSample sample=performance;
         BatteryValues reading=battery;
         double fps=sample==null?Double.NaN:sample.fps;
-        boolean blackText=appearance.followSystem?!systemDark:appearance.blackText;
+        boolean blackText=tint.blackText(appearance,Math.round(x),width);
         foreground=blackText?Color.BLACK:FOREGROUND;
         String content=visibleContent(appearance,sample,reading,fps,scaleY,blackText);
         if(drawnAppearance!=appearance||!content.equals(drawnContent)||scaleX!=drawnScaleX||scaleY!=drawnScaleY
@@ -519,15 +504,12 @@ final class PowerIndicator implements AutoCloseable {
     }
 
     private void applyWindow(){
-        long revision;boolean show,readTheme;MonitorAppearance current;
+        long revision;boolean show;MonitorAppearance current;
         synchronized(this){
             revision=generation;current=appearance;show=state.enabled&&interactive&&current.metrics!=0;
-            readTheme=show&&current.followSystem&&themeChanged;
-            if(readTheme)themeChanged=false;
         }
         try{
             clearLegacy();
-            if(readTheme)systemDark=readSystemDark();
             if(show)drawOverlay(current);else removeLayer();
             error="";
         }catch(Throwable failure){
@@ -538,7 +520,6 @@ final class PowerIndicator implements AutoCloseable {
     }
     synchronized void enabled(boolean enabled){
         if(state.enabled==enabled)return;
-        if(enabled)themeChanged=true;
         state.enabled=enabled;resetSamples();queue();
     }
     synchronized boolean canSample(){
@@ -551,10 +532,7 @@ final class PowerIndicator implements AutoCloseable {
         boolean wasSampling=canSample();
         this.interactive=interactive;displayState=nextDisplayState;
         boolean sampling=canSample();
-        if(interactiveChanged){
-            if(interactive)themeChanged=true;
-            resetSamples();
-        }
+        if(interactiveChanged)resetSamples();
         if(sampling&&!wasSampling)state.refresh();
         if(state.enabled)queue();
         return state.enabled&&sampling!=wasSampling;
@@ -587,7 +565,7 @@ final class PowerIndicator implements AutoCloseable {
         FallbackDiagnostics.record("性能监视器悬浮层",cause);
     }
     @Override public void close(){
-        try{context.unregisterReceiver(themeReceiver);}catch(Exception ignored){}
+        tint.close();
         try{displays.unregisterDisplayListener(displayListener);}catch(Exception ignored){}
         enabled(false);
     }

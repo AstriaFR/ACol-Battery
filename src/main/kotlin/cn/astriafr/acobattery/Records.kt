@@ -8,7 +8,6 @@ import java.time.*
 
 internal data class Filter(var kind:Int=0,var month:YearMonth?=null,var small:Boolean=false,var favorites:Boolean=false,var selected:YearMonth=YearMonth.now())
 private val types=listOf("全部","充电","放电","游戏")
-internal val JSONObject.active get()=optInt("active")==1||optBoolean("active")
 internal val JSONObject.kind get()=if(optDouble("fast_seconds")>0)"game" else getString("kind")
 internal val JSONObject.rank get()=if(!active)2 else if(kind=="game")0 else 1
 internal val JSONObject.title get()=when(kind){"game"->"游戏";"charge"->"充电";else->"放电"}
@@ -57,7 +56,7 @@ internal fun Front.records(){
         gravity=android.view.Gravity.CENTER
         if(f.month!=null)background=round(tint,12)
         put(NavMark(app,4).apply{tone=mint},17,17)
-        put(text("筛选",10,mint,true).apply{gravity=android.view.Gravity.CENTER},17)
+        put(buttonText("筛选",10,mint,true).apply{gravity=android.view.Gravity.CENTER},17)
         press {filter.month=if(f.month==month)null else month;apply()}
     }
     dates.put(funnel,44,48)
@@ -65,7 +64,7 @@ internal fun Front.records(){
     val tools=box(true).apply{setPadding(gutter+dp(16),dp(6),gutter+dp(16),0)}
     val typesBar=box(true).apply {background=round(tint,13);setPadding(dp(2),dp(2),dp(2),dp(2))}
     types.forEachIndexed { i,label->
-        val button=text(label,14,if(i==f.kind)mint else muted,true).apply{
+        val button=buttonText(label,14,if(i==f.kind)mint else muted,true).apply{
             gravity=android.view.Gravity.CENTER
             if(i==f.kind)background=outline(surface,11,if(dark)hair else color("C7E8DC"))
             press {filter.kind=i;apply()}
@@ -78,7 +77,7 @@ internal fun Front.records(){
     val option=box(true)
     val tick=CheckIcon(this).apply{bind(f.small,mint)}
     option.put(tick,13,13);option.put(Space(app),1,6)
-    val small=option.put(text("",11,muted),-1,0,1f)
+    val small=option.put(buttonText("",11,muted),-1,0,1f)
     fun threshold(p:Int){small.update("显示 ≤$p%")}
     threshold(10)
     option.press {filter.small=!f.small;apply()}
@@ -86,7 +85,7 @@ internal fun Front.records(){
     fixed(tools,56)
     body.space(7)
     val list=body.put(box())
-    val next=body.label("正在加载…",15,muted,gap=18)
+    val next=body.put(buttonText("正在加载…",15,muted),gap=18)
     next.minHeight=dp(48)
     var last:JSONObject?=null;var version=0L;var count=0;var loading=false
     var favorites=emptySet<Long>()
@@ -201,7 +200,7 @@ internal fun Front.detail(){
         body.removeView(loading)
         val record=data.record
         val kind=record.kind
-        val summary=summary(record,data.high)
+        val summary=summary(record,data.high,data.rows.lastOrNull())
         val origin=record.optLong("start_wall")
         val plotted=data.rows.forPlot(kind).toMutableList()
         val chart=plot(plotted,data.signals,kind,{export(id,false,data.signals)},record.active){
@@ -299,9 +298,9 @@ internal fun Front.detail(){
                         add("帧率：SurfaceFlinger 前台图层实际呈现时间；静止画面可为 0，不代表屏幕刷新率")
                     }.joinToString("\n")
                     info.put(Space(app),1,6)
-                    info.put(action("读取方式"){
+                    info.put(action("读取方式",size=10){
                         source.visibility=if(source.visibility==View.GONE)View.VISIBLE else View.GONE
-                    }.apply{cssSize(10f);setPadding(0,0,0,0);setTextColor(ink);background=outline(surface,8,hair)},28,55)
+                    }.apply{setPadding(0,0,0,0);setTextColor(ink);background=outline(surface,8,hair)},28,55)
                 }
                 if(record.active){
                     var epoch=0

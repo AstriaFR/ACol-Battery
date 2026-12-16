@@ -166,7 +166,7 @@ public final class Main {
         if(!app.usageError.isEmpty()){app.usageErrorAt=System.currentTimeMillis();FallbackDiagnostics.record("应用使用统计服务",app.usageError);}
         app.moduleWatch=watchModule(args[1]);app.monitorScreen();
 
-        System.err.println("AColBattery App 3.1.1 Android="+Build.VERSION.RELEASE+" SDK="+Build.VERSION.SDK_INT+" capabilities="+app.capabilities);
+        System.err.println("AColBattery App 3.2 Android="+Build.VERSION.RELEASE+" SDK="+Build.VERSION.SDK_INT+" capabilities="+app.capabilities);
         Thread server=new Thread(app.server::serve,"curve-ipc");server.setDaemon(true);server.start();
         Thread collector=new Thread(()->{
             try {app.collect(attempt);System.exit("framework_restarted".equals(app.stopReason)?75:0);}
@@ -406,6 +406,7 @@ public final class Main {
         r.doubleCellCurrent=cellProfile.doubleCellCurrent;
         // A successful foreground read also belongs to this charging record,
         // even when it falls between two scheduled recorder samples.
+        if(normalTrack.state==1)recorder.observeProtocol(normalTrack,r);
         if(normalTrack.state==1&&normalTrack.session>0&&r.onlineKnown&&r.online&&r.vendorLogRead&&!normalTrack.fullGate.vendorLogSeen){
             db.execSQL("INSERT OR REPLACE INTO runtime(key,value) VALUES('charge_log_session',?)",new Object[]{""+normalTrack.session});
             normalTrack.fullGate.observe(r);
@@ -590,10 +591,9 @@ public final class Main {
                         input=pollPower(now);
                     advancedRestore.checkIfDue(now);
                     chargingAcceleration.checkIfDue(powerEvent||suppliesChanged||(event&WAIT_ALARM_LOST)!=0);
-                    if(chargingAcceleration.consumeWiredCurrentClear())advancedRestore.clearWiredCurrents();
                     if(pd20w.deadline()!=Long.MAX_VALUE&&(powerEvent||suppliesChanged||now>=pd20w.deadline())){
                         PowerInputs.Result power=input==null?online(ctx):input;
-                        pd20w.observe(now,power.known?power.online:null,power.known&&power.online?readPd20WLevel():Double.NaN);
+                        advancedRestore.observePd20w(now,power.known?power.online:null,power.known&&power.online?readPd20WLevel():Double.NaN);
                     }
                     if(!recordingEnabled&&!fastEnabled){normalTrack.sampling.takeScreenSample();continue;}
                     if(now>=gameMode.autoDeadline()){gameMode.setFast(false,"fast_idle_timeout");continue;}
