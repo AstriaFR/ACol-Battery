@@ -77,6 +77,7 @@ private fun Front.batteryCards(snapshot:JSONObject?=null):(JSONObject)->Unit {
         group {
             field("voltage","电池电压（bcc_parms）");field("batteryCurrent","电池电流（bcc_parms）")
             field("power","电池功率");field("protocol","充电协议（charge_type）")
+            field("handshake","握手功率")
             field("usb","USB 输入电压（usb/voltage_now）");field("input","目标输入电流")
             space(5)
             row {
@@ -131,9 +132,11 @@ private fun Front.batteryCards(snapshot:JSONObject?=null):(JSONObject)->Unit {
         update("batteryCurrent",r.optDouble("displayCurrent",r.optDouble("current")).current()+if(limit.isFinite())" / "+limit.current().replace(" ","") else "")
         val watts=r.optDouble("power",mv*r.optDouble("current")*(if(dual)2 else 1)/1000000)
         update("power",if(watts.isFinite())watts.f(if(abs(watts)<10)2 else if(abs(watts)<100)1 else 0)+"W" else "—")
-        val usb=r.optDouble("usbInputVoltage");val protocol=r.str("chargingProtocol")
-        update("protocol",protocol+if(protocol in listOf("USB PD PPS","VOOC","SUPERVOOC","UFCS")&&usb>0&&usb<5400)"(5V)" else "")
-        update("usb",usb.volts());source("input","目标输入电流",r.optString("targetInputCurrentSource",""))
+        val charge=LiveCharge(r)
+        update("protocol",charge.protocol)
+        source("handshake","握手功率",charge.sourceLabel)
+        update("handshake",charge.fullPower)
+        update("usb",r.optDouble("usbInputVoltage").volts());source("input","目标输入电流",r.optString("targetInputCurrentSource",""))
         update("input",r.optDouble("targetInputCurrent").current());update("temperature",r.num("temp",1," ℃")+" / "+r.num("shellTemp",1," ℃"))
         packet.optJSONObject("batteryInfo")?.let(::info)
     }

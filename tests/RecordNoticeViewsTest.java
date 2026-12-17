@@ -24,13 +24,6 @@ public final class RecordNoticeViewsTest {
             TextView text=(TextView)view;
             Layout layout=text.getLayout();
             int width=text.getWidth()-text.getTotalPaddingLeft()-text.getTotalPaddingRight();
-            if(text.getId()==R.id.notice_charge_line){
-                check(layout!=null&&layout.getLineCount()<=2&&layout.getHeight()<=text.getHeight(),"Charge line height");
-                check(layout.getLineEnd(layout.getLineCount()-1)==text.length(),"Missing reading");
-                for(int i=0;i<layout.getLineCount();i++)
-                    check(layout.getLineMax(i)<=width+1&&layout.getEllipsisCount(i)==0,"Charge line overflow");
-                return;
-            }
             check(layout!=null&&layout.getLineCount()==1&&layout.getEllipsisCount(0)==0
                 &&layout.getLineEnd(0)==text.length()&&layout.getHeight()<=text.getHeight()
                 &&Layout.getDesiredWidth(text.getText(),text.getPaint())<=width+1,
@@ -52,6 +45,12 @@ public final class RecordNoticeViewsTest {
         return text.getText().toString();
     }
 
+    private static int left(ViewGroup root,int id){
+        Rect bounds=new Rect();
+        root.offsetDescendantRectToMyCoords(root.findViewById(id),bounds);
+        return bounds.left;
+    }
+
     private static float lineEnd(ViewGroup root,int id){
         TextView text=root.findViewById(id);
         Rect bounds=new Rect();
@@ -70,20 +69,37 @@ public final class RecordNoticeViewsTest {
         sample.putLong("elapsed",29880000);
         float density=context.getResources().getDisplayMetrics().density;
         View view=null;
-        for(int step=0;step<4;step++){
+        for(int step:new int[]{0,1,2,3,1}){
             if(step==1){
+                sample.putBoolean("charging",false);
+                sample.putString("voltage","4.24");
+                sample.putString("pct","81");
+                sample.putString("percentChange","-19");
+                sample.putLong("elapsed",29880000);
                 sample.putString("watts","1.45");
                 sample.putLong("minutes",663);
             }else if(step==2){
                 sample.putBoolean("charging",true);
+                sample.putBoolean("dualCell",true);
+                sample.putString("cell1Mv","3742");
+                sample.putString("cell2Mv","3749");
+                sample.putString("voltage","3.7455");
                 sample.putString("pct","100");
                 sample.putString("current","11890");
                 sample.putString("watts","50.4136");
+                sample.putString("protocol","SUPERVOOC");
+                sample.putLong("handshakeMw",120000);
                 sample.putString("percentChange","31");
                 sample.putLong("elapsed",1486000);
             }else if(step==3){
+                sample.putBoolean("dualCell",false);
+                sample.remove("cell1Mv");
+                sample.remove("cell2Mv");
+                sample.putString("voltage","4.243");
                 sample.putString("current","-950");
                 sample.putString("watts","NaN");
+                sample.remove("protocol");
+                sample.remove("handshakeMw");
                 sample.remove("percentChange");
                 sample.remove("pct");
             }
@@ -97,20 +113,43 @@ public final class RecordNoticeViewsTest {
                     View.MeasureSpec.makeMeasureSpec(height,View.MeasureSpec.AT_MOST));
                 view.layout(0,0,width,view.getMeasuredHeight());
                 fits(view);
-                if(!expanded&&step>=2){
-                    TextView line=view.findViewById(R.id.notice_charge_line);
-                    check(line.getVisibility()==View.VISIBLE&&!line.getText().toString().contains("%"),"Compact charge");
-                    if(dp==260)check(line.getLineCount()==1,"Wide charge line");
-                    if(dp==144&&step==2)check(line.getLineCount()==2,"Narrow charge line");
-                }else if(!expanded){
-                    ViewGroup root=(ViewGroup)view;
+                ViewGroup root=(ViewGroup)view;
+                if(expanded){
+                    int middle=left(root,R.id.notice_top_middle);
+                    check(Math.abs(middle-(width*.38f-(step>=2?0:3*density)))<=2
+                        &&middle==left(root,R.id.notice_bottom_middle),"Expanded middle column");
+                    check(Math.abs(left(root,R.id.notice_time)-width*.67f)<=2,"Expanded third column moved");
+                }else if(step>=2){
+                    check(view.findViewById(R.id.notice_charge_grid).getVisibility()==View.VISIBLE
+                        &&view.findViewById(R.id.notice_discharge_grid).getVisibility()==View.GONE,"Compact charge");
+                    int gridWidth=view.findViewById(R.id.notice_charge_grid).getWidth();
+                    check(Math.abs(left(root,R.id.notice_charge_temperature)-gridWidth*.42f)<=2
+                        &&Math.abs(left(root,R.id.notice_charge_protocol)-gridWidth*.63f)<=2,
+                        "Compact charge column positions");
+                    check(left(root,R.id.notice_charge_capacity)==left(root,R.id.notice_charge_voltage)
+                        &&left(root,R.id.notice_charge_temperature)==left(root,R.id.notice_charge_current)
+                        &&Math.abs(lineEnd(root,R.id.notice_charge_protocol)-lineEnd(root,R.id.notice_charge_power))<=1,
+                        "Charge column alignment");
+                    check(view.getMeasuredHeight()<=36*density+1,"Charge row spacing");
+                    if(dp==260)check(((TextView)view.findViewById(R.id.notice_charge_capacity)).getTextSize()>12*density,
+                        "Wide charge font too small");
+                }else{
+                    check(view.findViewById(R.id.notice_discharge_grid).getVisibility()==View.VISIBLE
+                        &&view.findViewById(R.id.notice_charge_grid).getVisibility()==View.GONE,"Compact discharge");
+                    int gridWidth=view.findViewById(R.id.notice_discharge_grid).getWidth();
+                    check(Math.abs(left(root,R.id.notice_electrical)-gridWidth*.46f)<=2
+                        &&Math.abs(left(root,R.id.notice_voltage)-gridWidth*.49f)<=2
+                        &&Math.abs(left(root,R.id.notice_time)-gridWidth*.73f)<=2
+                        &&Math.abs(left(root,R.id.notice_temperature)-gridWidth*.73f)<=2,
+                        "Compact discharge column positions");
                     float end=lineEnd(root,R.id.notice_time);
                     check(Math.abs(end-lineEnd(root,R.id.notice_temperature))<=1,"Uneven right edge");
                     if(dp==260)check(end<width-1,"Reading touches the wide panel edge");
                 }
             }
-            String time=reading(view,R.id.notice_time),power=reading(view,R.id.notice_power);
-            String electrical=reading(view,R.id.notice_electrical);
+            String time=reading(view,R.id.notice_time);
+            String power=reading(view,!expanded?R.id.notice_power:step>=2?R.id.notice_bottom_end:R.id.notice_bottom_start);
+            String electrical=reading(view,!expanded?R.id.notice_electrical:step>=2?R.id.notice_bottom_middle:R.id.notice_top_middle);
             check((step<2?"-19% 8时18分":step==2?"+31% 24m46s":"24m46s").equals(data.subText),"Notification header");
             ProgressBar bar=view.findViewById(R.id.notice_level);
             if(!expanded)check(bar==null&&view.findViewById(R.id.notice_state)==null,"Compact header");
@@ -127,12 +166,28 @@ public final class RecordNoticeViewsTest {
                     &&power.equals("最近平均 1.45W"),"Compact discharge labels");
             }
             if(step>=2&&!expanded){
-                String line=reading(view,R.id.notice_charge_line);
-                check(line.contains("4506")&&line.contains("4.24")&&line.contains("29.9"),"Charge readings");
-                check(step==2?line.contains("11.89")&&line.contains("50.4"):line.contains("-950")&&line.contains("--W"),"Charge update");
-                continue;
+                check(reading(view,R.id.notice_charge_capacity).startsWith("4506")
+                    &&reading(view,R.id.notice_charge_temperature).contains("29.9"),"Charge readings");
+                check(reading(view,R.id.notice_charge_protocol).equals(step==2?"SVOOC120W":"—")
+                    &&view.findViewById(R.id.notice_charge_protocol).getContentDescription().toString()
+                        .equals(step==2?"充电协议 SVOOC 120W":"充电协议 —"),"Compact protocol");
+                check(reading(view,R.id.notice_charge_voltage).equals(step==2?"3.74/3.75V":"当前4.243\u2009V"),
+                    "Compact cell voltage");
+                power=reading(view,R.id.notice_charge_power);
+                electrical=reading(view,R.id.notice_charge_current);
             }
-            if(step>=2)check(view.findViewById(R.id.notice_time_field).getVisibility()==View.GONE,"Duplicate delta");
+            if(expanded){
+                check(view.findViewById(R.id.notice_time_field).getVisibility()==View.VISIBLE,"Hidden third field");
+                check(reading(view,R.id.notice_time_label).equals(step>=2?"充电协议":"预计续航"),"Third label");
+                check(reading(view,R.id.notice_top_middle_label).equals(step>=2?"电池温度":"剩余能量")
+                    &&reading(view,R.id.notice_bottom_start_label).equals(step>=2?"电压":"最近平均功率")
+                    &&reading(view,R.id.notice_bottom_middle_label).equals(step>=2?"充电电流":"电压")
+                    &&reading(view,R.id.notice_bottom_end_label).equals(step>=2?"充电功率":"电池温度"),"Expanded order");
+                check(reading(view,step>=2?R.id.notice_top_middle:R.id.notice_bottom_end).contains("29.9")
+                    &&reading(view,step>=2?R.id.notice_bottom_start:R.id.notice_bottom_middle)
+                        .equals(step==2?"3.742/3.749V":step==3?"4.243\u2009V":"4.24\u2009V"),"Temperature and voltage");
+                if(step>=2)check(time.equals(step==2?"SVOOC 120W":"—"),"Missing or stale charge protocol");
+            }
             if(step==2)check(electrical.contains("11.89")&&electrical.endsWith("A")
                 &&power.contains("50.4"),"Charge update");
             if(step==3)check(electrical.contains("-950")&&electrical.endsWith("mA")&&power.contains("--W"),"Stale readings");
@@ -140,6 +195,10 @@ public final class RecordNoticeViewsTest {
     }
 
     public static void run(Context app){
+        check(RecordNoticeViews.cellPair(3721,3732,3.7265,false).equals("3.72/3.73V"),"Compact precision");
+        check(RecordNoticeViews.cellPair(Double.NaN,3732,3.7265,true).equals("—/3.732V"),"Missing first cell");
+        check(RecordNoticeViews.cellPair(3732,Double.NaN,3.7265,false).equals("3.73/—V"),"Missing second cell");
+        check(RecordNoticeViews.cellPair(Double.NaN,Double.NaN,3.724,true).equals("3.724\u2009V"),"Average fallback");
         check("-23% 9时7分".equals(RecordNoticeViews.header(false,32820000,"-23%")),"Single-digit minutes");
         check("+1% 1m03s".equals(RecordNoticeViews.header(true,63000,"+1%")),"Single-digit seconds");
         for(float scale:new float[]{.85f,1f,1.5f,2f}){

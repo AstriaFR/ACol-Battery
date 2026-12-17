@@ -1,10 +1,13 @@
 package cn.astriafr.acobattery
 
+import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.Paint
-import android.graphics.RectF
+import android.graphics.Path
+import kotlin.math.ceil
 
-/** Positions and formatted values are cached alongside the paths, even while scrubbing. */
+/** Cache both the measured text and its position while the inspection cursor moves. */
 internal class CurveExtrema(private val chart:Curve) {
     private val u=chart.ui.unit
     private val paint=Paint(Paint.ANTI_ALIAS_FLAG).apply{
@@ -12,85 +15,97 @@ internal class CurveExtrema(private val chart:Curve) {
         strokeJoin=Paint.Join.ROUND
         strokeWidth=1.6f*u
     }
-    private val height=paint.descent()-paint.ascent()
-    private class Label {
-        var value=Double.NaN
-        var text=""
-        var width=0f
-        var x=0f
-        var y=0f
-        val bounds=RectF()
+    private val layout=ExtremaLayout(u,paint.descent()-paint.ascent())
+    private val maskPaint=Paint().apply{
+        color=Color.WHITE
+        style=Paint.Style.STROKE
+        strokeWidth=0f
     }
-    private class Marks(val low:Label?) {
+    private var mask:Bitmap?=null
+    private val maskCanvas=Canvas()
+    private class Marks(color:Int,both:Boolean) {
         val range=TraceExtrema()
-        val high=Label()
+        val high=ExtremumLabel(true,color)
+        val low=if(both)ExtremumLabel(false,color) else null
     }
-    private val marks=chart.signals.map { signal->
-        when(signal.key){
-            "voltage","temp","temperature"->Marks(Label())
-            "current","power"->Marks(null)
+    private val marks=chart.signals.mapIndexed { i,signal->
+        if(chart.kind=="performance")Marks(chart.colors[i],true) else when(signal.key){
+            "voltage","temp","power","ram"->Marks(chart.colors[i],true)
+            "current"->Marks(chart.colors[i],false)
             else->null
         }
     }
-    private val placed=ArrayList<RectF>(6)
+    private val active=BooleanArray(marks.size)
+    private val labels=ArrayList<ExtremumLabel>(marks.size*2)
+    private var dirty=true
 
     fun begin(index:Int,from:Double,until:Double)=marks[index]?.range?.apply{reset(from,until)}
 
     fun bind(index:Int,sx:Double,dx:Double,sy:Double,dy:Double){
+        dirty=true // Even an unmarked curve changes the available space.
         val pair=marks[index]?:return
-        fun bindPoint(label:Label,point:TraceExtrema.Point){
+        val signal=chart.signals[index]
+        fun bindPoint(label:ExtremumLabel,point:TraceExtrema.Point){
             label.x=(point.time*sx+dx).toFloat()
             label.y=(point.anchor*sy+dy).toFloat()
             if(point.value==label.value)return
             label.value=point.value
-            if(!label.value.isFinite())return
-            val value=label.value
-            label.text=when(chart.signals[index].key){
-                "voltage"->(value/1000).f(3)+"V"
-                "current"->(value/1000).f(3).trimEnd('0').trimEnd('.')+"A"
-                "power"->value.f(2)+"W"
-                else->value.f(1)+"℃"
-            }
+            label.text=extremumText(signal.key,point.value,signal.unit,signal.digits)
             label.width=paint.measureText(label.text)
         }
         bindPoint(pair.high,pair.range.high)
         pair.low?.let{bindPoint(it,pair.range.low)}
     }
 
-    fun draw(canvas:Canvas,left:Float,right:Float,top:Float,bottom:Float){
-        placed.clear()
-        for(i in marks.indices){
-            val pair=marks[i]?:continue
-            if(chart.signals[i].key !in chart.keys)continue
-            val color=chart.colors[i]
-            drawLabel(canvas,pair.high,color,true,left,right,top,bottom)
-            val low=pair.low?:continue
-            if(low.text!=pair.high.text)drawLabel(canvas,low,color,false,left,right,top,bottom)
+    private fun arrange(left:Float,right:Float,top:Float,bottom:Float,paths:Array<Path?>){
+        labels.clear()
+        fun add(label:ExtremumLabel){
+            if(label.text.isNotEmpty()&&label.y>=top-.5f&&label.y<=bottom+.5f)labels.add(label)
         }
+        for(i in marks.indices){
+            if(!active[i])continue
+            val pair=marks[i]?:continue
+            add(pair.high)
+            pair.low?.let{if(it.text!=pair.high.text)add(it)}
+        }
+        if(labels.isEmpty())return
+
+        // Reuse the actual fitted paths, including steps, breaks, and screen-off sections.
+        val cols=ceil((right-left)/layout.cell).toInt().coerceAtLeast(1)
+        val rows=ceil((bottom-top)/layout.cell).toInt().coerceAtLeast(1)
+        val bitmap=mask?.takeIf{it.width==cols&&it.height==rows}
+            ?:Bitmap.createBitmap(cols,rows,Bitmap.Config.ARGB_8888).also{
+                mask=it;maskCanvas.setBitmap(it)
+            }
+        bitmap.eraseColor(Color.TRANSPARENT)
+        maskCanvas.save()
+        maskCanvas.scale(1f/layout.cell,1f/layout.cell)
+        maskCanvas.translate(-left,-top)
+        for(i in paths.indices)if(active[i])paths[i]?.let{maskCanvas.drawPath(it,maskPaint)}
+        maskCanvas.restore()
+        val pixels=layout.pixels(cols,rows)
+        bitmap.getPixels(pixels,layout.offset,layout.stride,0,0,cols,rows)
+        layout.arrange(labels,left,right,top,bottom)
     }
 
-    private fun drawLabel(c:Canvas,label:Label,tone:Int,above:Boolean,left:Float,right:Float,top:Float,bottom:Float){
-        if(!label.value.isFinite()||label.y<top-.5f||label.y>bottom+.5f)return
-        val w=label.width
-        if(w+4*u>right-left)return
-        val rect=label.bounds
-        // Try either side of the line before moving a label farther from its point.
-        for(attempt in 0..11){
-            val up=if(attempt%2==0)above else !above
-            val gap=3*u+(attempt/2)*(height+2*u)
-            val y=if(up)label.y-gap-height else label.y+gap
-            if(y<top+u||y+height>bottom-u)continue
-            val x=(label.x-w/2).coerceIn(left+2*u,right-2*u-w)
-            rect.set(x-u,y-u,x+w+u,y+height+u)
-            if(placed.any{RectF.intersects(it,rect)})continue
-            placed.add(rect)
-            val baseline=y-paint.ascent()
+    fun draw(canvas:Canvas,left:Float,right:Float,top:Float,bottom:Float,paths:Array<Path?>){
+        for(i in active.indices){
+            val enabled=chart.signals[i].key in chart.keys
+            if(active[i]!=enabled){active[i]=enabled;dirty=true}
+        }
+        if(dirty){
+            arrange(left,right,top,bottom,paths)
+            dirty=false
+        }
+        for(i in labels.indices){
+            val label=labels[i]
+            if(!label.left.isFinite())continue
+            val baseline=label.top-paint.ascent()
             paint.color=chart.ui.surface;paint.alpha=180;paint.style=Paint.Style.STROKE
-            c.drawText(label.text,x,baseline,paint)
-            paint.color=tone;paint.alpha=174;paint.style=Paint.Style.FILL
-            c.drawText(label.text,x,baseline,paint)
-            c.drawCircle(label.x,label.y,1.15f*u,paint)
-            return
+            canvas.drawText(label.text,label.left,baseline,paint)
+            paint.color=label.color;paint.alpha=174;paint.style=Paint.Style.FILL
+            canvas.drawText(label.text,label.left,baseline,paint)
+            canvas.drawCircle(label.x,label.y,1.15f*u,paint)
         }
     }
 }

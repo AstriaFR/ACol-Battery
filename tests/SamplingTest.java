@@ -234,14 +234,143 @@ public final class SamplingTest {
         DeferredStats.CaptureSchedule schedule=new DeferredStats.CaptureSchedule();
         long minute=60000L;
         check(schedule.deadline==Long.MAX_VALUE);
-        schedule.screen(true,10*minute);check(schedule.deadline==10*minute+DeferredStats.CaptureSchedule.INTERVAL_MS);
-        schedule.screen(false,50*minute);check(schedule.deadline==Long.MAX_VALUE);
-        long pausedRemaining=schedule.remaining;
-        schedule.screen(false,90*minute);check(schedule.remaining==pausedRemaining);
-        schedule.screen(true,350*minute);check(schedule.deadline==350*minute+pausedRemaining);
-        schedule.schedule(430*minute,DeferredStats.CaptureSchedule.INTERVAL_MS);check(schedule.deadline==430*minute+DeferredStats.CaptureSchedule.INTERVAL_MS);
+        check(!schedule.screen(false,0)&&!schedule.due(0));
+        schedule.screen(true,10*minute);check(schedule.deadline==30*minute);
+        schedule.screen(false,18*minute);check(schedule.due(18*minute)&&schedule.remaining==12*minute);
+        schedule.dispatched(18*minute);
+        check(!schedule.screen(false,90*minute)&&!schedule.due(90*minute));
+        schedule.screen(true,350*minute);check(schedule.deadline==362*minute);
+        check(!schedule.due(362*minute-1)&&schedule.due(362*minute));
+        schedule.dispatched(362*minute);check(schedule.deadline==382*minute);
+        // A previous read was still running at screen-off. The pending flush survives wakeup.
+        schedule.screen(false,370*minute);schedule.screen(true,390*minute);
+        check(schedule.due(390*minute));schedule.dispatched(390*minute);
+        check(schedule.deadline==402*minute&&!schedule.due(390*minute));
+        schedule.screen(false,402*minute);schedule.dispatched(402*minute);
+        schedule.screen(true,430*minute);check(schedule.deadline==450*minute);
         schedule.screen(false,450*minute);schedule.schedule(460*minute,0);check(schedule.deadline==Long.MAX_VALUE);
         schedule.screen(true,470*minute);check(schedule.deadline==470*minute);
+    }
+
+    static void chargingHandshake()throws Exception{
+        Path root=Files.createTempDirectory("acol-handshake-");
+        try{
+            ChargingHandshake reader=new ChargingHandshake(root);
+            Path battery=Files.createDirectories(root.resolve("sys/class/oplus_chg/battery"));
+            Path common=Files.createDirectories(battery.resolveSibling("common"));
+            Path cpa=common.resolve("cpa_power");
+            Path supply=Files.createDirectories(root.resolve("sys/class/power_supply/ucsi-source-psy-test"));
+            check(reader.wired(0,5000)==null&&reader.wired(8,9000)==null&&reader.wireless()==null);
+            Files.writeString(supply.resolve("usb_type"),"C [PD] PD_PPS");
+            Files.writeString(supply.resolve("online"),"1");
+            Files.writeString(supply.resolve("voltage_now"),"9000000");
+            Files.writeString(supply.resolve("current_now"),"2200000");
+            Files.writeString(supply.resolve("current_max"),"3000000");
+            Files.writeString(cpa,"18000");
+            var fixed=reader.wired(6,8910);
+            check(fixed.getInt("mw")==19800&&fixed.getInt("ma")==2200);
+            check(reader.wired(0,8910).getInt("mw")==19800);
+            check(reader.wired(6,5000)==null&&reader.wired(12,4900)==null);
+            check(reader.wired(11,8970).getString("source").equals("reference"));
+            check(reader.recordPower(11,8970)==0&&reader.recordPower(6,8910)==19800);
+            Files.writeString(supply.resolve("usb_type"),"[C] PD PD_PPS");
+            Files.writeString(supply.resolve("voltage_now"),"5000000");
+            check(reader.wired(5,4950).getInt("mw")==15000);
+            Files.writeString(supply.resolve("online"),"0");
+            Files.writeString(cpa,"2500");
+            check(reader.wired(1,5000).getInt("mw")==2500);
+            Files.writeString(cpa,"80000");
+            check(!reader.wired(14,9700).has("mv"));
+            Files.writeString(battery.resolve("battery_type"),"silicon_p_x24");
+            Path ing=battery.resolve("ppschg_ing"),watts=battery.resolve("ppschg_power");
+            Files.writeString(ing,"1");Files.writeString(watts,"55");
+            Path pps=Files.createDirectories(root.resolve("proc/device-tree/soc/oplus,pps_charge/silicon_p_x24"));
+            byte[] target=java.nio.ByteBuffer.allocate(4).putInt(11000).array();
+            Files.write(pps.resolve("oplus,target_vbus_mv"),target);
+            Path votes=Files.createDirectories(root.resolve("proc/oplus-votable/PPS_CURR")).resolve("status");
+            Files.writeString(votes,"PPS_CURR: BASE_MAX_VOTER:\ten=1 v=5000\nPPS_CURR: effective=DEBUG_FORCE_CLIENT type=Min v=1000");
+            var profile=reader.wired(8,9250);
+            check(profile.getInt("mv")==11000&&profile.getInt("ma")==5000&&profile.getInt("mw")==55000);
+            RecordTrack track=new RecordTrack(false);
+            track.state=1;track.session=7;
+            Core.Reading sample=new Core.Reading();sample.elapsed=1000;sample.online=true;
+            ChargingLog.Sample log=new ChargingLog.Sample(new String[0],java.util.Map.of(
+                "charge_type","8","wired_online","1","wired_vbus_mv","9250"));
+            log.applyCharging(sample);
+            track.sampleHandshake(sample,reader);
+            check(track.preferProtocol(sample)&&track.livePowerMw==55000&&"USB PD PPS".equals(track.liveProtocol));
+            track.chargingPowerMw=sample.chargingPowerMw;track.chargingProtocol=sample.chargingProtocol;
+            sample.elapsed=2000;track.sampleHandshake(sample,reader);
+            check(!track.preferProtocol(sample)&&track.livePowerMw==55000);
+            check(reader.wired(8,5000)==null&&reader.wired(15,9250)==null);
+            Files.writeString(watts,"33");
+            sample.elapsed=4100;track.sampleHandshake(sample,reader);
+            check(!track.preferProtocol(sample)&&track.livePowerMw==33000);
+            sample.chargingType=14;sample.chargingProtocol="SUPERVOOC";sample.elapsed=4200;
+            track.sampleHandshake(sample,reader);
+            check(track.preferProtocol(sample)&&track.livePowerMw==80000);
+            sample.online=false;check(!track.preferProtocol(sample));
+            track.clearSession();check(track.chargingPowerMw==0&&track.liveProtocol==null);
+            check(!reader.wired(8,9250).has("ma"));
+            Files.writeString(ing,"0");Files.writeString(watts,"0");
+            check(reader.wired(8,5000)==null);
+            Files.writeString(ing,"4");Files.writeString(watts,"120");
+            Path ufcs=Files.createDirectories(root.resolve("sys/firmware/devicetree/base/soc/oplus,ufcs_charge"));
+            Files.write(ufcs.resolve("oplus,target_vbus_mv"),target);
+            Path uv=Files.createDirectories(root.resolve("proc/oplus-votable/UFCS_CURR")).resolve("status");
+            Files.writeString(uv,"UFCS_CURR: BASE_MAX_VOTER: en=1 v=10950");
+            check(reader.wired(15,9200).getInt("ma")==10950);
+            Files.writeString(watts,"55");
+            Files.writeString(uv,"UFCS_CURR: BASE_MAX_VOTER: en=1 v=10950\nUFCS_CURR: CABLE_MAX_VOTER: en=1 v=5000");
+            check(reader.wired(15,9200).getInt("ma")==5000);
+            Files.writeString(uv,"UFCS_CURR: BASE_MAX_VOTER: en=0 v=10950");
+            check(!reader.wired(15,9200).has("ma"));
+            Path tcpm=Files.createDirectories(supply.resolveSibling("tcpm-source-psy-test"));
+            Files.writeString(tcpm.resolve("usb_type"),"C PD [PD_PPS]");
+            Files.writeString(tcpm.resolve("online"),"2");
+            Files.writeString(tcpm.resolve("voltage_now"),"8820000");
+            Files.writeString(tcpm.resolve("current_now"),"3500000");
+            check(reader.wired(8,8720).getInt("mw")==30870);
+            Files.writeString(common.resolve("adapter_power"),"50000");
+            check(reader.wireless()==null);
+            Files.writeString(Files.createDirectory(supply.resolveSibling("wireless")).resolve("online"),"1");
+            check(reader.wireless().getInt("mw")==50000);
+            Path usb=Files.createDirectories(supply.resolveSibling("usb"));
+            Files.writeString(usb.resolve("online"),"1");
+            Files.writeString(usb.resolve("voltage_now"),"9000000");
+            var cache=reader.new Live();
+            class Probe {
+                org.json.JSONObject get(long now,int type,int mv)throws Exception{
+                    var reading=new org.json.JSONObject();
+                    cache.append(reading,now,0,type,false,mv,false);
+                    return reading;
+                }
+                int power(long now)throws Exception{
+                    return get(now,14,9000).getJSONObject("handshake").getInt("mw");
+                }
+            }
+            Probe probe=new Probe();
+            Files.writeString(cpa,"65000");
+            check(probe.power(0)==65000);
+            Files.writeString(cpa,"80000");
+            check(probe.power(2999)==65000&&probe.power(3000)==80000);
+            check(probe.power(60000)==80000);
+            Files.writeString(cpa,"100000");
+            check(probe.power(74999)==80000&&probe.power(75000)==100000);
+            var changed=probe.get(75100,15,9000);
+            check("UFCS".equals(changed.getString("chargingProtocol"))&&changed.getJSONObject("handshake").getInt("mw")==55000);
+            Files.writeString(usb.resolve("voltage_now"),"5000000");
+            check(!probe.get(75200,15,5000).has("handshake"));
+            Files.writeString(usb.resolve("online"),"0");
+            var wireless=probe.get(75300,15,5000);
+            check(!wireless.has("chargingProtocol")&&wireless.getJSONObject("handshake").getInt("mw")==50000);
+            Files.writeString(supply.resolveSibling("wireless").resolve("online"),"0");
+            check(!probe.get(75400,15,5000).has("handshake"));
+            Files.writeString(usb.resolve("voltage_now"),"9000000");
+            Files.writeString(usb.resolve("online"),"1");
+            Files.writeString(cpa,"45000");
+            check(probe.power(75500)==45000);
+        }finally{try(var files=Files.walk(root)){for(Path path:files.sorted(java.util.Comparator.reverseOrder()).toArray(Path[]::new))Files.delete(path);}}
     }
 
     static void alternateBatteryAndGaugeFallback()throws Exception{
@@ -419,11 +548,47 @@ public final class SamplingTest {
         }
     }
 
+    static void chargingStandby(){
+        check(ChargingThermal.readingDelay(1000,true,true)==0); // completed sample
+        check(ChargingThermal.readingDelay(300,true,true)==0); // event between samples
+        check(ChargingThermal.readingDelay(25,true,true)==75); // burst
+        check(ChargingThermal.readingDelay(1000,false,true)==250);
+        check(ChargingThermal.readingDelay(1250,false,true)==0); // stalled controller
+        check(ChargingThermal.readingDelay(0,false,false)==1000);
+        check(ChargingThermal.readingDelay(1000,false,false)==0);
+        java.util.Map<String,String> log=new java.util.HashMap<>();
+        log.put("wired_online","0");log.put("prop_status","2");
+        check(ChargingThermal.confirmedOffline(false,log));
+        check(!ChargingThermal.confirmedOffline(null,log));
+        check(!ChargingThermal.confirmedOffline(true,log));
+        for(String wired:new String[]{null,"1","2","?"}){
+            log.put("wired_online",wired);
+            check(!ChargingThermal.confirmedOffline(false,log));
+        }
+        log.put("wired_online","0");
+        for(String status:new String[]{null,"1","3","4","?"}){
+            log.put("prop_status",status);
+            check(!ChargingThermal.confirmedOffline(false,log));
+        }
+        log.put("prop_status","2");log.put("batt_full","1");
+        check(!ChargingThermal.confirmedOffline(false,log));
+        check(ChargingThermal.pollInterval(false,true)==60000);
+        check(ChargingThermal.pollInterval(false,false)==15000);
+        check(ChargingThermal.pollInterval(true,true)==1000);
+        check(ChargingThermal.pollInterval(true,false)==1000);
+        check(!ChargingThermal.fullCheckDue(59999,60000,false,true,true));
+        check(ChargingThermal.fullCheckDue(60000,60000,false,true,true));
+        check(ChargingThermal.fullCheckDue(1,60000,false,true,false)); // screen on / listener lost
+        check(ChargingThermal.fullCheckDue(1,60000,true,true,true)); // topology change
+        check(ChargingThermal.fullCheckDue(1,0,false,true,true)); // settings changed
+    }
+
     public static void main(String[] args)throws Exception{
+        chargingStandby();
         monitorSize();monitorTint();
         reuseGameCharge();chargeTail();electricalTail();resumeAfterTail();optionalChargingLog();
         screenFallback();powerInputFallback();systemPowerFallback();usageCaptureCadence();
-        alternateBatteryAndGaugeFallback();performanceAndMemoryMetrics();
+        chargingHandshake();alternateBatteryAndGaugeFallback();performanceAndMemoryMetrics();
         System.out.println("Sampling: charge reuse, tail rules, fallbacks, battery discovery and performance/memory metrics passed");
     }
 }

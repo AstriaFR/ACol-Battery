@@ -40,6 +40,45 @@ public final class UsageAccountingTest {
         restored.apply(event(1002,2,"a-second"));duration(restored.split(1002,2002,Collections.emptyList()),"z-first",1000);
     }
 
+    static DeferredStats.Sample sample(long x,boolean on,long since,String pkg){
+        DeferredStats.Sample s=new DeferredStats.Sample();
+        s.x=x;s.wall=10000+x;s.screen=on;s.screenSince=since;s.focus=pkg;
+        return s;
+    }
+    static void sampledAttribution(){
+        Core.Timeline timeline=new Core.Timeline();
+        DeferredStats.Sample a=sample(0,true,0,"reader"),b=sample(120000,true,0,"reader");
+        ScreenUsage.Builder spans=new ScreenUsage.Builder();
+        timeline.seed(false,true);
+        duration(DeferredStats.attributeInterval(timeline,a,b,Collections.emptyList(),spans),"reader",120000);
+        check(spans.apps.size()==1&&spans.apps.get(0).pkg.equals("reader")&&spans.spans.get(0).on,"hourly spans must match totals");
+        check(timeline.currentOwner().equals(Core.OTHER),"sampled app must not leak into later intervals");
+        timeline.seed(false,true);timeline.apply(event(0,1,"before.lock"));
+        duration(DeferredStats.attributeInterval(timeline,a,b,Collections.emptyList(),new ScreenUsage.Builder()),"reader",120000);
+        check(timeline.currentOwner().equals(Core.OTHER),"stale task after unlock");
+        timeline.seed(false,true);timeline.apply(event(0,1,"reader"));
+        duration(DeferredStats.attributeInterval(timeline,a,b,Collections.emptyList(),new ScreenUsage.Builder()),"reader",120000);
+        timeline.seed(true,false);
+        duration(DeferredStats.attributeInterval(timeline,a,sample(120000,true,0,"another"),Collections.emptyList(),new ScreenUsage.Builder()),Core.OTHER,120000);
+        Map<String,Long> activity=DeferredStats.attributeInterval(timeline,a,b,Arrays.asList(
+            event(30000,1,"another"),event(100000,2,"another")),new ScreenUsage.Builder());
+        duration(activity,"another",70000);duration(activity,Core.OTHER,50000);
+        timeline.seed(true,false);timeline.apply(event(0,1,"reader"));
+        Map<String,Long> explicit=DeferredStats.attributeInterval(timeline,a,b,Arrays.asList(
+            event(30000,16,null),event(90000,15,null)),new ScreenUsage.Builder());
+        duration(explicit,Core.OFF,60000);duration(explicit,"reader",60000);
+        Map<String,Long> locked=DeferredStats.attributeInterval(timeline,a,b,Collections.singletonList(event(30000,17,null)),new ScreenUsage.Builder());
+        duration(locked,"reader",20000);duration(locked,Core.OTHER,100000);
+        DeferredStats.Sample off=sample(120000,false,90000,null);
+        Map<String,Long> sleep=DeferredStats.attributeInterval(timeline,a,off,Collections.emptyList(),new ScreenUsage.Builder());
+        duration(sleep,"reader",90000);duration(sleep,Core.OFF,30000);
+        Map<String,Long> wake=DeferredStats.attributeInterval(timeline,off,sample(240000,true,160000,"reader"),Collections.emptyList(),new ScreenUsage.Builder());
+        duration(wake,Core.OFF,40000);duration(wake,"reader",80000);
+        timeline.seed(false,false);
+        duration(DeferredStats.attributeInterval(timeline,sample(0,true,-1,null),sample(120000,true,-1,null),
+            Collections.emptyList(),new ScreenUsage.Builder()),Core.OFF,120000);
+    }
+
     static void hourlyEnergy(){
         TimeZone zone=TimeZone.getTimeZone("Asia/Shanghai");Calendar c=Calendar.getInstance(zone);
         c.clear();c.set(2026,Calendar.OCTOBER,29);long day=c.getTimeInMillis(),hour=3600000;
@@ -106,6 +145,7 @@ public final class UsageAccountingTest {
 
     public static void main(String[] args)throws Exception{
         timelineBoundaries();
+        sampledAttribution();
         hourlyEnergy();
         gameAppFps();
         System.out.println("UsageAccounting: timeline boundaries, hourly energy splitting and game app FPS passed");

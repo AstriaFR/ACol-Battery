@@ -29,7 +29,7 @@ public final class DeferredStatsTest {
         check(initial.getBoolean("usagePending")&&initial.getJSONArray("apps").length()==0&&reads.get()==0,"first detail exposes pending accounting without blocking on event queries");
         m.deferred.capture(false,0);check(reads.get()==0,"screen off defers the initial batch");
         m.deferred.captureSchedule.screen(true,SystemClock.elapsedRealtime());
-        m.deferred.capture(false,0);check(reads.get()==1,"initial batch read");m.deferred.capture(false,0);check(reads.get()==1,"no repeated event query before the two-hour deadline");
+        m.deferred.capture(false,0);check(reads.get()==1,"initial batch read");m.deferred.capture(false,0);check(reads.get()==1,"no repeated event query before the 20-minute deadline");
         check(count(m,"SELECT COUNT(*) FROM apps")==0,"capture never calculates");m.deferred.capture(true,id);m.deferred.calculate(id);near(amount(m,id,"mah"),10,"first RM interval");near(amount(m,id,"ms"),120000,"usage duration");
         JSONObject settled=m.server.dispatch(new JSONObject().put("action","settle_usage").put("args",new JSONArray().put(id)));
         check(!settled.getBoolean("usagePending")&&settled.getJSONArray("apps").length()>0,"settlement completion returns ready totals");

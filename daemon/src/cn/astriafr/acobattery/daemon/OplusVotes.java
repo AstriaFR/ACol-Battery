@@ -31,7 +31,7 @@ final class OplusVotes {
     private static final String UFCS_DT="oplus,ufcs_charge";
     private static final String[] WIRED_COOL_DOWN_TYPES={"normal","pdqc","vooc"};
     private static final int WIRED_COOL_DOWN_TABLE_LIMIT=31;
-    private static final int DISCHARGE_VOLTAGE_MIN_MV=2500,DISCHARGE_VOLTAGE_MAX_MV=3500;
+    private static final int DISCHARGE_VOLTAGE_MIN_MV=2400,DISCHARGE_VOLTAGE_MAX_MV=3500;
     private static final int FLOAT_VOLTAGE_MAX_MV=4550;
     private static final int FLOAT_MAX_MIN_MV=4450,FLOAT_MAX_MAX_MV=4560;
     private static final Range FLOAT_VOLTAGE_RANGE=new Range(4200,FLOAT_VOLTAGE_MAX_MV);

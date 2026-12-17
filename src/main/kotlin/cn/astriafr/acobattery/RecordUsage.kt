@@ -178,7 +178,7 @@ internal fun Front.energyPanel(initial:JSONObject,chart:Curve):(JSONObject?)->Un
             val names=data.optJSONObject("labels")
             val entries=data.optJSONArray("apps")?.optJSONArray(h)?.rows().orEmpty()
             show(entries.sortedByDescending{it.optDouble(1)}.filter{it.optDouble(1)>=.015}.map{
-                val pkg=it.getString(0);HourLine(names?.optString(pkg,pkg)?:pkg,it.getDouble(1).f(2)+" Wh")
+                val pkg=it.getString(0);HourLine(names?.optString(pkg,pkg)?:pkg,it.getDouble(1).f(2)+" Wh",pkg=pkg)
             })
         }else{
             val a=max(start,date.atTime(h,0).atZone(zone).toInstant().toEpochMilli())
@@ -195,7 +195,7 @@ internal fun Front.energyPanel(initial:JSONObject,chart:Curve):(JSONObject?)->Un
                     val ms=chart.screen.awakeMillis(max(a,row.getLong(0))-start,min(b,row.getLong(1))-start)
                     if(ms>0)times[pkg]=(times[pkg]?:0L)+ms
                 }
-                show(times.entries.sortedByDescending{it.value}.map{(pkg,ms)->HourLine(labels?.optString(pkg,pkg)?:pkg,rounded(ms))})
+                show(times.entries.sortedByDescending{it.value}.map{(pkg,ms)->HourLine(labels?.optString(pkg,pkg)?:pkg,rounded(ms),pkg=pkg)})
             }
         }
     }

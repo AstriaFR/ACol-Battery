@@ -23,26 +23,35 @@ final class DeferredStats {
     interface Host {
         boolean activeSession(long id);
         Core.Reading settledReading(long id);
-        boolean interactive();double credit(long id);
+        boolean interactive();long screenSince();double credit(long id);
         void usageError(Throwable error);void observe(Throwable error);void statsChanged();
         default void eventsReady(){}
+        default void observedPackage(String pkg){}
     }
     final Context ctx;final RecordStore store;final SQLiteDatabase db;final Host host;
     final LinkedHashMap<String,Long> screenUsageReads=new LinkedHashMap<>(16,.75f,true);
     final Map<Long,Boolean> modes=new ConcurrentHashMap<>();
+    private FocusedTask.Lookup focusLookup;
     interface EventReader{List<Core.Event> read(long from,long to)throws Exception;}
     EventReader reader;
     FutureTask<List<Core.Event>> eventRead;
     List<Pending> eventBatch;
     final CaptureSchedule captureSchedule=new CaptureSchedule();
     static final class CaptureSchedule {
-        static final long INTERVAL_MS=2*3600000L;
+        static final long INTERVAL_MS=20*60000L;
         long deadline=Long.MAX_VALUE,remaining=INTERVAL_MS;
+        boolean offPending;
         boolean screen(boolean interactive,long now){
             if(interactive==(deadline!=Long.MAX_VALUE))return false;
             if(interactive)deadline=now+remaining;
-            else{remaining=Math.max(0,deadline-now);deadline=Long.MAX_VALUE;}
+            else{remaining=Math.max(0,deadline-now);deadline=Long.MAX_VALUE;offPending=true;}
             return true;
+        }
+        boolean due(long now){return offPending||now>=deadline;}
+        void dispatched(long now){
+            // An extra screen-off capture does not spend the remaining interactive time.
+            if(!offPending||now>=deadline||deadline==Long.MAX_VALUE&&remaining==0)schedule(now,INTERVAL_MS);
+            offPending=false;
         }
         void schedule(long now,long delay){
             remaining=delay;
@@ -64,6 +73,13 @@ final class DeferredStats {
         if(!finalized)db.execSQL("ALTER TABLE usage_deferred ADD COLUMN finalized INTEGER NOT NULL DEFAULT 0");
         if(!tailChecked)db.execSQL("ALTER TABLE usage_deferred ADD COLUMN tail_checked INTEGER NOT NULL DEFAULT 0");
         db.execSQL("CREATE TABLE IF NOT EXISTS usage_raw(session INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,x INTEGER NOT NULL,wall INTEGER NOT NULL,rm REAL,voltage REAL,online INTEGER NOT NULL,screen_on INTEGER NOT NULL,quality INTEGER NOT NULL,max_gap INTEGER NOT NULL,discharge_interval INTEGER NOT NULL,PRIMARY KEY(session,x)) WITHOUT ROWID");
+        // Nullable evidence keeps samples captured by earlier builds distinguishable.
+        boolean since,focus;
+        try(Cursor c=db.rawQuery("SELECT * FROM usage_raw LIMIT 0",null)){
+            since=c.getColumnIndex("screen_since")>=0;focus=c.getColumnIndex("focus_pkg")>=0;
+        }
+        if(!since)db.execSQL("ALTER TABLE usage_raw ADD COLUMN screen_since INTEGER");
+        if(!focus)db.execSQL("ALTER TABLE usage_raw ADD COLUMN focus_pkg TEXT");
         db.execSQL("CREATE TABLE IF NOT EXISTS usage_events(session INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,time INTEGER NOT NULL,type INTEGER NOT NULL,pkg TEXT NOT NULL,activity TEXT NOT NULL,instance INTEGER NOT NULL,UNIQUE(session,time,type,pkg,activity,instance))");
         db.execSQL("CREATE INDEX IF NOT EXISTS usage_events_time ON usage_events(session,time)");
         db.execSQL("CREATE TABLE IF NOT EXISTS usage_baseline(session INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,pkg TEXT NOT NULL,ms INTEGER NOT NULL,mah REAL NOT NULL,energy_mwh REAL NOT NULL,energy_ms INTEGER NOT NULL,mah_ms INTEGER NOT NULL,PRIMARY KEY(session,pkg)) WITHOUT ROWID");
@@ -126,12 +142,27 @@ final class DeferredStats {
     void raw(long id,long start,Core.Reading r,int quality,long maxGap){
         raw(id,start,r,quality,maxGap,true);
     }
+    private String focusedPackage(){
+        try{
+            android.app.KeyguardManager guard=ctx.getSystemService(android.app.KeyguardManager.class);
+            if(guard==null||guard.isKeyguardLocked())return null;
+            if(focusLookup==null)focusLookup=new FocusedTask.Lookup();
+            FocusedTask task=focusLookup.read(0);
+            return task==null?null:task.activity.getPackageName();
+        }catch(ReflectiveOperationException|RuntimeException unavailable){return null;}
+    }
     void raw(long id,long start,Core.Reading r,int quality,long maxGap,boolean discharge){
         // Preserve the existing main-user attribution boundary without querying usage events.
         try{if((Integer)Class.forName("android.app.ActivityManager").getMethod("getCurrentUser").invoke(null)!=0)quality|=ATTRIBUTION_UNAVAILABLE;}
         catch(Throwable unavailable){quality|=ATTRIBUTION_UNAVAILABLE;}
-        db.execSQL("INSERT OR IGNORE INTO usage_raw(session,x,wall,rm,voltage,online,screen_on,quality,max_gap,discharge_interval) VALUES(?,?,?,?,?,?,?,?,?,?)",
-            new Object[]{id,Math.max(0,r.elapsed-start),r.wall,nullable(r.rm),nullable(r.voltage()),r.online?1:0,host.interactive()?1:0,quality,maxGap,discharge?1:0});
+        boolean on=host.interactive();
+        long since=host.screenSince(),age=SystemClock.elapsedRealtime()-r.elapsed;
+        // Never attach the current foreground app to a restored or delayed sample.
+        boolean live=since>=0&&since<=r.elapsed&&age>=0&&age<=2000&&(quality&ATTRIBUTION_UNAVAILABLE)==0;
+        String focus=live&&on?focusedPackage():null;
+        if(focus!=null)host.observedPackage(focus);
+        db.execSQL("INSERT OR IGNORE INTO usage_raw(session,x,wall,rm,voltage,online,screen_on,quality,max_gap,discharge_interval,screen_since,focus_pkg) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+            new Object[]{id,Math.max(0,r.elapsed-start),r.wall,nullable(r.rm),nullable(r.voltage()),r.online?1:0,on?1:0,quality,maxGap,discharge?1:0,live?Math.max(0,since-start):null,focus});
     }
     void requestCapture(){captureSchedule.schedule(SystemClock.elapsedRealtime(),0);}
     void rebaseDischargeStart(long id){
@@ -140,10 +171,13 @@ final class DeferredStats {
         db.execSQL("UPDATE usage_deferred SET dirty=1,event_revision=event_revision+1 WHERE session=? AND finalized=0",new Object[]{id});
     }
     static final class Pending{
-        final long id,from,to;
+        final long id,from,to,recordStart;
         final boolean checkTail;
         Pending(long id,long from,long to){this(id,from,to,false);}
-        Pending(long id,long from,long to,boolean checkTail){this.id=id;this.from=from;this.to=to;this.checkTail=checkTail;}
+        Pending(long id,long from,long to,boolean checkTail){this(id,from,to,checkTail,from);}
+        Pending(long id,long from,long to,boolean checkTail,long recordStart){
+            this.id=id;this.from=from;this.to=to;this.checkTail=checkTail;this.recordStart=recordStart;
+        }
     }
     void saveEvents(List<Pending> batch,List<Core.Event> events){
         boolean own=!db.inTransaction();if(own)db.beginTransaction();
@@ -158,7 +192,10 @@ final class DeferredStats {
                 for(Core.Event event:events){
                     if(event.time<item.from||event.time>item.to)continue;
                     insert.clearBindings();insert.bindLong(1,item.id);insert.bindLong(2,event.time);insert.bindLong(3,event.type);insert.bindString(4,Objects.toString(event.pkg,""));insert.bindString(5,Objects.toString(event.activity,""));insert.bindLong(6,event.instance);
-                    if(insert.executeInsert()!=-1&&event.time<=computed)late=true;
+                    if(insert.executeInsert()!=-1){
+                        if(event.time<=computed)late=true;
+                        if(host!=null&&event.type==1&&event.time>=item.recordStart)host.observedPackage(event.pkg);
+                    }
                 }
                 db.execSQL("UPDATE usage_deferred SET event_wall=MAX(COALESCE(event_wall,0),?),event_revision=event_revision+1,dirty=MAX(dirty,?),tail_checked=MAX(tail_checked,?) WHERE session=?",new Object[]{item.to,late?1:0,item.checkTail?1:0,item.id});
             }
@@ -182,13 +219,13 @@ final class DeferredStats {
         capture(force,only,System.currentTimeMillis(),false);
     }
     private void capture(boolean force,long only,long wallNow,boolean wait){
-        long now=SystemClock.elapsedRealtime();boolean due=force||now>=captureSchedule.deadline;
+        long now=SystemClock.elapsedRealtime();boolean due=force||captureSchedule.due(now);
         try{
             // A timed-out Binder read continues in its worker. Consume it once it
             // finishes instead of replacing a useful result with another query.
             if(eventRead!=null){
                 if(!eventRead.isDone()&&!wait){
-                    if(!force&&due)captureSchedule.schedule(now,60000);
+                    if(!force&&now>=captureSchedule.deadline)captureSchedule.schedule(now,60000);
                     return;
                 }
                 requireMainUser();
@@ -210,10 +247,10 @@ final class DeferredStats {
                     long begin=c.isNull(1)?cursor:Math.max(0,cursor-5000);
                     // A prior read may cover the timestamp but predate event publication.
                     if(checkTail)begin=Math.min(begin,Math.max(0,end-TAIL_GRACE_MS));
-                    pending.add(new Pending(c.getLong(0),begin,target,checkTail));from=Math.min(from,begin);to=Math.max(to,target);
+                    pending.add(new Pending(c.getLong(0),begin,target,checkTail,c.getLong(3)));from=Math.min(from,begin);to=Math.max(to,target);
                 }
             }
-            if(pending.isEmpty()){if(!force)captureSchedule.schedule(now,CaptureSchedule.INTERVAL_MS);return;}
+            if(pending.isEmpty()){if(only==0)captureSchedule.dispatched(now);return;}
             requireMainUser();
             final long queryFrom=from,queryTo=to;
             eventBatch=pending;eventRead=new FutureTask<List<Core.Event>>(() -> reader.read(queryFrom,queryTo)){
@@ -221,10 +258,13 @@ final class DeferredStats {
             };
             Thread query=new Thread(eventRead,"aco-usage-batch");query.setDaemon(true);query.start();
             if(wait)completeRead(eventRead.get(8,TimeUnit.SECONDS));
-            if(only==0)captureSchedule.schedule(now,CaptureSchedule.INTERVAL_MS);
+            if(only==0)captureSchedule.dispatched(now);
         }catch(Throwable error){
             if(error instanceof ExecutionException||error instanceof CancellationException){eventRead=null;eventBatch=null;}
-            if(only==0)captureSchedule.schedule(now,60000);
+            if(only==0){
+                captureSchedule.offPending=false;
+                captureSchedule.schedule(now,60000);
+            }
             if(host!=null){host.usageError(error);host.observe(error);}
             FallbackDiagnostics.record("应用事件批量读取",error);
         }
@@ -237,8 +277,57 @@ final class DeferredStats {
         JSONObject value=new JSONObject(json);Core.Timeline.State state=new Core.Timeline.State();state.screen=value.getBoolean("screen");state.locked=value.getBoolean("locked");state.known=value.getBoolean("known");
         JSONArray resumed=value.getJSONArray("resumed");for(int i=0;i<resumed.length();i++){JSONArray entry=resumed.getJSONArray(i);state.resumed.put(entry.getString(0),entry.getString(1));}timeline.restore(state);
     }
-    static final class Sample{long x,wall,maxGap;double rm,voltage;boolean online,screen,discharge;int quality;}
-    static Sample sample(Cursor c){Sample r=new Sample();r.x=c.getLong(0);r.wall=c.getLong(1);r.rm=c.isNull(2)?Double.NaN:c.getDouble(2);r.voltage=c.isNull(3)?Double.NaN:c.getDouble(3);r.online=c.getInt(4)!=0;r.screen=c.getInt(5)!=0;r.quality=c.getInt(6);r.maxGap=c.getLong(7);r.discharge=c.getInt(8)!=0;return r;}
+    static final class Sample{
+        long x,wall,maxGap,screenSince=-1;
+        double rm,voltage;
+        boolean online,screen,discharge;
+        int quality;
+        String focus;
+    }
+    static Sample sample(Cursor c){
+        Sample r=new Sample();r.x=c.getLong(0);r.wall=c.getLong(1);
+        r.rm=c.isNull(2)?Double.NaN:c.getDouble(2);r.voltage=c.isNull(3)?Double.NaN:c.getDouble(3);
+        r.online=c.getInt(4)!=0;r.screen=c.getInt(5)!=0;r.quality=c.getInt(6);r.maxGap=c.getLong(7);r.discharge=c.getInt(8)!=0;
+        if(!c.isNull(9))r.screenSince=c.getLong(9);
+        r.focus=c.getString(10);
+        return r;
+    }
+    /** Apply live evidence only to its own interval. Keep lifecycle state for the next split. */
+    static Map<String,Long> attributeInterval(Core.Timeline timeline,Sample a,Sample b,List<Core.Event> events,ScreenUsage.Builder spans){
+        boolean stable=b.screenSince>=0&&b.screenSince<=a.x;
+        if(a.screenSince>=0||stable)timeline.confirmScreen(stable?b.screen:a.screen,a.focus);
+        boolean sameFocus=stable&&a.screen&&b.screen&&a.focus!=null&&a.focus.equals(b.focus);
+        Core.Event lastScreen=null;
+        for(Core.Event event:events){
+            switch(event.type){
+                case 15:case 16:case 26:case 27:
+                    lastScreen=event;
+                    sameFocus=false;
+                    break;
+                case 17:case 18:case 2:case 23:sameFocus=false;break;
+                case 1:if(!Objects.equals(event.pkg,a.focus))sameFocus=false;break;
+            }
+        }
+        // A measured transition can fill a missing UsageStats edge. Preserve explicit
+        // event boundaries when available, including short off/on cycles within a sample.
+        if(b.screenSince>a.x&&b.screenSince<=b.x){
+            long edge=a.wall+Math.round((b.screenSince-a.x)*(double)(b.wall-a.wall)/(b.x-a.x));
+            boolean on=lastScreen==null?timeline.screenOn():lastScreen.type==15;
+            if(on!=b.screen&&(lastScreen==null||lastScreen.time<edge)){
+                List<Core.Event> repaired=new ArrayList<>(events);
+                int i=0;while(i<repaired.size()&&repaired.get(i).time<=edge)i++;
+                repaired.add(i,new Core.Event(edge,b.screen?15:16,null));
+                events=repaired;
+            }
+        }
+        Map<String,Long> split=timeline.split(a.wall,b.wall,events,spans);
+        if(sameFocus&&split.size()==1&&split.containsKey(Core.OTHER)){
+            spans.apps.clear();
+            spans.acceptApp(a.wall,b.wall,a.focus);
+            split=Collections.singletonMap(a.focus,b.wall-a.wall);
+        }
+        return split;
+    }
     List<Core.Event> events(long id){
         List<Core.Event> list=new ArrayList<>();try(Cursor c=db.rawQuery("SELECT time,type,pkg,activity,instance FROM usage_events WHERE session=? ORDER BY time,rowid",new String[]{""+id})){
             while(c.moveToNext())list.add(new Core.Event(c.getLong(0),c.getInt(1),c.getString(2).isEmpty()?null:c.getString(2),c.getString(3).isEmpty()?null:c.getString(3),c.getInt(4)));
@@ -313,7 +402,7 @@ final class DeferredStats {
             if(c.moveToFirst())latestWall=c.getLong(0);
         }
         int eventIndex=0;Sample previous=null;
-        try(Cursor c=db.rawQuery("SELECT x,wall,rm,voltage,online,screen_on,quality,max_gap,discharge_interval FROM usage_raw WHERE session=? AND x>=? AND x<=? ORDER BY x",new String[]{""+id,""+Math.max(startX,cursor),""+endX})){
+        try(Cursor c=db.rawQuery("SELECT x,wall,rm,voltage,online,screen_on,quality,max_gap,discharge_interval,screen_since,focus_pkg FROM usage_raw WHERE session=? AND x>=? AND x<=? ORDER BY x",new String[]{""+id,""+Math.max(startX,cursor),""+endX})){
                 while(c.moveToNext()){
                     Sample current=sample(c);if(current.wall>eventWall)break;
                     if(previous==null){
@@ -345,7 +434,7 @@ final class DeferredStats {
                         if(!clockJump&&!overlapping)for(int i=first;i<eventIndex;i++)timeline.apply(events.get(i));
                         if(gap)depletion.reset();
                     }
-                    else split=timeline.split(previous.wall,current.wall,events.subList(first,eventIndex),spans);
+                    else split=attributeInterval(timeline,previous,current,events.subList(first,eventIndex),spans);
                     ScreenUsage.Builder mapped=attributable?spans.onRecordClock(previous.wall,current.wall,wallStart+previous.x,wallStart+current.x):null;
                     if(mapped!=null){split=new LinkedHashMap<>();for(ScreenUsage.AppSpan span:mapped.apps)split.put(span.pkg,split.getOrDefault(span.pkg,0L)+span.end-span.start);}
                     boolean discharging=!game||current.discharge;
@@ -569,8 +658,7 @@ final class DeferredStats {
             if(covered<to-from){complete=false;if(retryCursor<0)retryCursor=interval[1];}
             String top="";long longest=0;for(Map.Entry<String,Long> entry:totals.entrySet())if(entry.getValue()>longest){top=entry.getKey();longest=entry.getValue();}
             if(longest>0&&!labels.has(top)){
-                String label=top.equals(Core.OTHER)?"其他亮屏使用":top;
-                if(!top.equals(Core.OTHER))try{label=ctx.getPackageManager().getApplicationLabel(ctx.getPackageManager().getApplicationInfo(top,0)).toString();}catch(Exception ignored){}
+                String label=top.equals(Core.OTHER)?"其他亮屏使用":AppMetadata.label(ctx,top);
                 labels.put(top,label);
             }
             apps.put(new JSONArray().put(interval[1]).put(longest>0?top:JSONObject.NULL).put(to<=from?"none":longest>0?"app":covered>=to-from?"off":"missing"));
@@ -620,8 +708,7 @@ final class DeferredStats {
         for(ScreenUsage.AppSpan span:spans){
             segments.put(new JSONArray().put(span.start).put(span.end).put(span.pkg));
             if(!labels.has(span.pkg)&&!span.pkg.equals(Core.OFF)){
-                String label=span.pkg.equals(Core.OTHER)?"其他亮屏使用":span.pkg;
-                if(!span.pkg.equals(Core.OTHER))try{label=ctx.getPackageManager().getApplicationLabel(ctx.getPackageManager().getApplicationInfo(span.pkg,0)).toString();}catch(Exception ignored){}
+                String label=span.pkg.equals(Core.OTHER)?"其他亮屏使用":AppMetadata.label(ctx,span.pkg);
                 labels.put(span.pkg,label);
             }
         }
@@ -707,8 +794,7 @@ final class DeferredStats {
             for(Map.Entry<String,Double> app:hours.apps.get(h).entrySet()){
                 String pkg=app.getKey();entries.put(new JSONArray().put(pkg).put(app.getValue()));
                 if(!labels.has(pkg)){
-                    String label=pkg.equals(Core.OFF)?"息屏":pkg.equals(Core.OTHER)?"其他":pkg;
-                    if(!pkg.equals(Core.OFF)&&!pkg.equals(Core.OTHER))try{label=ctx.getPackageManager().getApplicationLabel(ctx.getPackageManager().getApplicationInfo(pkg,0)).toString();}catch(Exception ignored){}
+                    String label=pkg.equals(Core.OFF)?"息屏":pkg.equals(Core.OTHER)?"其他":AppMetadata.label(ctx,pkg);
                     labels.put(pkg,label);
                 }
             }
@@ -767,8 +853,7 @@ final class DeferredStats {
                 String pkg=c.getString(0);long ms=c.getLong(1);double mah=c.getDouble(2);
                 double energy=c.getDouble(3);long energyMs=c.getLong(4),mahMs=c.getLong(5);
                 if(pkg.equals(Core.OTHER)||pkg.equals(Core.UNATTRIBUTED)||(!pkg.equals(Core.OFF)&&ms<=60000)){otherMs+=ms;otherMah+=mah;otherEnergy+=energy;otherEnergyMs+=energyMs;otherMahMs+=mahMs;continue;}
-                String label=pkg.equals(Core.OFF)?"息屏待机":pkg;
-                if(!pkg.equals(Core.OFF))try{label=ctx.getPackageManager().getApplicationLabel(ctx.getPackageManager().getApplicationInfo(pkg,0)).toString();}catch(Exception ignored){}
+                String label=pkg.equals(Core.OFF)?"息屏待机":AppMetadata.label(ctx,pkg);
                 JSONObject app=appJson(pkg,label,ms,mah,energy,energyMs,mahMs);
                 Double averageFps=fps.average(pkg);if(averageFps!=null)app.put("avgFps",averageFps);
                 result.put(app);

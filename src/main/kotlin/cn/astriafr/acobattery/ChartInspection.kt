@@ -58,7 +58,7 @@ internal fun Curve.describe(row:DoubleArray):List<String> = buildList{
     val quality=when{
         flags and 64!=0->" · 重启衔接"
         flags and 8!=0->" · 后台衔接"
-        flags and (32 or 128 or 256 or 512).inv()!=0->" · 数据异常"
+        flags and (32 or 128 or 256 or 512 or ReadingRules.HALF_CHARGE_CURRENT).inv()!=0->" · 数据异常"
         else->""
     }
     if(stamp>0)add("时间  "+stamp.stamp(when{history->"yyyy/MM/dd HH:mm:ss.S";fast->"MM/dd HH:mm:ss.S";else->"MM/dd HH:mm:ss"}))

@@ -3,6 +3,8 @@ package cn.astriafr.acobattery
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.Rect
+import android.graphics.Typeface
 import android.text.SpannableString
 import android.text.Spanned
 import android.text.style.RelativeSizeSpan
@@ -10,12 +12,62 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.widget.TextView
+import kotlin.math.roundToInt
 
 /** Align numbers to the same layout units as the rest of the page, including on narrow windows. */
-internal fun Design.summaryNumber(size:Int,align:Int=Gravity.START)=text("—",size,ink,true).apply {
+internal fun Design.summaryNumber(size:Int,align:Int=Gravity.START,minimum:Int=9)=text("—",size,ink,true).apply {
     gravity=align or Gravity.CENTER_VERTICAL
     maxLines=1
-    setAutoSizeTextTypeUniformWithConfiguration(dp(9),dp(size),1,TypedValue.COMPLEX_UNIT_PX)
+    setAutoSizeTextTypeUniformWithConfiguration(dp(minimum),dp(size),1,TypedValue.COMPLEX_UNIT_PX)
+}
+
+/** Align visible digits; a sign or the smaller percent suffix must not shift them. */
+internal class OverviewNumber(ui:Design,size:Int):TextView(ui.app) {
+    val preferredTextSize=ui.dp(size).toFloat()
+    private val digitBounds=Rect()
+    private var targetDigitTop:Int?=null
+
+    init {
+        text="—"
+        setTextColor(ui.ink)
+        setTextSize(TypedValue.COMPLEX_UNIT_PX,preferredTextSize)
+        fontFeatureSettings="tnum"
+        typeface=Typeface.create(Typeface.SANS_SERIF,500,false)
+        includeFontPadding=false
+        if(size>=24)letterSpacing=-.025f
+        gravity=Gravity.CENTER
+        maxLines=1
+    }
+
+    private fun digitTop():Int? {
+        val value=text.toString()
+        var top:Int?=null
+        for(i in value.indices)if(value[i] in '0'..'9'){
+            paint.getTextBounds(value,i,i+1,digitBounds)
+            top=minOf(top?:digitBounds.top,digitBounds.top)
+        }
+        return top
+    }
+
+    fun referenceDigitTop():Int {
+        val font=paint.fontMetrics
+        return ((height-font.ascent-font.descent)/2f).roundToInt()+(digitTop()?:font.ascent.roundToInt())
+    }
+
+    fun alignDigitTop(top:Int){
+        if(targetDigitTop!=top){targetDigitTop=top;invalidate()}
+    }
+
+    override fun onDraw(canvas:Canvas){
+        val actual=baseline
+        val digits=digitTop()
+        if(actual<0||digits==null){super.onDraw(canvas);return}
+        val shift=(targetDigitTop?:referenceDigitTop())-digits-actual
+        val saved=canvas.save()
+        canvas.translate(0f,shift.toFloat())
+        super.onDraw(canvas)
+        canvas.restoreToCount(saved)
+    }
 }
 
 internal fun TextView.measurement(value:String,tone:Int,unit:String=""){

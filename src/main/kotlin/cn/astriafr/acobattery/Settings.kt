@@ -168,6 +168,7 @@ private fun Front.general(data:JSONObject){
                 }
             }
         }
+        label("收藏的记录不计入在数量内，也不会自动删除",12,muted,gap=8)
     }
     body.group(16) {
         setting(14);space(10);setting(2)
@@ -192,9 +193,11 @@ private fun Front.general(data:JSONObject){
                 else "请确认与设备规格一致。进行中的记录会结束，后续记录将使用新的电芯数量"
             confirm("设为"+cells[index]+"？",hint){write("set_cell_count "+(index+1))}
         }
+        space(6)
         if(current==1){
-            space(6)
             toggle("双电芯电流倍增",data.optBoolean("doubleCellCurrent",true)){write("set_double_cell_current "+it.bit)}
+        }else if(current==0){
+            toggle("充电电流减半显示",data.optBoolean("halfChargeCurrent")){write("set_half_charge_current "+it.bit)}
         }
     }
     body.put(box(),gap=10).apply {
@@ -221,10 +224,10 @@ private fun Front.general(data:JSONObject){
         }
         pair("错误日志","恢复默认设置",{open(Page.LOGS)}){
             confirm("恢复默认设置？","恢复默认设置和跟随系统主题。游戏性能统计与性能监视器将关闭，记录总开关将开启。已有记录和备份会保留"){
+                homeCache.clearReading()
                 changeSettings({
                     api("reset_settings")
                     if(data.optBoolean("fastEnabled"))api("set_fast 0")
-                    if(data.optBoolean("powerDisplayEnabled"))api("set_power_display 0")
                     if(!data.optBoolean("recordingEnabled"))api("set_recording 1")
                     saveChartExtrema(true)
                 }){theme(null)}

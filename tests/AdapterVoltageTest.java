@@ -12,10 +12,13 @@ public final class AdapterVoltageTest {
     }
 
     private static void range(AdapterVoltage r,int max,int defaultMv){
-        check(r.max==max&&r.min==max-100&&r.resolve(0)==defaultMv,"range and default");
-        for(int mv=max-100;mv<=max;mv+=10)check(r.accepts(mv)&&r.resolve(mv)==mv,"valid step");
-        check(!r.accepts(max+10)&&!r.accepts(max-110)&&!r.accepts(max-1),"invalid input");
-        check(r.resolve(max+10)==max&&r.resolve(max-110)==max-100,"saved setting bounds");
+        check(r.max==max&&r.min==4400&&r.resolve(0)==defaultMv&&r.accepts(defaultMv)
+            &&r.resolve(defaultMv)==defaultMv,"range and default "+max+" / "+defaultMv);
+        for(int mv=max;mv>=4400;mv-=10)check(r.accepts(mv)&&r.resolve(mv)==mv,"valid step "+mv);
+        check(r.accepts(4400)&&r.resolve(4400)==4400,"minimum for "+max);
+        check(!r.accepts(max+10)&&!r.accepts(4399)&&r.accepts(max-2)==(defaultMv==max-2),"invalid input");
+        check(r.resolve(max+10)==max&&r.resolve(4399)==4400,"saved setting bounds");
+        for(int saved=4380;saved<=max+10;saved++)check(r.accepts(r.resolve(saved)),"restored step "+saved);
     }
 
     public static void main(String[] args)throws Exception{
@@ -32,17 +35,32 @@ public final class AdapterVoltageTest {
         Path original=tree.resolve("oplus,ufcs_full_normal_sw_vbat");
         Path third=tree.resolve("oplus,ufcs_full_normal_sw_vbat_third");
         try{
-            range(AdapterVoltage.read(tree,ORIGINAL),4570,4520);
-            range(AdapterVoltage.read(tree,THIRD_PARTY),4500,4450);
+            range(AdapterVoltage.read(tree,ORIGINAL),4570,4530);
+            range(AdapterVoltage.read(tree,THIRD_PARTY),4500,4460);
             Files.write(original,ByteBuffer.allocate(4).putInt(4570).array());
             Files.write(third,ByteBuffer.allocate(4).putInt(4500).array());
             range(AdapterVoltage.read(tree,ORIGINAL),4570,4570);
             range(AdapterVoltage.read(tree,THIRD_PARTY),4500,4500);
-            Files.write(original,ByteBuffer.allocate(4).putInt(4555).array());
-            for(byte[] bad:new byte[][]{new byte[0],new byte[3],new byte[4],new byte[8],{0,0,43,0}}){
+            for(int mv:new int[]{4400,4405,4458,4459,4460,4461,4480,4520,4528,4529,4530,4531,4599,4600,4601,4800,9999}){
+                byte[] cell=ByteBuffer.allocate(4).putInt(mv).array();
+                Files.write(original,cell);
+                Files.write(third,cell);
+                if(mv<4530)range(AdapterVoltage.read(tree,ORIGINAL),4530,mv);
+                else if(mv<=4600)range(AdapterVoltage.read(tree,ORIGINAL),mv,mv);
+                else range(AdapterVoltage.read(tree,ORIGINAL),4600,4540);
+                if(mv<4460)range(AdapterVoltage.read(tree,THIRD_PARTY),4460,mv);
+                else if(mv<=4530)range(AdapterVoltage.read(tree,THIRD_PARTY),mv,mv);
+                else range(AdapterVoltage.read(tree,THIRD_PARTY),4530,4470);
+            }
+            for(byte[] bad:new byte[][]{new byte[0],new byte[3],new byte[4],new byte[8],
+                    ByteBuffer.allocate(4).putInt(4399).array(),ByteBuffer.allocate(4).putInt(-1).array()}){
+                Files.write(original,bad);
                 Files.write(third,bad);
+                range(AdapterVoltage.read(tree,ORIGINAL),4570,4530);
+                range(AdapterVoltage.read(tree,THIRD_PARTY),4500,4460);
+                Files.write(original,ByteBuffer.allocate(4).putInt(4555).array());
                 range(AdapterVoltage.read(tree,ORIGINAL),4555,4555);
-                range(AdapterVoltage.read(tree,THIRD_PARTY),4500,4450);
+                range(AdapterVoltage.read(tree,THIRD_PARTY),4500,4460);
             }
         }finally{
             Files.deleteIfExists(original);
@@ -51,12 +69,21 @@ public final class AdapterVoltageTest {
         }
         check(AdapterVoltage.restore(4570,ORIGINAL,true)==0&&AdapterVoltage.restore(4500,THIRD_PARTY,true)==0,"legacy defaults");
         check(AdapterVoltage.restore(4540,ORIGINAL,true)==4540&&AdapterVoltage.restore(4480,THIRD_PARTY,true)==4480,"manual migration");
-        check(AdapterVoltage.restore(4400,THIRD_PARTY,false)==4400,"new minimum persists");
-        VoltageLimits early=new VoltageLimits(4450,Stage.PRIMARY),late=new VoltageLimits(4450,Stage.HIGH_SOC);
-        check(early.targetMv==4400&&early.rapidMv==4420&&early.pauseMv==4440,"primary offsets");
-        check(late.targetMv==4420&&late.rapidMv==4435&&late.pauseMv==4450,"late offsets");
-        check(!early.shouldPause(null)&&!early.shouldPause(4439)&&early.shouldPause(4440),"primary pause unchanged");
-        check(!late.shouldPause(4449)&&late.shouldPause(4450),"late pause unchanged");
+        for(boolean legacy:new boolean[]{false,true}){
+            check(AdapterVoltage.restore(4400,ORIGINAL,legacy)==4400,"original minimum persists");
+            check(AdapterVoltage.restore(4400,THIRD_PARTY,legacy)==4400,"third-party minimum persists");
+        }
+        for(int limit:new int[]{4400,4450,4500,4570,4600}){
+            VoltageLimits early=new VoltageLimits(limit,Stage.PRIMARY),late=new VoltageLimits(limit,Stage.HIGH_SOC);
+            check(early.halfRiseMv==limit-150&&early.rampEndMv==limit-100&&early.targetMv==limit-50
+                &&early.rapidMv==limit-35&&early.strongMv==limit-20,"primary offsets "+limit);
+            check(late.halfRiseMv==limit-120&&late.rampEndMv==limit-80&&late.targetMv==limit-40
+                &&late.rapidMv==limit-25&&late.strongMv==limit-15,"late offsets "+limit);
+            for(VoltageLimits v:new VoltageLimits[]{early,late}){
+                check(v.pauseMv==limit&&!v.shouldPause(null)&&!v.shouldPause(limit-1)
+                    &&v.shouldPause(limit)&&v.shouldPause(limit+1),"shared pause boundary "+limit);
+            }
+        }
         System.out.println("Adapter voltage checks passed");
     }
 }

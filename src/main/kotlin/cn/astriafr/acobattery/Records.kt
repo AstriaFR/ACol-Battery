@@ -8,7 +8,6 @@ import java.time.*
 
 internal data class Filter(var kind:Int=0,var month:YearMonth?=null,var small:Boolean=false,var favorites:Boolean=false,var selected:YearMonth=YearMonth.now())
 private val types=listOf("全部","充电","放电","游戏")
-internal val JSONObject.kind get()=if(optDouble("fast_seconds")>0)"game" else getString("kind")
 internal val JSONObject.rank get()=if(!active)2 else if(kind=="game")0 else 1
 internal val JSONObject.title get()=when(kind){"game"->"游戏";"charge"->"充电";else->"放电"}
 internal val JSONObject.elapsed get()=getLong("end_elapsed")-getLong("start_elapsed")
@@ -88,27 +87,40 @@ internal fun Front.records(){
     val next=body.put(buttonText("正在加载…",15,muted),gap=18)
     next.minHeight=dp(48)
     var last:JSONObject?=null;var version=0L;var count=0;var loading=false
+    var failed=false
+    var retryWhenLive=false
     var favorites=emptySet<Long>()
     val activeRows=mutableMapOf<Long,RecordTile>()
-    fun load(stars:Set<Long>){
+    fun load(stars:Set<Long>,retry:Boolean=false){
         if(loading)return
-        loading=true
+        loading=true;failed=false;retryWhenLive=false
+        next.isClickable=false
+        next.update("正在加载…")
         val cursor=last
         val query="list ${if(f.small)1 else 0} ${cursor?.getLong("id")?:0} ${f.month?.year?:0} ${f.month?.monthValue?:0} ${f.kind}"
-        read({
+        fun fetchBatch():Batch?{
             var rev=version;var total=0;var all=0
             val result=mutableListOf<JSONObject>()
             val groups=if(f.favorites)stars.chunked(200) else listOf(emptyList())
             for(ids in groups){
                 val param=if(f.favorites||cursor!=null)" $rev ${cursor?.rank?:0}" else ""
                 val data=api(query+param+(if(f.favorites)" "+ids.joinToString(",") else ""))
-                if(data.optBoolean("listChanged"))return@read null
+                if(data.optBoolean("listChanged"))return null
                 rev=data.getLong("listVersion");total+=data.getInt("total");all=data.optInt("totalRecords",total)
                 result+=data.getJSONArray("records").objects()
             }
-            Batch(result.sortedWith(compareBy<JSONObject>{it.rank}.thenByDescending{it.getLong("id")}).take(30),rev,total,all)
-        }){batch->
+            return Batch(result.sortedWith(compareBy<JSONObject>{it.rank}.thenByDescending{it.getLong("id")}).take(30),rev,total,all)
+        }
+        read({runCatching{fetchBatch()}}){result->
             loading=false
+            val batch=result.getOrElse{error->
+                failed=true
+                retryWhenLive=!retry&&error is java.io.IOException
+                next.update("重试")
+                next.press{if(retryWhenLive)load(stars,true) else reload()}
+                if(!retryWhenLive)fail(error)
+                return@read
+            }
             if(batch==null){reload();return@read}
             version=batch.version
             val notes=mutableMapOf<Long,RecordNote>()
@@ -135,7 +147,7 @@ internal fun Front.records(){
     }
     scroll.setOnScrollChangeListener { _,_,y,_,_->
         reveal?.hideDelete()
-        if(y>0&&next.isClickable&&!loading&&body.height-y-scroll.height<=dp(60))load(favorites)
+        if(y>0&&next.isClickable&&!loading&&!failed&&body.height-y-scroll.height<=dp(60))load(favorites)
     }
     database({store.stars()}){favorites=it;load(it)}
     mode=6
@@ -144,6 +156,8 @@ internal fun Front.records(){
         if(version>0 && s!=null&&s.optLong("listVersion",version)!=version)reload()
         else {
             threshold(s?.optInt("hideThresholdPct",10)?:10)
+            // The subscription can reconnect after an interrupted list RPC. Retry this cursor only once.
+            if(retryWhenLive&&s!=null)load(favorites,true)
             packet.optJSONArray("records")?.objects()?.forEach {r->activeRows[r.optLong("id")]?.bind(r,r.optLong("id") in favorites)}
         }
     }
@@ -200,7 +214,7 @@ internal fun Front.detail(){
         body.removeView(loading)
         val record=data.record
         val kind=record.kind
-        val summary=summary(record,data.high,data.rows.lastOrNull())
+        val summary=summary(record,data.high,data.rows)
         val origin=record.optLong("start_wall")
         val plotted=data.rows.forPlot(kind).toMutableList()
         val chart=plot(plotted,data.signals,kind,{export(id,false,data.signals)},record.active){
@@ -245,11 +259,19 @@ internal fun Front.detail(){
                         do{
                             val page=api("interval_apps $id $cursor")
                             val labels=page.optJSONObject("labels")
-                            for(row in page.optJSONArray("apps")?.rows().orEmpty()){
+                            val rows=page.optJSONArray("apps")?.rows().orEmpty()
+                            val missing=rows.mapNotNull{row->
+                                if(row.optString(2)!="app"||row.isNull(1))return@mapNotNull null
+                                val pkg=row.getString(1)
+                                val label=labels?.optString(pkg).orEmpty()
+                                pkg.takeIf{label.isBlank()||label=="null"||label==pkg}
+                            }
+                            val resolved=resolveNames(missing)
+                            for(row in rows){
                                 val pkg=if(row.isNull(1))"" else row.getString(1)
                                 names[row.getLong(0)]=when {
                                     row.optString(2)!="app"||pkg.isBlank()||pkg=="__screenoff__"->null
-                                    else->labels?.optString(pkg,pkg)?:pkg
+                                    else->resolved[pkg]?:labels?.optString(pkg)?.takeUnless{it.isBlank()||it=="null"}?:pkg
                                 }
                             }
                             retry=minOf(retry,page.optLong("retryCursor",Long.MAX_VALUE))
@@ -337,7 +359,6 @@ internal fun Front.detail(){
                     message("记录不存在或已删除")
                 }
                 pkt.optJSONObject("record")?.let { r->
-                    summary(r,pkt)
                     overlays(r,pkt.optLong("statsVersion",latestVersion))
                     val more=pkt.optJSONArray("points")?.samples(r,data.high).orEmpty().filter{it[0]>after}
                     if(more.isNotEmpty()){
@@ -346,11 +367,12 @@ internal fun Front.detail(){
                         plotted+=more.forPlot(kind)
                         chart.recordDuration=r.elapsed;chart.update(plotted,chart.keys,corrected)
                     }
+                    summary(r,pkt)
                     sampleCount(r)
                     if(!r.active)reload() else updateEnergy?.invoke(pkt)
                 }
             }
-            startDetail()
+            startWatch()
         }
     }
 }
@@ -371,13 +393,14 @@ internal fun Front.export(id:Long,perf:Boolean,signals:List<Signal>){
                 if(end==0L)end=page.snapshotEndExclusive()
                 val record=page.optJSONObject("record")
                 val walls=page.optJSONArray("wallTimes")?.rows()?.associate{it.getLong(0) to it.getLong(1)}
-                for(row in page.getJSONArray("points").samples(record,page.optBoolean("highDesignCapacity"))){
+                val high=page.optBoolean("highDesignCapacity")
+                for(row in page.getJSONArray("points").samples()){
                     val x=row[0].toLong();if(x>=end)break
                     val wall=if(perf)walls?.get(x) else row[13].takeIf{it.isFinite()}?.toLong()?:record!!.getLong("start_wall")+x
                     buffer.append(wall?.stamp("yyyy-MM-dd HH:mm:ss.SSS").orEmpty()).append(',').append(x)
                     if(!perf){
-                        for(index in intArrayOf(4,8,9))row[index]/=1000.0
-                        row[6]=(row[6].toInt() and (if(record!!.kind=="game")768 else 512).inv()).toDouble()
+                        val batteryRecord=checkNotNull(record)
+                        ReadingRules.prepareBatteryExport(row,batteryRecord.optInt("cell_count"),batteryRecord.kind,high)
                     }
                     val indices=if(perf)signals.map{it.index} else listOf(1,2,3,4,5,8,9,10,11,12,14,15,7,6)
                     for(i in indices){

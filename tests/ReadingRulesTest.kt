@@ -3,13 +3,36 @@ package cn.astriafr.acobattery
 import org.json.JSONObject
 
 private fun recordSummary(){
+    val adapter=JSONObject().put("chargingProtocol","USB PD PPS").put("usbInputVoltage",11000)
+    val profile=JSONObject().put("source","profile").put("mw",55000).put("mv",11000).put("ma",5000)
+    adapter.put("handshake",profile)
+    with(LiveCharge(adapter)){
+        check(protocol=="USB PD PPS"&&fullPower=="11V5A 55W")
+        check(watts=="55"&&pair=="11V5A"&&powerLabel=="协商功率"&&sourceLabel=="协议档位")
+    }
+    profile.put("source","contract").put("mw",29970).put("mv",9000).put("ma",3330)
+    check(LiveCharge(adapter).fullPower=="9V3.33A 29.97W")
+    adapter.put("chargingProtocol","SUPERVOOC").put("handshake",JSONObject().put("mw",120000).put("source","profile"))
+    with(LiveCharge(adapter)){check(protocol=="SUPERVOOC"&&pair==null&&fullPower=="120W")}
+    adapter.remove("handshake")
+    adapter.put("usbInputVoltage",5000).put("power",13.5)
+    with(LiveCharge(adapter)){check(protocol=="SUPERVOOC(5V)"&&watts==null&&fullPower=="—")}
+    adapter.put("handshake",JSONObject().put("source","reference").put("mw",18000))
+    check(LiveCharge(adapter).powerLabel=="驱动参考功率")
+    adapter.put("handshake",JSONObject().put("source","wireless").put("mw",15000))
+    with(LiveCharge(adapter)){check(protocol=="无线充电"&&powerLabel=="无线档位功率"&&watts=="15")}
+    with(LiveCharge(JSONObject())){check(protocol=="—"&&fullPower=="—")}
+    check(ChargeProtocolText.format(null,55000)=="—")
+    check(ChargeProtocolText.format("—",55000)=="—")
+    check(ChargeProtocolText.format("USB PD PPS",55000)=="PPS 55W")
+    check(ChargeProtocolText.format("SUPERVOOC",0)=="SVOOC")
     val record=JSONObject().put("kind","discharge").put("cell_count",2).put("active",1)
         .put("pct_start",96).put("pct_end",74).put("rm_start",5216).put("rm_end",4000)
     val last=DoubleArray(16){Double.NaN}.apply{
         this[4]=4125.0;this[8]=4124.0;this[9]=4126.0;this[10]=32.1
     }
     val reading=JSONObject().put("pct",73).put("rm",3966).put("cell1",4119).put("cell2",4123).put("temp",31.7)
-    fun summary()=RecordSummaryValues(record,reading,last)
+    fun summary()=RecordSummaryValues(record,reading,listOf(last),false)
     val now=summary()
     fun positions(levels:RecordRange,charge:Boolean=false)=
         listOf(levels.first,levels.last).map{it?.let{pct->levels.stripPercent(pct,charge)}}
@@ -39,7 +62,15 @@ private fun recordSummary(){
     check(finalVoltageMv(2,DoubleArray(16){Double.NaN})==null)
     check(summary().voltageText=="4.125 V"&&summary().protocol=="—")
     record.put("charging_protocol","SUPERVOOC")
-    check(summary().levels.display(2,"%")=="+76%"&&summary().protocol=="SUPERVOOC")
+    check(summary().levels.display(2,"%")=="+76%"&&summary().protocol=="SVOOC")
+    record.put("charging_power_mw",120000)
+    check(summary().protocol=="SVOOC 120W")
+    record.put("charging_protocol","USB PD PPS").put("charging_power_mw",55000)
+    check(summary().protocol=="PPS 55W")
+    record.put("charging_protocol","USB PD").put("charging_power_mw",19800)
+    check(summary().protocol=="USB PD 19.8W")
+    record.put("charging_power_mw",JSONObject.NULL)
+    check(summary().protocol=="USB PD")
     check(positions(summary().levels,true)==listOf(24,100))
     record.put("kind","discharge").put("fast_seconds",1).put("pct_start",JSONObject.NULL)
     check(summary().levels.change==null&&summary().protocol=="—")
@@ -71,6 +102,15 @@ private fun homeEstimates(){
     check(!status.put("state",0).put("recordingEnabled",false).hasDischargeRecord)
     check(!JSONObject().hasDischargeRecord)
 
+    val refresh=EstimateRefresh()
+    fun due(now:Long,session:Long=1,valid:Boolean=true,snapshot:Long?=null)=
+        refresh.due(session,now,now,valid,false,snapshot)
+    check(due(0)&&!due(2999)&&due(3000))
+    check(due(60000)&&!due(74999)&&due(75000))
+    check(due(75100,valid=false)&&due(75200)&&due(75300,session=2))
+    check(due(76000,snapshot=75900)&&!due(77000,snapshot=75900)&&due(78000,snapshot=77900))
+    refresh.reset()
+    check(due(78100,snapshot=77900))
     val live=JSONObject().put("voltage",4000).put("rm",5000).put("power",-8.0)
     fun estimate(avg:Double,valid:Boolean=true)=DischargeEstimate(live,false,avg,valid)
     check(estimate(2.0).let{it.wh==18.2&&it.minutes==546})
@@ -84,18 +124,70 @@ private fun homeEstimates(){
     check(estimate(2.0).let{it.wh.isNaN()&&it.minutes<0})
 }
 
+private fun summaryEnergy(){
+    fun point(mv:Int,flags:Int=0)=DoubleArray(16).apply{this[4]=mv.toDouble();this[6]=flags.toDouble()}
+    val record=JSONObject().put("kind","discharge").put("cell_count",2)
+        .put("rm_start",5000).put("rm_end",1000)
+    val live=JSONObject().put("rm",2000).put("voltage",4000)
+    val rows=mutableListOf(point(4000),point(3000))
+    fun energy(high:Boolean=false)=RecordSummaryValues(record,live,rows,high).energyHundredths
+    fun labels(high:Boolean=false)=(0..2).map{energy(high)!!.display(it," Wh")}
+    check(labels()==listOf("18.20 Wh","3.00 Wh","−15.20 Wh"))
+    record.put("active",1)
+    check(labels()==listOf("18.20 Wh","7.28 Wh","−10.92 Wh"))
+    check(labels(true)==listOf("17.83 Wh","7.13 Wh","−10.70 Wh"))
+    rows.add(1,point(3900,128))
+    rows.add(2,point(4450,128))
+    check(labels().first()=="19.38 Wh")
+    live.remove("voltage")
+    check(labels()==listOf("19.38 Wh","—","—"))
+    record.put("active",0).put("kind","charge")
+    check(energy()==null)
+    record.put("fast_seconds",1).put("rm_start",1000).put("rm_end",5000).put("cell_count",1)
+    rows.clear()
+    rows.add(point(3000))
+    rows.add(point(4000).apply{this[12]=1.0})
+    check(labels()==listOf("3.00 Wh","18.20 Wh","+15.20 Wh"))
+    rows[0][6]=32.0
+    check(labels()==listOf("—","18.20 Wh","—"))
+    rows.clear()
+    check(labels()==listOf("—","—","—"))
+}
+
 fun main() {
     homeEstimates()
     recordSummary()
+    summaryEnergy()
     for (cells in 0..2) for (kind in listOf("charge","game","discharge"))
-        for (quality in listOf(0,32,256,512,544,768)) for (online in listOf(0.0,1.0,Double.NaN)) {
+        for (quality in listOf(0,32,256,512,544,768,1024,1056,1280)) for (online in listOf(0.0,1.0,Double.NaN)) {
             val p=DoubleArray(16){ Double.NaN }
             p[1]=5000.0;p[3]=1200.0;p[4]=4000.0;p[5]=-4.0;p[6]=quality.toDouble();p[12]=online
             ReadingRules.display(p,cells,kind,false)
-            check(p[3]==if(cells==2&&quality and 544==0)2400.0 else 1200.0)
+            check(p[3]==when{
+                cells==2&&quality and 544==0->2400.0
+                cells==1&&quality and 1056==1024->600.0
+                else->1200.0
+            })
+            check(p[5]==-4.0)
             val missing=kind=="charge"||cells==0||quality and 32!=0||kind=="game"&&(online!=0.0||quality and 256!=0)
             if(missing)check(p[11].isNaN()) else check(p[11]==18.2)
         }
+    val reverse=DoubleArray(16).apply{this[3]=-801.0;this[6]=1024.0;this[12]=1.0}
+    ReadingRules.display(reverse,1,"game",false)
+    check(reverse[3]==-400.5)
+    for ((raw, flags, expected) in listOf(
+        Triple(-1801.0,1024,-900.5),Triple(3601.0,1024,1800.5),Triple(-1801.0,0,-1801.0),
+        Triple(-1801.0,1024 or 32,-1801.0),Triple(-1801.0,1024 or 8,-900.5)
+    )){
+        val sample=DoubleArray(16){Double.NaN}.apply{
+            this[3]=raw;this[4]=4000.0;this[5]=-7.204;this[6]=flags.toDouble();this[7]=1000.0;this[12]=1.0
+        }
+        val plot=sample.copyOf().also{ReadingRules.display(it,1,"charge",false)}
+        val csv=sample.copyOf().also{ReadingRules.prepareBatteryExport(it,1,"charge",false)}
+        check(csv[3]==expected && plot[3]==expected && sample[3]==raw)
+        check(csv[4]==4.0 && csv[5]==-7.204 && csv[7]==1000.0 && csv[12]==1.0)
+        check(csv[6].toInt()==flags and 1024.inv())
+    }
     check(ReadingRules.energy(5000.0,4000.0,true)==17.825)
     check(ReadingRules.energy(5000.0,2800.0,true)==13.9)
     check(ReadingRules.energy(Double.NaN,4000.0,true).isNaN())

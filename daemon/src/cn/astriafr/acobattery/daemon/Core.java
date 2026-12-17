@@ -9,6 +9,7 @@ public final class Core {
     static final int DISCHARGE_REBASE=128;
     static final int GAME_ENERGY_DISABLED=256;
     static final int UNSCALED_CURRENT=512;
+    static final int HALF_CHARGE_CURRENT=1024;
     public static final class Reading {
         public long elapsed, wall;
         public double rm = Double.NaN, pct = Double.NaN, current = Double.NaN;
@@ -17,10 +18,14 @@ public final class Core {
         public double memoryUsedGB=Double.NaN,memoryTotalGB=Double.NaN;
         public int cellCount=2;
         public boolean doubleCellCurrent=true;
+        boolean halfChargeCurrent;
         public String voltageSource="",currentSource="",tempSource="",rmSource="",pctSource="",onlineSource="";
         public boolean online, full, enabled;
         public boolean vendorLogRead;
         public String chargingProtocol;
+        boolean wiredOffline;
+        int chargingType,chargingPowerMw;
+        double wiredVbusMv=Double.NaN;
         boolean gamePartial, gameAccounting;
         public boolean onlineKnown=true;
         public String source = "", error = "";
@@ -28,13 +33,20 @@ public final class Core {
         public double displayVoltage() { return cellCount==0?vmin:voltage(); }
         // OPLUS gauge current is negative while charging.
         public double chargingCurrent() { return -current; }
-        public double compensatedCurrent() { return Core.compensatedCurrent(chargingCurrent(),cellCount,doubleCellCurrent); }
+        boolean halveCurrent(boolean enabled){
+            return enabled&&cellCount==1&&onlineKnown&&online;
+        }
+        double displayCurrent(boolean doubled,boolean half){
+            return halveCurrent(half)?chargingCurrent()/2:Core.compensatedCurrent(chargingCurrent(),cellCount,doubled);
+        }
+        public double compensatedCurrent() { return displayCurrent(doubleCellCurrent,halfChargeCurrent); }
         // The raw pack current times total pack voltage is independent of display scaling.
         public double power() { return chargingCurrent() * (voltage() * (cellCount==2?2:1)) / 1_000_000; }
         public boolean valid() { return finite(rm) && rm >= 0 && validPercentage(pct); }
     }
     static double compensatedCurrent(double chargingCurrent,int cells,boolean doubleCellCurrent){return chargingCurrent*(cells==2&&doubleCellCurrent?2:1);}
     static double sampleCurrent(double current,int cells,int quality){
+        if(cells==1&&(quality&(HALF_CHARGE_CURRENT|UNCLASSIFIED_CELLS))==HALF_CHARGE_CURRENT)return current/2;
         return compensatedCurrent(current,cells,(quality&(UNCLASSIFIED_CELLS|UNSCALED_CURRENT))==0);
     }
     public static boolean finite(double v) { return !Double.isNaN(v) && !Double.isInfinite(v); }
@@ -140,7 +152,8 @@ public final class Core {
         long ms=after.elapsed-before.elapsed;
         if(ms<=0||ms>maxGap||before.cellCount<1||before.cellCount>2||before.cellCount!=after.cellCount)
             return new Integral(Double.NaN,Double.NaN);
-        return new Integral(instantChargeMah(before.compensatedCurrent(),after.compensatedCurrent(),ms),
+        return new Integral(instantChargeMah(before.cellCount==1?before.chargingCurrent():before.compensatedCurrent(),
+            after.cellCount==1?after.chargingCurrent():after.compensatedCurrent(),ms),
             instantEnergyMwh(before.power(),after.power(),ms));
     }
 
@@ -300,7 +313,9 @@ public final class Core {
         ChargingIntegral(int cells){this.cells=cells;}
         void sample(long x,double current,int quality){
             if((quality&UNCLASSIFIED_CELLS)!=0||cells<1||cells>2)current=Double.NaN;
-            current=sampleCurrent(current,cells,quality);
+            // Single-cell samples retain the original current, already twice the halved
+            // display value. Integrate that raw endpoint even when the switch changes.
+            if(cells==2)current=sampleCurrent(current,cells,quality);
             // An unplug sample can lack current. Retain the last known display mode.
             if(finite(current))endedUnscaled=cells==2&&(quality&UNSCALED_CURRENT)!=0;
             double correction=endedUnscaled?current:0;
@@ -344,6 +359,14 @@ public final class Core {
         void restore(State s){screen=s.screen;locked=s.locked;screenKnown=s.known;resumed.clear();resumed.putAll(s.resumed);}
         boolean screenKnown(){return screenKnown;}
         boolean screenOn(){return screen;}
+        void confirmScreen(boolean on,String focus){
+            screen=on;screenKnown=true;
+            if(on&&locked&&focus!=null){
+                locked=false;
+                // Do not resurrect the app that was in front before a missed unlock.
+                if(!focus.equals(owner()))resumed.clear();
+            }
+        }
         String currentOwner(){return owner();}
         public void apply(Event e) {
             switch(e.type) {

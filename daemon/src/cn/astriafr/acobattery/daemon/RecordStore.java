@@ -8,7 +8,7 @@ import cn.astriafr.acobattery.common.*;
 import static cn.astriafr.acobattery.daemon.BatteryService.*;
 /** One shared connection: lifecycle transactions remain owned by the recorder. */
 final class RecordStore {
-    static final int SCHEMA_VERSION=16;
+    static final int SCHEMA_VERSION=17;
     private static final int RECORD_PAGE_SIZE=30;
     static final String SAMPLING_DEFAULTS_MIGRATION="sampling_defaults_14184";
     final SQLiteDatabase db;
@@ -76,6 +76,7 @@ final class RecordStore {
             try(Cursor c=db.rawQuery("PRAGMA table_info(sessions)",null)){while(c.moveToNext())sessionColumns.add(c.getString(1));}
             if(!sessionColumns.contains("cell_count"))db.execSQL("ALTER TABLE sessions ADD COLUMN cell_count INTEGER NOT NULL DEFAULT 2");
             if(!sessionColumns.contains("charging_protocol"))db.execSQL("ALTER TABLE sessions ADD COLUMN charging_protocol TEXT");
+            if(!sessionColumns.contains("charging_power_mw"))db.execSQL("ALTER TABLE sessions ADD COLUMN charging_power_mw INTEGER");
             if(!sessionColumns.contains("tail_cycles"))db.execSQL("ALTER TABLE sessions ADD COLUMN tail_cycles INTEGER");
             if(!sessionColumns.contains("tail_float_voltage_max_mv"))db.execSQL("ALTER TABLE sessions ADD COLUMN tail_float_voltage_max_mv INTEGER");
             if(!sessionColumns.contains("fast_seconds"))db.execSQL("ALTER TABLE sessions ADD COLUMN fast_seconds INTEGER NOT NULL DEFAULT 0");
@@ -212,7 +213,8 @@ final class RecordStore {
         StringBuilder sql=new StringBuilder("SELECT COUNT(*),SUM(CASE WHEN x>=? AND x<=? THEN 1 ELSE 0 END),MAX(x)");
         for(String key:keys) {
             String value=key.equals("displayCurrent")?"current*CASE WHEN cell_count=2 AND (quality&"
-                +(Core.UNCLASSIFIED_CELLS|Core.UNSCALED_CURRENT)+")=0 THEN 2 ELSE 1 END":key;
+                +(Core.UNCLASSIFIED_CELLS|Core.UNSCALED_CURRENT)+")=0 THEN 2 WHEN cell_count=1 AND (quality&"
+                +(Core.UNCLASSIFIED_CELLS|Core.HALF_CHARGE_CURRENT)+")="+Core.HALF_CHARGE_CURRENT+" THEN 0.5 ELSE 1 END":key;
             if(!charge) {
                 String allowed="(interval_ms IS NULL OR interval_ms>=20000)";
                 if(key.equals("power"))allowed+=" AND power>=0 AND power<=15";

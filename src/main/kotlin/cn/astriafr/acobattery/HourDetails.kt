@@ -5,7 +5,7 @@ import android.text.TextUtils
 import android.view.*
 import android.widget.*
 
-internal data class HourLine(val label:String,val value:String,val rank:Int=-1)
+internal data class HourLine(val label:String,val value:String,val rank:Int=-1,val pkg:String="")
 internal fun hourLabel(i:Int)=i.toString().padStart(2,'0')+":00—"+(i+1).toString().padStart(2,'0')+":00"
 
 // Keep a single view in the activity's frame for the entire scrub. Changing hours
@@ -64,7 +64,7 @@ internal class HourDetails(val ui:Front,val graph:Bars):FrameLayout(ui.app){
                 if(i>=count)return@forEachIndexed
                 val item=rows.getOrNull(i)
                 val tone=when{item==null->muted;item.rank in 0..2->rankColor(item.rank);else->ink}
-                name.update(item?.label?:empty);name.setTextColor(tone)
+                bindAppName(name,item?.pkg.orEmpty(),item?.label?:empty);name.setTextColor(tone)
                 value.update(item?.value.orEmpty());value.setTextColor(tone)
             }
         }

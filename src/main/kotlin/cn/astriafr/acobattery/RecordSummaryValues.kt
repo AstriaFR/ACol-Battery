@@ -6,9 +6,34 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 internal val JSONObject.active get()=optInt("active")==1||optBoolean("active")
+internal val JSONObject.kind get()=if(optDouble("fast_seconds")>0)"game" else getString("kind")
 
 internal val JSONObject.hasDischargeRecord get()=
     optBoolean("recordingEnabled",true)&&optLong("normalSession")>0&&optInt("state",-1)==0
+
+/** Home follows the daemon's average-power snapshot. Detail uses the live sample clock. */
+internal class EstimateRefresh {
+    private var session=-1L
+    private var last=-1L
+    private var next=0L
+    private var lastSnapshot:Long?=null
+    private var usable=false
+    private var high=false
+
+    fun reset(){session=-1L}
+
+    fun due(id:Long,now:Long,age:Long,valid:Boolean,profile:Boolean,snapshot:Long?=null):Boolean{
+        if(session==id&&valid==usable&&profile==high&&now>=last&&snapshot==lastSnapshot&&
+            (snapshot!=null||now<next))return false
+        session=id
+        last=now
+        lastSnapshot=snapshot
+        next=now+if(age<60_000)3_000 else 15_000
+        usable=valid
+        high=profile
+        return true
+    }
+}
 
 /** Both screens use the ordinary screen-on average, never instantaneous power. */
 internal class DischargeEstimate(live:JSONObject,high:Boolean,average:Double,valid:Boolean){
@@ -30,7 +55,7 @@ internal fun finalVoltageMv(cells:Int,last:DoubleArray?):Int? {
 }
 
 /** Use the same rounded endpoints for the two numbers, their difference and the scale. */
-internal class RecordRange(val first:Int?,val last:Int?) {
+internal class RecordRange(val first:Int?,val last:Int?,private val hundredths:Boolean=false) {
     val change=if(first!=null&&last!=null)last-first else null
 
     // Read left to right like the time row. A game can gain charge while plugged in.
@@ -39,23 +64,92 @@ internal class RecordRange(val first:Int?,val last:Int?) {
     fun display(column:Int,unit:String):String {
         val value=when(column){0->first;1->last;else->change}?:return "—"
         val sign=when{value<0->"−";column==2&&value>0->"+";else->""}
-        val digits=if(abs(value)<1000)abs(value).toString() else String.format(Locale.US,"%,d",abs(value))
+        val digits=when{
+            hundredths->String.format(Locale.US,"%.2f",abs(value)/100.0)
+            abs(value)<1000->abs(value).toString()
+            else->String.format(Locale.US,"%,d",abs(value))
+        }
         return sign+digits+unit
     }
 }
 
+/** Live adapter details are independent of measured battery power and the session peak. */
+internal class LiveCharge(reading:JSONObject){
+    private val handshake=reading.optJSONObject("handshake")?.takeIf{it.optInt("mw") in 100..300000}
+    private val source=handshake?.optString("source")
+    val sourceLabel=when(source){
+        "reference"->"驱动参考"
+        "profile"->"协议档位"
+        "wireless"->"无线档位"
+        else->""
+    }
+    val powerLabel=when(source){
+        "reference"->"驱动参考功率"
+        "wireless"->"无线档位功率"
+        else->"协商功率"
+    }
+    val protocol=run {
+        val name=if(reading.isNull("chargingProtocol"))"" else reading.optString("chargingProtocol")
+        val usb=reading.optDouble("usbInputVoltage")
+        when{
+            source=="wireless"->"无线充电"
+            name.isBlank()->"—"
+            usb>0&&usb<5400&&name in listOf("USB PD PPS","VOOC","SUPERVOOC","UFCS")->"$name(5V)"
+            else->name
+        }
+    }
+    private fun units(value:Int)=java.math.BigDecimal.valueOf(value.toLong(),3).stripTrailingZeros().toPlainString()
+    val watts=handshake?.let{units(it.getInt("mw"))}
+    val pair=handshake?.let{
+        val mv=it.optInt("mv");val ma=it.optInt("ma")
+        if(mv>0&&ma>0)units(mv)+"V"+units(ma)+"A" else null
+    }
+    val fullPower get()=watts?.let{(pair?.plus(" ")?:"")+it+"W"}?:"—"
+}
+
+/** Shared by the record summary and the expanded charging notification. */
+internal object ChargeProtocolText {
+    @JvmStatic fun format(protocol:String?,mw:Long):String {
+        val name=when(protocol){
+            null,"—"->return "—"
+            "USB PD PPS"->"PPS"
+            "SUPERVOOC"->"SVOOC"
+            else->protocol.takeIf{it.isNotBlank()}?:return "—"
+        }
+        if(mw !in 100L..300000L)return name
+        val watts=String.format(Locale.US,"%.1f",mw/1000.0).removeSuffix(".0")
+        return "$name ${watts}W"
+    }
+}
+
 /** A live packet can be newer than the last sample. Completed records never use live readings. */
-internal class RecordSummaryValues(record:JSONObject,live:JSONObject?,private val lastSample:DoubleArray?) {
+internal class RecordSummaryValues(record:JSONObject,live:JSONObject?,samples:List<DoubleArray>,high:Boolean) {
+    private val lastSample=samples.lastOrNull()
     private val reading=live?.takeIf{record.active}
     private fun level(v:Double)=v.takeIf{it in 0.0..100.0}?.roundToInt()
     private fun capacity(v:Double)=v.takeIf{it.isFinite()&&it>=0}?.roundToInt()
     val levels=RecordRange(level(record.optDouble("pct_start")),
         reading?.let{level(it.optDouble("pct"))}?:level(record.optDouble("pct_end")))
-    val capacities=RecordRange(capacity(record.optDouble("rm_start")),
-        reading?.let{capacity(it.optDouble("rm"))}?:capacity(record.optDouble("rm_end")))
+    private val startRm=record.optDouble("rm_start")
+    private val liveRm=reading?.optDouble("rm")?.takeIf{it.isFinite()&&it>=0}
+    private val endRm=liveRm?:record.optDouble("rm_end")
+    val capacities=RecordRange(capacity(startRm),capacity(endRm))
     val cells=reading?.optInt("cellCount",record.optInt("cell_count"))?:record.optInt("cell_count")
-    val protocol=record.takeIf{it.optString("kind")=="charge"&&!it.isNull("charging_protocol")}
-        ?.optString("charging_protocol")?.takeIf{it.isNotBlank()}?:"—"
+    // Round each endpoint to hundredths of a Wh before subtraction so the three labels add up.
+    val energyHundredths=if(record.kind=="charge")null else run {
+        fun storedVoltage(row:DoubleArray?)=if(row!=null&&record.optInt("cell_count")>0&&row[6].toInt() and 32==0)
+            row[4] else Double.NaN
+        fun estimate(rm:Double,mv:Double)=ReadingRules.energy(rm,mv,high).takeIf{it.isFinite()}?.let{(it*100).roundToInt()}
+        val startMv=storedVoltage(ReadingRules.initialSample(samples))
+        val endMv=when{
+            liveRm==null->storedVoltage(lastSample)
+            cells>0->reading?.optDouble("voltage")?:Double.NaN
+            else->Double.NaN
+        }
+        RecordRange(estimate(startRm,startMv),estimate(endRm,endMv),hundredths=true)
+    }
+    val protocol=if(record.optString("kind")=="charge"&&!record.isNull("charging_protocol"))
+        ChargeProtocolText.format(record.optString("charging_protocol"),record.optLong("charging_power_mw")) else "—"
 
     // A missing live cell must not be filled from a different instant.
     private fun sample(key:String,index:Int)=reading?.optDouble(key)?:lastSample?.getOrNull(index)?:Double.NaN

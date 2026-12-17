@@ -32,7 +32,7 @@ final class TrackRecorder {
         }
         host.db.beginTransaction();
         try {
-            try (Cursor c = host.db.rawQuery("SELECT id,boot,kind,start_elapsed,end_elapsed,start_wall,fast_seconds,clock_adjusted,cell_count FROM sessions WHERE active=1 ORDER BY id DESC", null)) {
+            try (Cursor c = host.db.rawQuery("SELECT id,boot,kind,start_elapsed,end_elapsed,start_wall,fast_seconds,clock_adjusted,cell_count,charging_protocol,charging_power_mw FROM sessions WHERE active=1 ORDER BY id DESC", null)) {
                 while (c.moveToNext()) {
                     long id = c.getLong(0);
                     boolean game = c.getDouble(6) > 0;
@@ -51,6 +51,8 @@ final class TrackRecorder {
                             t.startWall = wallStart;
                             t.clockAdjusted = c.getInt(7) != 0;
                             t.state = t.game ? 0 : r.online ? 1 : 0;
+                            t.chargingProtocol = c.getString(9);
+                            t.chargingPowerMw = c.getInt(10);
                             rebooted = !sameBoot;
                             t.dischargeStart.reset(false, Double.NaN, 0);
                             if (rebooted) saved.elapsed = t.startElapsed + (saved.elapsed - savedStart);
@@ -89,6 +91,8 @@ final class TrackRecorder {
                     String reason = sameBoot ? "collector_restart" : "reboot";
                     if (!game && (r.online ? "discharge" : "charge").equals(kind)) reason = r.online ? "plugged" : "unplugged";
                     if (differentCells) reason = "cell_count_changed";
+                    if (!game && sameBoot && !r.online && "charge".equals(kind) && t.firstDischargeAt<0)
+                        host.saveDischargeDelay(false,r.elapsed);
                     host.db.execSQL("UPDATE sessions SET active=0,reason=? WHERE id=?", new Object[]{reason, id});
                     host.store.retention.finishSmall(id, SettingsStore.smallRecordWhere(host.settings));
                     host.settingsVersion++;
@@ -108,14 +112,20 @@ final class TrackRecorder {
         if (finalized) pruneCompletedRecords();
         if (t.session >= 0) return;
         try (Cursor c = host.db.rawQuery("SELECT value FROM runtime WHERE key='full_tail_boot'", null)) {
-            if (!t.game && r.online && c.moveToFirst() && Core.sameBoot(c.getString(0), host.boot)) {
-                t.state = 2;
-                t.fullGate.resumedCharging(r);
-                return;
+            if (!t.game && c.moveToFirst() && Core.sameBoot(c.getString(0), host.boot)) {
+                if (r.online) {
+                    t.state = 2;
+                    t.fullGate.resumedCharging(r);
+                    return;
+                }
+                if (t.firstDischargeAt<0) host.saveDischargeDelay(false,r.elapsed);
             }
         }
         t.state = t.game ? 0 : r.online ? 1 : 0;
-        begin(t, r);
+        if (!t.awaitingFirstDischarge() || r.elapsed>=t.firstDischargeAt) {
+            begin(t, r);
+            t.firstDischargeAt=-1;
+        }
     }
 
     Core.Reading lastSample(long id, long start, long wall, int cells) {
@@ -133,6 +143,7 @@ final class TrackRecorder {
             r.temp = c.isNull(7) ? Double.NaN : c.getDouble(7);
             r.cellCount = (c.getInt(9) & Core.UNCLASSIFIED_CELLS) != 0 ? 0 : cells;
             r.doubleCellCurrent = (c.getInt(9) & Core.UNSCALED_CURRENT) == 0;
+            r.halfChargeCurrent = (c.getInt(9) & Core.HALF_CHARGE_CURRENT) != 0;
             r.online = !c.isNull(8) && c.getInt(8) != 0;
             r.onlineKnown = !c.isNull(8);
             return r;
@@ -144,7 +155,8 @@ final class TrackRecorder {
         return new JSONObject().put("elapsed", r.elapsed).put("wall", r.wall).put("rm", nullable(r.rm)).put("pct", nullable(r.pct))
             .put("current", nullable(r.current)).put("vmin", nullable(r.vmin)).put("vmax", nullable(r.vmax))
             .put("cell1", nullable(r.cell1)).put("cell2", nullable(r.cell2)).put("cellCount", r.cellCount)
-            .put("doubleCellCurrent",r.doubleCellCurrent).put("online", r.online).put("onlineKnown", r.onlineKnown);
+            .put("doubleCellCurrent",r.doubleCellCurrent).put("halfChargeCurrent",r.halfChargeCurrent)
+            .put("online", r.online).put("onlineKnown", r.onlineKnown);
     }
 
     static Core.Reading restoreReading(JSONObject o) {
@@ -162,6 +174,7 @@ final class TrackRecorder {
         r.cell2 = o.optDouble("cell2", Double.NaN);
         r.cellCount = o.optInt("cellCount", 0);
         r.doubleCellCurrent = o.optBoolean("doubleCellCurrent",true);
+        r.halfChargeCurrent = o.optBoolean("halfChargeCurrent");
         r.online = o.optBoolean("online", false);
         r.onlineKnown = o.optBoolean("onlineKnown", true);
         return r;
@@ -179,6 +192,7 @@ final class TrackRecorder {
 
     void begin(RecordTrack t, Core.Reading r) throws Exception {
         Main.requirePower(r);
+        t.resetProtocol();
         t.previous = null;
         t.fullGate.reset();
         t.depletion.reset();
@@ -283,14 +297,13 @@ final class TrackRecorder {
         }
     }
 
-    // A negotiated protocol can be visible between recorder samples only. Keep the
-    // last positive identification through missing log rows and the unplug sample.
+    // Persist the protocol and power from one observation, including between curve points.
     void observeProtocol(RecordTrack t, Core.Reading r) {
-        if (t.game || t.state != 1 || t.session < 0 || !r.onlineKnown || !r.online
-                || r.chargingProtocol == null || r.chargingProtocol.equals(t.chargingProtocol)) return;
-        host.db.execSQL("UPDATE sessions SET charging_protocol=? WHERE id=? AND active=1 AND kind='charge'",
-            new Object[]{r.chargingProtocol, t.session});
+        if (!t.preferProtocol(r)) return;
+        host.db.execSQL("UPDATE sessions SET charging_protocol=?,charging_power_mw=? WHERE id=? AND active=1 AND kind='charge'",
+            new Object[]{r.chargingProtocol, r.chargingPowerMw > 0 ? r.chargingPowerMw : null, t.session});
         t.chargingProtocol = r.chargingProtocol;
+        t.chargingPowerMw = r.chargingPowerMw;
     }
 
     void append(RecordTrack t, Core.Reading r) throws Exception {
@@ -343,6 +356,7 @@ final class TrackRecorder {
         double storedPct = GameMetrics.selected(batteryMetrics, GameMetrics.LEVEL, r.pct);
         double storedCurrent = t.state == 1 || fast ? GameMetrics.selected(batteryMetrics, GameMetrics.CURRENT, r.chargingCurrent()) : Double.NaN;
         if (r.cellCount==2&&!r.doubleCellCurrent&&Core.finite(storedCurrent)) quality |= Core.UNSCALED_CURRENT;
+        if (r.halveCurrent(r.halfChargeCurrent)&&Core.finite(storedCurrent)) quality |= Core.HALF_CHARGE_CURRENT;
         double storedVoltage = GameMetrics.selected(batteryMetrics, GameMetrics.VOLTAGE, r.displayVoltage());
         double storedTemp = GameMetrics.selected(batteryMetrics, GameMetrics.BATTERY_TEMP, r.temp);
         if (t.state == 0 && !fast) {

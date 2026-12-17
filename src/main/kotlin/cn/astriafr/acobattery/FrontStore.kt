@@ -14,9 +14,9 @@ internal fun JSONArray.rows() = (0 until length()).map { getJSONArray(it) }
 internal data class AppTime(val pkg:String, val label:String, val ms:Long)
 internal data class Usage(val bars:LongArray, val apps:List<AppTime>, val deleted:Boolean, val days:Int, val cached:Boolean)
 
-// All operations, including migration, run on one private I/O executor. No root paths.
+// UI operations run on one I/O executor. The private provider uses its own short-lived WAL connection.
 internal class FrontStore(ctx:Context, name:String="acol-front.db"):
-    SQLiteOpenHelper(ctx.applicationContext, name, null, 1) {
+    SQLiteOpenHelper(ctx.applicationContext, name, null, 2) {
     init { setWriteAheadLoggingEnabled(true) }
     override fun onCreate(db:SQLiteDatabase) {
         db.execSQL("CREATE TABLE prefs(k TEXT PRIMARY KEY,v TEXT NOT NULL) WITHOUT ROWID")
@@ -27,8 +27,21 @@ internal class FrontStore(ctx:Context, name:String="acol-front.db"):
         db.execSQL("CREATE TABLE apps(z TEXT,d INTEGER,h INTEGER CHECK(h BETWEEN -1 AND 23),pkg TEXT,label TEXT,ms INTEGER CHECK(ms>=0),PRIMARY KEY(z,d,h,pkg)) WITHOUT ROWID")
         db.execSQL("CREATE INDEX app_period ON apps(z,h,d)")
         db.execSQL("CREATE TABLE derived(id INTEGER,source TEXT,k TEXT,data TEXT,PRIMARY KEY(id,source,k)) WITHOUT ROWID")
+        createAppCache(db)
     }
-    override fun onUpgrade(db:SQLiteDatabase,old:Int,new:Int) { error("Unsupported schema $old → $new") }
+    private fun createAppCache(db:SQLiteDatabase){
+        db.execSQL("CREATE TABLE IF NOT EXISTS app_cache(pkg TEXT PRIMARY KEY,label TEXT NOT NULL DEFAULT '',png BLOB) WITHOUT ROWID")
+    }
+    private fun seedAppNames(db:SQLiteDatabase){
+        db.execSQL("""INSERT OR IGNORE INTO app_cache(pkg,label)
+            SELECT pkg,trim(label) FROM apps WHERE substr(pkg,1,2)<>'__' AND trim(label) NOT IN ('','null',pkg)
+            ORDER BY d DESC,h DESC""")
+    }
+    override fun onUpgrade(db:SQLiteDatabase,old:Int,new:Int) {
+        check(old==1&&new==2)
+        createAppCache(db)
+        seedAppNames(db)
+    }
     private val db get()=writableDatabase
     fun atomic(block:()->Unit) {
         val connection=db
@@ -39,6 +52,27 @@ internal class FrontStore(ctx:Context, name:String="acol-front.db"):
     private fun query(sql:String,vararg args:Any)=db.rawQuery(sql,args.map { it.toString() }.toTypedArray())
     fun pref(key:String)=query("SELECT v FROM prefs WHERE k=?",key).use { if(it.moveToFirst()) it.getString(0) else null }
     fun save(key:String,value:String)=exec("INSERT OR REPLACE INTO prefs VALUES(?,?)",key,value)
+    fun saveApp(pkg:String,label:String?,png:ByteArray?=null){
+        if(pkg.isBlank()||pkg.startsWith("__"))return
+        val name=label?.trim()?.takeUnless{it.isEmpty()||it==pkg||it=="null"}
+        if(png!=null&&png.isNotEmpty()){
+            exec("""INSERT INTO app_cache(pkg,label,png) VALUES(?,?,?) ON CONFLICT(pkg) DO UPDATE SET
+                label=COALESCE(NULLIF(excluded.label,''),label),png=excluded.png
+                WHERE png IS NOT excluded.png OR (excluded.label<>'' AND label<>excluded.label)""",pkg,name.orEmpty(),png)
+        }else if(name!=null){
+            exec("INSERT INTO app_cache(pkg,label) VALUES(?,?) ON CONFLICT(pkg) DO UPDATE SET label=excluded.label WHERE label<>excluded.label",pkg,name)
+        }
+    }
+    fun savedNames(packages:List<String>):Map<String,String>{
+        if(packages.isEmpty())return emptyMap()
+        val params=packages.joinToString(","){"?"}
+        return query("SELECT pkg,label FROM app_cache WHERE pkg IN ($params) AND label<>''",*packages.toTypedArray())
+            .use{c->buildMap{while(c.moveToNext())put(c.getString(0),c.getString(1))}}
+    }
+    fun savedIcon(pkg:String):ByteArray?=query("SELECT png FROM app_cache WHERE pkg=? AND png IS NOT NULL",pkg)
+        .use{if(it.moveToFirst())it.getBlob(0) else null}
+    fun missingIcons()=query("SELECT pkg FROM app_cache WHERE png IS NULL")
+        .use{c->buildList{while(c.moveToNext())add(c.getString(0))}}
     var chartExtrema:Boolean
         get()=pref("battery_curves.extrema")!="0"
         set(value)=save("battery_curves.extrema",if(value)"1" else "0")
@@ -151,6 +185,7 @@ internal class FrontStore(ctx:Context, name:String="acol-front.db"):
 
     fun completeImport(count:Long) {
         check(db.inTransaction() && !migrated() && count>=0)
+        seedAppNames(db)
         verifyImport()
         save("native.import.1",count.toString())
     }
@@ -207,6 +242,7 @@ internal class FrontStore(ctx:Context, name:String="acol-front.db"):
         val hours=data.getJSONArray("hours").objects()
         require(hours.size==24)
         val labels=data.optJSONObject("labels")
+        labels?.keys()?.forEach{key->val pkg=key.toString();saveApp(pkg,labels.optString(pkg))}
         var on=0L;var covered=0L
         hours.forEachIndexed { h,row ->
             val screen=row.getLong("onMs");val span=row.getLong("coveredMs")

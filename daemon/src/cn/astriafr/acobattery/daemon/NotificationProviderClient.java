@@ -48,7 +48,7 @@ final class NotificationProviderClient implements AutoCloseable {
     private void delayRetry(){retryAt=SystemClock.elapsedRealtime()+RETRY_MS;}
     @Override public void close(){worker.shutdownNow();}
 
-    private static final class Api {
+    static final class Api {
         final Method manager,acquire,release,call;
         final Field provider;
         final AttributionSource caller=new AttributionSource.Builder(android.os.Process.myUid()).setPackageName("root").build();
@@ -63,6 +63,9 @@ final class NotificationProviderClient implements AutoCloseable {
         }
 
         boolean deliver(int user,Bundle extras)throws Exception{
+            return deliver(user,DischargeNotice.ACTION,extras);
+        }
+        boolean deliver(int user,String action,Bundle extras)throws Exception{
             Object service=manager.invoke(null);
             IBinder token=new Binder();
             String authority=DischargeNotice.AUTHORITY;
@@ -71,7 +74,7 @@ final class NotificationProviderClient implements AutoCloseable {
             try{
                 Object target=provider.get(holder);
                 if(target==null)throw new IOException("Notification provider unavailable");
-                Bundle result=(Bundle)call.invoke(target,caller,authority,DischargeNotice.ACTION,null,extras);
+                Bundle result=(Bundle)call.invoke(target,caller,authority,action,null,extras);
                 if(result==null||!result.containsKey("posted"))throw new IOException("Invalid notification provider response");
                 return result.getBoolean("posted");
             }finally{

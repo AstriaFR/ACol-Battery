@@ -80,8 +80,9 @@ final class DailyUsage {
     }
     String label(String pkg){
         if(pkg.equals(Core.OTHER))return "其他亮屏使用";
-        if(labels.containsKey(pkg))return labels.get(pkg);String name=pkg;
-        try{name=context.getPackageManager().getApplicationLabel(context.getPackageManager().getApplicationInfo(pkg,0)).toString();}catch(Exception ignored){}
+        if(labels.containsKey(pkg))return labels.get(pkg);
+        String name=AppMetadata.label(context,pkg);
+        if(name.equals(pkg))return pkg;
         labels.put(pkg,name);while(labels.size()>256)labels.remove(labels.keySet().iterator().next());return name;
     }
     static String checkpoint(Core.Timeline timeline,long through,TimeZone zone)throws Exception {

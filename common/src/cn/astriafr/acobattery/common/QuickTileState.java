@@ -36,6 +36,8 @@ public final class QuickTileState {
             return new QuickTileState(false,false,"状态不可用");
         boolean enabled=acceleration.optBoolean("enabled");
         boolean available=acceleration.optBoolean("available");
+        String startIssue=acceleration.optString("startIssue","");
+        if(!enabled&&!startIssue.isEmpty())return new QuickTileState(false,false,startIssue);
         String reason=acceleration.optString("unavailableReason","");
         return new QuickTileState(enabled,available||enabled,available?"":reason.isEmpty()?"充电加速不可用":reason);
     }

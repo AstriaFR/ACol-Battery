@@ -4,7 +4,14 @@ import java.time.LocalDate
 import kotlin.math.*
 
 internal object ReadingRules {
+    const val HALF_CHARGE_CURRENT=1024
     private const val DISCHARGE_REBASE=128
+    // Rebased discharge records mark the entire prefix after x=0, up to the new RM peak.
+    fun initialSample(rows:List<DoubleArray>):DoubleArray? {
+        var index=0
+        while(index<rows.lastIndex && rows[index+1][6].toInt() and DISCHARGE_REBASE!=0)index++
+        return rows.getOrNull(index)
+    }
     // TrackRecorder invalidates all earlier intervals when unplugged RM reaches a new peak.
     // The incremental watch only includes the new samples, never those rewritten rows.
     fun reconcileRebase(previous:List<DoubleArray>,incoming:List<DoubleArray>):Boolean {
@@ -31,10 +38,18 @@ internal object ReadingRules {
         }
         return rm*mean/1_000_000
     }
+    // CSV starts with an unscaled sample, just like the plot. Strip internal quality bits only after scaling.
+    fun prepareBatteryExport(row:DoubleArray,cells:Int,kind:String,high:Boolean) {
+        display(row,cells,kind,high)
+        for(index in intArrayOf(4,8,9))row[index]/=1000.0
+        val internalFlags=HALF_CHARGE_CURRENT or (if(kind=="game")768 else 512)
+        row[6]=(row[6].toInt() and internalFlags.inv()).toDouble()
+    }
     // Only transform the display buffer. Preserve unclassified/disabled samples.
     fun display(row:DoubleArray,cells:Int,kind:String,high:Boolean) {
         val flags=row[6].toInt()
         if(cells==2 && flags and (32 or 512)==0)row[3]*=2
+        if(cells==1 && flags and (32 or HALF_CHARGE_CURRENT)==HALF_CHARGE_CURRENT)row[3]/=2
         val charging=row[12]==1.0 || (!row[12].isFinite()&&row[5]<0)
         if(kind!="charge" && cells>0 && flags and 32==0 && !(kind=="game" && (charging||flags and 256!=0)))
             row[11]=energy(row[1],row[4],high)

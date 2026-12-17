@@ -21,6 +21,28 @@ public final class DaemonBridgeTest {
         Field field=Main.class.getDeclaredField(name);field.setAccessible(true);field.set(main,value);
     }
 
+    static void accelerationAccess()throws Exception{
+        PowerInputs.Result offline=new PowerInputs.Result(false,false);
+        java.util.Map<String,String> log=new java.util.HashMap<>();
+        check(ChargingThermal.startIssue(offline,log).isEmpty());
+        check(!ChargingThermal.startIssue(new PowerInputs.Result(true,false),log).isEmpty());
+        check(!ChargingThermal.startIssue(PowerInputs.Result.unknown("test"),log).isEmpty());
+        log.put("wired_online","1");
+        check(!ChargingThermal.startIssue(offline,log).isEmpty());
+        log.put("wired_online","0");log.put("prop_status","1");
+        check(!ChargingThermal.startIssue(offline,log).isEmpty());
+        check(!ChargingThermal.targetLocked(false,true,true));
+        check(!ChargingThermal.targetLocked(true,false,false));
+        check(ChargingThermal.targetLocked(true,true,false));
+        check(ChargingThermal.targetLocked(true,false,true));
+        ChargingThermal.checkTargetChange(ChargingThermal.targetLocked(true,false,false),430,440);
+        ChargingThermal.checkTargetChange(true,430,430);
+        try{
+            ChargingThermal.checkTargetChange(true,430,440);
+            throw new AssertionError("Changed target while acceleration was in control");
+        }catch(IOException expected){check(expected.getMessage().contains("目标温度"));}
+    }
+
     static void bridgeRouting()throws Exception{
         JSONObject startup=new JSONObject().put("ok",true).put("frameworkHealthy",true);
         check(Admin.ready(startup));
@@ -33,6 +55,15 @@ public final class DaemonBridgeTest {
         }catch(IOException expected){check("stop failed".equals(expected.getMessage()));}
 
         String client=AppBridge.ROOT+"bin/curve-client ";
+        check(Arrays.equals(AppBridge.parse(client+"app_labels android cn.example.a cn.example.b"),
+            new String[]{"api","app_labels","android","cn.example.a","cn.example.b"}));
+        rejected(client+"app_labels");
+        rejected(client+"app_labels cn.example.a ../b");
+        rejected(client+"app_labels "+String.join(" ",java.util.Collections.nCopies(17,"a")));
+        for(String pkg:new String[]{"android","com.example.app_2","com.Example.app"})
+            check(Arrays.equals(AppBridge.parse(client+"app_icon "+pkg),new String[]{"api","app_icon",pkg}));
+        for(String arg:new String[]{""," __other__"," com.app 10"," ../app"," app;id"," com..app"," app\nid"," "+new String(new char[256]).replace('\0','a')})
+            rejected(client+"app_icon"+arg);
         check(Arrays.equals(AppBridge.parse(client+"set_charge_thermal temperature 0"),
             new String[]{"api","set_charge_thermal","temperature","0"}));
         rejected(client+"set_charge_thermal temperature 2");
@@ -47,6 +78,10 @@ public final class DaemonBridgeTest {
         rejected(client+"set_setting 2 0.7 0");
         rejected(client+"set_setting 13 0.75 0");
         rejected(client+"set_recording 0.5");
+        for(String value:new String[]{"0","1"})
+            check(AppBridge.parse(client+"set_half_charge_current "+value)[2].equals(value));
+        for(String invalid:new String[]{""," 2"," 0.5"," 0 1"})
+            rejected(client+"set_half_charge_current"+invalid);
         for(String count:new String[]{"1","2"})
             check(Arrays.equals(AppBridge.parse(client+"set_cell_count "+count),new String[]{"api","set_cell_count",count}));
         for(String invalid:new String[]{""," 0"," 3"," 1.0"," 1 2"})
@@ -121,9 +156,26 @@ public final class DaemonBridgeTest {
         check(normal.session==10&&game.session==21&&game.sampling.next==3200);
 
         Core.Reading off=new Core.Reading(),on=new Core.Reading();on.online=true;
+        on.cellCount=1;on.current=1801;on.vmin=4000;on.halfChargeCurrent=true;
+        JSONObject shown=BatteryService.readingJson(on,true,true);
+        check(shown.getDouble("displayCurrent")==-900.5&&shown.getDouble("current")==-1801);
+        check(shown.getDouble("power")==-7.204);
+        check(BatteryService.readingJson(on,true,false).getDouble("displayCurrent")==-1801);
         check(Core.gameDischargeInterval(off,off)&&!Core.gameDischargeInterval(off,on)&&!Core.gameDischargeInterval(on,on));
         Core.Reading saved=TrackRecorder.restoreReading(TrackRecorder.checkpointReading(on));check(saved.online&&saved.onlineKnown);
-        saved.onlineKnown=false;saved=TrackRecorder.restoreReading(TrackRecorder.checkpointReading(saved));check(!saved.onlineKnown);
+        check(saved.chargingCurrent()==-1801&&saved.compensatedCurrent()==-900.5&&saved.power()==-7.204);
+        saved.onlineKnown=false;saved=TrackRecorder.restoreReading(TrackRecorder.checkpointReading(saved));
+        check(!saved.onlineKnown&&saved.compensatedCurrent()==-1801);
+        saved.onlineKnown=true;saved.online=false;saved=TrackRecorder.restoreReading(TrackRecorder.checkpointReading(saved));
+        check(!saved.online&&saved.compensatedCurrent()==-1801);
+        JSONObject legacy=TrackRecorder.checkpointReading(on);
+        legacy.remove("halfChargeCurrent");
+        check(TrackRecorder.restoreReading(legacy).compensatedCurrent()==-1801);
+        for(long x:new long[]{0,1000}){
+            int mask=RecordNotification.invalidChargeQuality(x);
+            check((mask&Core.HALF_CHARGE_CURRENT)==0&&(mask&4)!=0);
+            check(Core.sampleCurrent(-1801,1,Core.HALF_CHARGE_CURRENT)==-900.5);
+        }
         game.clearSession();
         check(normal.session==10&&normal.previous==normalPrevious&&main.preferredSession()==10);
     }
@@ -198,7 +250,33 @@ public final class DaemonBridgeTest {
         }
     }
 
+    static void firstDischargeDelay() {
+        RecordTrack normal=new RecordTrack(false),game=new RecordTrack(true);
+        normal.state=0;
+        normal.sampling.next=150_000;
+        normal.firstDischargeAt=RecordTrack.dischargeDeadline(1000);
+        check(normal.sampleDeadline()==11000);
+        check(!normal.sampleDue(false,4000)&&!normal.sampleDue(true,10999));
+        check(normal.sampleDue(false,11000)&&normal.sampleDue(true,11000));
+        normal.state=1;
+        check(normal.sampleDue(true,5000)&&normal.sampleDeadline()==150_000);
+        normal.state=0;normal.session=12;
+        check(normal.sampleDue(true,5000)&&normal.sampleDeadline()==150_000);
+        game.firstDischargeAt=11000;
+        check(game.sampleDue(true,5000)&&!game.awaitingFirstDischarge());
+    }
+
+    static void persistentPowerDisplay() {
+        check(Main.restorePowerDisplayEnabled("1","boot-a")&&Main.restorePowerDisplayEnabled("1","boot-b"));
+        check(!Main.restorePowerDisplayEnabled("0","boot-b")&&!Main.restorePowerDisplayEnabled("","boot-b"));
+        check(Main.restorePowerDisplayEnabled("boot-a","boot-a")&&!Main.restorePowerDisplayEnabled("boot-a","boot-b"));
+        check(!Main.restorePowerDisplayEnabled("",""));
+    }
+
     public static void main(String[] args)throws Exception{
+        firstDischargeDelay();
+        persistentPowerDisplay();
+        accelerationAccess();
         bridgeRouting();
         parallelRecording();
         pd20w();

@@ -212,6 +212,7 @@ final class SettingsStore {
             persistValues(nextValues, manual);
             if (reset) {
                 host.db.delete("runtime", "key=?", new String[]{RecordNotification.RUNTIME_KEY});
+                host.savePowerDisplayEnabled(false);
                 host.store.retention.resetLimit();
             }
             if (prune) removed = host.db.delete("sessions", smallRecordWhere(next), null);
@@ -228,7 +229,10 @@ final class SettingsStore {
         host.store.rangeValues = null;
         if (oldPowerInterval != host.powerIntervalMs() || oldGaugeOverride != host.gaugeIntervalOverride()) host.updateGaugeInterval();
         if (removed > 0) host.usageSettlement.snapshots.clear();
-        if (reset) host.recordNotification.clear();
+        if (reset) {
+            host.recordNotification.clear();
+            host.powerIndicator.enabled(false);
+        }
         host.configureSampling(true);
         host.powerIndicator.state.refresh();
         host.wakeCollector();

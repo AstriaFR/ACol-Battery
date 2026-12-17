@@ -6,12 +6,26 @@
     android:baselineAligned="false"
     android:weightSum="100">
 
-    <TextView android:id="@+id/notice_charge_line" style="@style/NoticeText"
-        android:layout_width="match_parent" android:layout_height="wrap_content"
-        android:layout_weight="0" android:visibility="gone"
-        android:maxLines="2" android:breakStrategy="balanced"
-        android:hyphenationFrequency="none" android:textSize="12dp"
-        android:autoSizeMaxTextSize="12dp" android:autoSizeMinTextSize="8dp" />
+    <LinearLayout
+        android:id="@+id/notice_charge_grid"
+        android:layout_width="120dp"
+        android:layout_height="wrap_content"
+        android:layout_weight="98"
+        android:orientation="vertical"
+        android:visibility="gone">
+
+        <LinearLayout style="@style/NoticeRow.Compact" android:layout_height="18dp">
+            <TextView android:id="@+id/notice_charge_capacity" style="@style/NoticeText" android:layout_weight="42" />
+            <TextView android:id="@+id/notice_charge_temperature" style="@style/NoticeText.Middle" android:layout_weight="21" />
+            <TextView android:id="@+id/notice_charge_protocol" style="@style/NoticeText.End" android:layout_weight="37" />
+        </LinearLayout>
+
+        <LinearLayout style="@style/NoticeRow.Compact" android:layout_height="18dp">
+            <TextView android:id="@+id/notice_charge_voltage" style="@style/NoticeText" android:layout_weight="42" />
+            <TextView android:id="@+id/notice_charge_current" style="@style/NoticeText.Middle" android:layout_weight="21" />
+            <TextView android:id="@+id/notice_charge_power" style="@style/NoticeText.End" android:layout_weight="37" />
+        </LinearLayout>
+    </LinearLayout>
 
     <!-- Keep a small shared right inset while leaving room for the longer labels. -->
     <LinearLayout
@@ -28,8 +42,8 @@
         </LinearLayout>
 
         <LinearLayout style="@style/NoticeRow.Compact">
-            <TextView android:id="@+id/notice_power" style="@style/NoticeText" />
-            <TextView android:id="@+id/notice_voltage" style="@style/NoticeText.Middle" />
+            <TextView android:id="@+id/notice_power" style="@style/NoticeText" android:layout_weight="49" />
+            <TextView android:id="@+id/notice_voltage" style="@style/NoticeText.Middle" android:layout_weight="24" />
             <TextView android:id="@+id/notice_temperature" style="@style/NoticeText.End" />
         </LinearLayout>
     </LinearLayout>

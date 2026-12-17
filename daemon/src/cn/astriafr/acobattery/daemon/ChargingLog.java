@@ -22,9 +22,15 @@ final class ChargingLog {
         double temperature(){return Core.parse(data.getOrDefault("batt_temp",""))/10.0;}
         void applyCharging(Core.Reading r){
             r.chargingProtocol=null;
+            r.chargingType=0;r.chargingPowerMw=0;r.wiredVbusMv=Double.NaN;
             if(!r.onlineKnown||!r.online)return;
             Integer type=BatteryService.integer(data.get("charge_type"));
-            if(type!=null&&type>0)r.chargingProtocol=BatteryService.chargingProtocolName(type);
+            r.wiredOffline="0".equals(data.get("wired_online"));
+            if(type!=null&&type>0&&!r.wiredOffline){
+                r.chargingProtocol=BatteryService.chargingProtocolName(type);
+                if(r.chargingProtocol!=null)r.chargingType=type;
+                r.wiredVbusMv=BatteryService.num(data.get("wired_vbus_mv"));
+            }
             Core.applyTail(r,Core.parse(data.getOrDefault("fv_mv","")),
                 Core.parse(data.getOrDefault("batt_full","")),Core.parse(data.getOrDefault("mmi_chg","")));
         }

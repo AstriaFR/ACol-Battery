@@ -420,7 +420,7 @@ internal class Curve(val ui:Front,val signals:List<Signal>,val kind:String,val t
             }
         }
         c.restore()
-        extrema?.draw(c,left,right,top,bottom)
+        extrema?.draw(c,left,right,top,bottom,paths)
         if(cursor in rows.indices){
             markerX=x(rows[cursor][0]).coerceIn(left,right)
             inspection.render(c,markerX,top,bottom,width)

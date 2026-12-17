@@ -130,6 +130,7 @@ public final class DaemonDatabaseTest {
             logged.recorder.begin(logged.normalTrack,observed);loggedId=logged.normalTrack.session;check(logged.normalTrack.fullGate.vendorLogSeen);
             check("DCP".equals(logged.store.detailRecord(loggedId).getString("charging_protocol")));
             Core.Reading negotiated=reading(11000,5001,true);negotiated.chargingProtocol="UFCS";
+            negotiated.chargingPowerMw=66000;
             logged.recorder.observeProtocol(logged.normalTrack,negotiated);
         }finally{release(logged);}
         Main restored=open(logDir,"boot-a");
@@ -137,14 +138,19 @@ public final class DaemonDatabaseTest {
             restored.recorder.recover(restored.normalTrack,reading(12000,5001,true));
             check(restored.normalTrack.session==loggedId&&restored.normalTrack.fullGate.vendorLogSeen&&restored.normalTrack.fullGate.electricalDuration()==600000);
             check("UFCS".equals(restored.store.detailRecord(loggedId).getString("charging_protocol")));
+            check(restored.store.detailRecord(loggedId).getInt("charging_power_mw")==66000);
             Core.Reading changed=reading(13000,5200,true);changed.chargingProtocol="USB PD PPS";
+            changed.chargingPowerMw=55000;
             restored.recorder.append(restored.normalTrack,changed);
+            check("USB PD PPS".equals(restored.normalTrack.liveProtocol)&&restored.normalTrack.livePowerMw==55000);
             restored.recorder.append(restored.normalTrack,reading(14000,5300,false));
             restored.recorder.finish(restored.normalTrack,"unplugged");
-            check("USB PD PPS".equals(restored.store.detailRecord(loggedId).getString("charging_protocol")));
+            check("UFCS".equals(restored.store.detailRecord(loggedId).getString("charging_protocol")));
+            check(restored.store.detailRecord(loggedId).getInt("charging_power_mw")==66000);
             restored.normalTrack.state=0;
             restored.recorder.begin(restored.normalTrack,reading(15000,5300,false));
             check(restored.store.detailRecord(restored.normalTrack.session).isNull("charging_protocol"));
+            check(restored.store.detailRecord(restored.normalTrack.session).isNull("charging_power_mw"));
         }finally{release(restored);}
     }
 
@@ -355,18 +361,124 @@ public final class DaemonDatabaseTest {
             save(m,gameSettings(3,5));check(m.normalTrack.session==id&&m.performanceCadence.next==perfNext&&m.gameTrack.sampling.next==now+3000);
             save(m,new JSONArray("[5,30,560,1,300,450,50,60,2,15,3,1,2]"));check(m.settings.getInt("performanceSeconds")==5);
             m.db.execSQL("ALTER TABLE sessions DROP COLUMN performance_seconds");
-            m.db.execSQL("ALTER TABLE sessions DROP COLUMN charging_protocol");m.db.setVersion(10);
+            m.db.execSQL("ALTER TABLE sessions DROP COLUMN charging_protocol");
+            m.db.execSQL("ALTER TABLE sessions DROP COLUMN charging_power_mw");m.db.setVersion(10);
         }finally{release(m);}
         m=open(directory,"game-test");
         try{
             check(m.settings.getInt("performanceSeconds")==5&&!m.settings.getBoolean("gaugeIntervalOverride")&&scalar(m,"SELECT performance_seconds FROM sessions WHERE fast_seconds>0")==3);
             check(scalar(m,"SELECT COUNT(*) FROM sessions WHERE charging_protocol IS NOT NULL")==0);
+            check(scalar(m,"SELECT COUNT(*) FROM sessions WHERE charging_power_mw IS NOT NULL")==0);
             check(!m.cellProfile.doubleCellCurrent);
+        }finally{release(m);}
+    }
+
+    static void halfChargeCurrent()throws Exception{
+        File dir=Files.createTempDirectory("acol-half-current-").toFile();
+        Main m=open(dir,"half-test");
+        try{
+            m.cellProfile.count=1;
+            check(!m.cellProfile.halveCharging());
+            m.cellProfile.setHalfCurrent(new JSONObject(),new JSONArray().put(1));
+            m.normalTrack.state=1;
+            for(int i=0;i<3;i++){
+                if(i==2)m.cellProfile.setHalfCurrent(new JSONObject(),new JSONArray().put(0));
+                Core.Reading r=reading(10000+i*1000,4500+i,true);
+                r.cellCount=1;r.vmin=r.vmax=r.cell1=4000;r.cell2=Double.NaN;
+                r.current=i==1?1800:-3600;
+                m.cellProfile.applyDisplayMode(r);
+                if(i==0)m.recorder.begin(m.normalTrack,r);else m.recorder.append(m.normalTrack,r);
+            }
+            long id=m.normalTrack.session;
+            check(scalar(m,"SELECT COUNT(*) FROM samples WHERE (quality&1024)!=0")==2);
+            check(scalar(m,"SELECT COUNT(*) FROM samples WHERE x=1000 AND current=-1800 AND power=-7.2")==1);
+            JSONObject page=new JSONObject();
+            m.store.rawPoints(page,id,0,2000,-1);
+            JSONArray negative=page.getJSONArray("points").getJSONArray(1);
+            close(negative.getDouble(3),-1800);close(negative.getDouble(5),-7.2);
+            check((negative.getInt(6)&Core.HALF_CHARGE_CURRENT)!=0);
+            Core.Reading resumed=m.recorder.lastSample(id,10000,1010000,1);
+            check(!resumed.halfChargeCurrent);close(resumed.chargingCurrent(),3600);
+            JSONObject summary=new JSONObject();
+            m.store.signalRanges(summary,id,0,2000,true,false);
+            JSONArray range=summary.getJSONObject("ranges").getJSONArray("displayCurrent");
+            close(range.getDouble(0),-900);close(range.getDouble(1),3600);
+            m.db.execSQL("UPDATE sessions SET active=0 WHERE id=?",new Object[]{id});
+            JSONObject integral=m.store.chargeIntegral(id,1010000,2000);
+            close(integral.getDouble("mah"),.5);close(integral.getDouble("displayMah"),.5);
+            m.cellProfile.setHalfCurrent(new JSONObject(),new JSONArray().put(1));
+        }finally{release(m);}
+        m=open(dir,"half-test");
+        try{
+            m.cellProfile.count=1;check(m.cellProfile.halveCharging());
+            m.cellProfile.count=2;check(!m.cellProfile.halveCharging());
+        }finally{release(m);}
+    }
+
+    static void firstDischargeAfterUnplug()throws Exception{
+        File dir=Files.createTempDirectory("acol-unplug-delay-").toFile();
+        Main m=open(dir,"unplug-delay");
+        long charge;
+        try{
+            m.normalTrack.state=1;
+            m.recorder.begin(m.normalTrack,reading(10000,4970,true));
+            charge=m.normalTrack.session;
+            m.saveDischargeDelay(false,13000);
+            m.recorder.append(m.normalTrack,reading(13000,4980,false));
+            m.recorder.finish(m.normalTrack,"unplugged");
+            check(scalar(m,"SELECT end_elapsed FROM sessions WHERE id="+charge)==13000);
+        }finally{release(m);}
+        m=open(dir,"unplug-delay");
+        try{
+            m.recordingEnabled=true;
+            m.stableOnline=false;
+            Core.Reading early=reading(22000,4979,false);
+            m.restoreDischargeDelay(early);
+            m.recorder.recover(m.normalTrack,early);
+            m.collectStable(early,true,22000);
+            check(m.normalTrack.session<0&&scalar(m,"SELECT COUNT(*) FROM sessions")==1);
+            m.collectStable(reading(23000,4978,false),false,23000);
+            check(m.normalTrack.session>0&&m.normalTrack.session!=charge);
+            check(scalar(m,"SELECT start_elapsed FROM sessions WHERE kind='discharge'")==23000);
+            check(scalar(m,"SELECT COUNT(*) FROM samples WHERE session="+m.normalTrack.session+" AND x=0")==1);
+        }finally{release(m);}
+    }
+
+    static void persistentDisplayToggles()throws Exception{
+        File dir=Files.createTempDirectory("acol-display-toggle-").toFile();
+        Main m=open(dir);
+        try{
+            check(!m.powerIndicator.state.enabled&&!m.settings.optBoolean(RecordNotification.SETTING));
+            m.savePowerDisplayEnabled(true);
+            m.settingsStore.setDischargeNotification(new JSONArray().put(1));
+        }finally{release(m);}
+        m=open(dir);
+        try{
+            check(m.powerIndicator.state.enabled&&m.settings.optBoolean(RecordNotification.SETTING));
+            m.settingsStore.setDischargeNotification(new JSONArray().put(0));
+        }finally{release(m);}
+        m=open(dir);
+        try{
+            check(m.powerIndicator.state.enabled&&!m.settings.optBoolean(RecordNotification.SETTING));
+            m.settingsStore.setDischargeNotification(new JSONArray().put(1));
+            m.settingsStore.reset();
+            check(!m.powerIndicator.state.enabled&&!m.settings.optBoolean(RecordNotification.SETTING));
+        }finally{release(m);}
+        m=open(dir);
+        try{
+            check(!m.powerIndicator.state.enabled&&!m.settings.optBoolean(RecordNotification.SETTING));
         }finally{release(m);}
     }
 
     public static void main(String[] args)throws Exception{
         context=Admin.context();
+        persistentDisplayToggles();
+        firstDischargeAfterUnplug();
+        halfChargeCurrent();
+        if(args.length==1&&"half-current".equals(args[0])){
+            System.out.println("Single-cell current: SQLite and persistence passed");
+            System.exit(0);
+        }
         recordPagination();completedTailAtStableCurrent();sameBootAndLegacy();fastMinuteAnchor();splitAndTail();
         rebootResume();damagedCheckpointAndRollback();standaloneGameWaitsForReadings();
         gameSchedule(20,0.5);gameSchedule(0.5,1.1);gameMissingEndReadings();gameChargingReuse();settingsAndSchemaUpgrade();

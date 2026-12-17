@@ -56,13 +56,13 @@ internal class TraceExtrema {
         from=left;until=right
         high.value=Double.NEGATIVE_INFINITY;low.value=Double.POSITIVE_INFINITY
     }
-    fun add(t:Double,value:Double,start:Double=Double.NaN){
+    fun add(t:Double,value:Double,start:Double=Double.NaN,includeInMinimum:Boolean=true){
         val x=if(start.isFinite()&&start<t){
             if(start>=until||t<=from)return
             (max(start,from)+min(t,until))*.5
         }else if(t>=from&&t<=until)t else return
         if(value>high.value)high.set(x,value)
-        if(value<low.value)low.set(x,value)
+        if(includeInMinimum&&value<low.value)low.set(x,value)
     }
 }
 
@@ -130,7 +130,9 @@ internal class CurveTrace(private val sink:TraceSink){
         sink.move(if(p.start[0].isFinite())p.start[0] else p.x[0],p.y[0])
         for(i in 0 until p.size){
             val boundary=if(i>0&&p.start[i].isFinite())max(p.x[i-1],p.start[i]) else p.start[i]
-            extrema?.add(p.x[i],p.y[i],boundary)
+            // This path is only for ordinary discharge power. Keep zero steps
+            // in the path and in max selection, but never let them hide the minimum.
+            extrema?.add(p.x[i],p.y[i],boundary,includeInMinimum=visiblePowerExtremum(p.y[i]))
             if(i>0&&p.start[i].isFinite()){
                 sink.line(boundary,p.y[i-1]);sink.line(boundary,p.y[i])
             }

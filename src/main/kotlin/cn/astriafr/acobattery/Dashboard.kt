@@ -54,7 +54,8 @@ internal fun Front.homePage(){
     lateinit var warning:TextView
     lateinit var energy:TextView
     lateinit var screen:TextView
-    lateinit var showEstimates:(Boolean)->Unit
+    lateinit var showSummary:(Boolean,Boolean)->Unit
+    lateinit var bindCharge:(LiveCharge)->Unit
     val flowIcons=ArrayList<SummaryIcon>(2)
     fun cardFill(charging:Boolean):GradientDrawable{
         val shades=when{
@@ -81,25 +82,50 @@ internal fun Front.homePage(){
         (scroll as HomeScroll).overview=overview
         overview.put(gauge,-1,0,.43f)
         overview.put(Space(app),1,14)
-        val estimates=overview.put(box(),-1,0,.57f).apply{
+        fun panel(fill:String)=overview.put(box(),-1,0,.57f).apply{
             visibility=View.GONE
-            background=round(color(if(dark)"102329" else "EAF5F5"),14)
+            background=round(color(fill),14)
             setPadding(dp(13),0,dp(13),0)
         }
-        val teal=color(if(dark)"79DACC" else "176F70")
-        fun estimate(mark:SummaryMark,name:String):TextView{
-            val block=estimates.put(box(),0,-1,1f)
+        fun LinearLayout.summaryRow(mark:SummaryMark,name:String,tone:Int,size:Int=20):Pair<TextView,TextView>{
+            val block=put(box(),0,-1,1f)
             block.gravity=Gravity.CENTER_VERTICAL
+            val caption=buttonText(name,11,tone,true)
             block.row{
-                put(SummaryIcon(this@homePage,mark,teal),14,14)
+                put(SummaryIcon(this@homePage,mark,tone),14,14)
                 put(Space(app),1,5)
-                put(text(name,11,teal,true),16)
+                put(caption,16,0,1f)
             }
-            return block.put(summaryNumber(20),25,gap=2)
+            return caption to block.put(summaryNumber(size),25,gap=2)
         }
-        energy=estimate(SummaryMark.ENERGY,"估算剩余能量")
+        val teal=color(if(dark)"79DACC" else "176F70")
+        val estimates=panel(if(dark)"102329" else "EAF5F5")
+        energy=estimates.summaryRow(SummaryMark.ENERGY,"估算剩余能量",teal).second
         estimates.line().setBackgroundColor(color(if(dark)"264049" else "D1E7E7"))
-        screen=estimate(SummaryMark.SCREEN,"估算亮屏时长")
+        screen=estimates.summaryRow(SummaryMark.SCREEN,"估算亮屏时长",teal).second
+        val adapter=panel(if(dark)"123326" else "E1F5EB")
+        val green=color(if(dark)"86DDBA" else "0B6754")
+        val protocol=adapter.summaryRow(SummaryMark.PLUG,"充电协议",green,18).second
+        adapter.line().setBackgroundColor(color(if(dark)"295040" else "C5E6D8"))
+        val (powerTitle,negotiated)=adapter.summaryRow(SummaryMark.POWER,"协商功率",green)
+        bindCharge={charge->
+            protocol.update(charge.protocol)
+            powerTitle.update(charge.powerLabel)
+            val watts=charge.watts?.plus(" W")?:"—"
+            val detail=charge.pair?.replace("V","V × ")
+            if(detail==null)negotiated.measurement(watts,if(charge.watts==null)muted else green,"W")
+            else{
+                val value="$watts  $detail"
+                if(negotiated.text.toString()!=value){
+                    negotiated.setTextColor(green)
+                    negotiated.text=android.text.SpannableString(value).apply{
+                        setSpan(RelativeSizeSpan(.75f),watts.lastIndex,watts.length,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                        setSpan(RelativeSizeSpan(.66f),watts.length,length,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                        setSpan(ForegroundColorSpan(muted),watts.length,length,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    }
+                }
+            }
+        }
         val readouts=overview.put(box(),-1,0,.57f)
         val blocks=ArrayList<LinearLayout>(4)
         fun LinearLayout.metric(mark:SummaryMark,name:String):TextView{
@@ -124,14 +150,16 @@ internal fun Front.homePage(){
         voltage=lower.metric(SummaryMark.VOLTAGE,"电压")
         lower.put(Space(app),1,7)
         temperature=lower.metric(SummaryMark.TEMPERATURE,"电池温度")
-        // In discharge mode move the four existing fields into a single row below the gauge.
+        // Both summaries share the same footer. Switching adapters never rebuilds the metrics.
         val footer=put(box(),gap=12).apply{visibility=View.GONE}
         footer.line()
-        showEstimates={show->
-            if(show!=(estimates.visibility==View.VISIBLE)){
+        showSummary={plugged,discharge->
+            val show=plugged||discharge
+            adapter.visibility=if(plugged)View.VISIBLE else View.GONE
+            estimates.visibility=if(!plugged&&discharge)View.VISIBLE else View.GONE
+            if(show!=(footer.visibility==View.VISIBLE)){
                 (readouts.parent as LinearLayout).removeView(readouts)
-                estimates.visibility=if(show)View.VISIBLE else View.GONE
-                footer.visibility=estimates.visibility
+                footer.visibility=if(show)View.VISIBLE else View.GONE
                 readouts.orientation=if(show)LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
                 for(group in listOf(upper,lower)){
                     group.layoutParams.width=if(show)0 else -1
@@ -152,26 +180,40 @@ internal fun Front.homePage(){
     val active=RecordTile(this)
     body.put(active,71,gap=10).layoutParams.height=px(70.7f)
     var latest:org.json.JSONObject?=null
-    var stars=emptySet<Long>()
-    database({store.stars()}){saved->
-        stars=saved;latest?.let{active.bind(it,it.optLong("id") in saved)}
+    var stars:Set<Long>?=null
+    fun bindActive(record:org.json.JSONObject?,recording:Boolean=true){
+        val id=record?.optLong("id")?:0L
+        val marked=stars?.contains(id)?:homeCache.favorite(id)
+        homeCache.favorite(id,marked)
+        active.bind(record,marked,recording)
     }
-    live={packet->
+    database({store.stars()}){saved->
+        stars=saved;latest?.let{bindActive(it)}
+    }
+    val estimateRefresh=EstimateRefresh()
+    fun bindHome(packet:org.json.JSONObject){
         val s=packet.getJSONObject("status")
         val r=s.optJSONObject("reading")?:org.json.JSONObject()
+        val connected=if(r.optBoolean("onlineKnown",true)&&!r.isNull("online"))r.optBoolean("online") else null
         val discharge=s.hasDischargeRecord
-        showEstimates(discharge)
-        if(discharge){
+        showSummary(connected==true,discharge)
+        if(connected==true||!discharge){
+            estimateRefresh.reset()
+            if(connected==true)bindCharge(LiveCharge(r))
+        }else{
             val knownCells=r.optInt("cellCount",s.optInt("cellCount"))>0
-            bindEstimates(energy,screen,DischargeEstimate(r,s.optBoolean("highDesignCapacity"),
-                packet.optDouble("screenOnAvgPower"),knownCells))
+            val high=s.optBoolean("highDesignCapacity")
+            val snapshot=packet.optLong("estimateAt",-1).takeIf{it>=0}
+            val valid=knownCells&&connected==false&&r.optDouble("rm")>=0&&r.optDouble("voltage")>0
+            if(estimateRefresh.due(s.optLong("normalSession"),r.optLong("elapsed"),0,valid,high,snapshot)){
+                bindEstimates(energy,screen,DischargeEstimate(r,high,packet.optDouble("screenOnAvgPower"),valid))
+            }
         }
         val two=r.optInt("cellCount",s.optInt("cellCount"))==2
         val a=r.optDouble("cell1");val b=r.optDouble("cell2")
         val v=when{two&&a.isFinite()&&b.isFinite()->(a+b)/2;!two&&a.isFinite()->a;else->r.optDouble("voltage")}
         val ma=r.optDouble("displayCurrent",r.optDouble("current")*(if(two)2 else 1))
         val watts=abs(r.optDouble("power"))
-        val connected=if(r.optBoolean("onlineKnown",true)&&!r.isNull("online"))r.optBoolean("online") else null
         val state=HomePowerState.from(ma,connected,r.optBoolean("driverFull"))
         gauge.bind(r.optDouble("pct"),r.optDouble("rm"),state)
         val fill=if(state.mintBackground)charging else neutral
@@ -212,8 +254,13 @@ internal fun Front.homePage(){
         warning.visibility=if(warning.text.isEmpty())View.GONE else View.VISIBLE
         if(packet.has("activeRecord")||s.optLong("session")<=0){
             latest=packet.optJSONObject("activeRecord")
-            active.bind(latest,latest?.optLong("id") in stars,s.optBoolean("recordingEnabled",true))
+            bindActive(latest,s.optBoolean("recordingEnabled",true))
         }
+    }
+    homeCache.packet?.let(::bindHome)
+    live={packet->
+        homeCache.remember(packet)
+        bindHome(packet)
     }
     usagePanel(true)
 }
@@ -287,7 +334,7 @@ private fun Front.usagePanel(home:Boolean){
             if(dayTicket!=requestId)return@database
             val ranks=info?.usage?.apps.orEmpty().filterNot{it.pkg.startsWith("__")}.take(3).map{it.pkg}
             val lines=u.apps.filter{it.ms>=30000}.map{
-                HourLine(it.label,rounded(it.ms),ranks.indexOf(it.pkg))
+                HourLine(it.label,rounded(it.ms),ranks.indexOf(it.pkg),it.pkg)
             }
             val empty=if(u.cached)"没有使用满30秒的应用" else "该小时暂无已确认数据"
             byHour[i]=lines to empty
@@ -312,6 +359,7 @@ private fun Front.usagePanel(home:Boolean){
         }
     }
     fun preparePage(start:LocalDate,data:FrontStore.PeriodData):BarPage{
+        if(home)homeCache.rememberDay(zone,start,data)
         val n=start.periodLength(p)
         val end=start.plusDays(n.toLong())
         val u=data.usage
@@ -332,11 +380,12 @@ private fun Front.usagePanel(home:Boolean){
                         appIcon(a.pkg,icon,a.label)
                         row.put(Space(app),1,12)
                         val col=row.put(box(),-2,0,1f)
-                        col.label(a.label,16,tone,true).apply{setSingleLine();ellipsize=android.text.TextUtils.TruncateAt.END}
+                        val name=col.label(a.label,16,tone,true).apply{setSingleLine();ellipsize=android.text.TextUtils.TruncateAt.END}
+                        bindAppName(name,a.pkg,a.label)
                         col.label((if(p==2)"日均 " else "")+rounded(a.ms),13,muted,gap=3)
                         if(p!=2){
                             row.put(text("›",21,muted),-2,-2)
-                            row.press{openUsage(start,p,a.pkg,a.label)}
+                            row.press{openUsage(start,p,a.pkg,name.text.toString())}
                         }
                         put(row,64)
                     }
@@ -362,6 +411,7 @@ private fun Front.usagePanel(home:Boolean){
                 p==0->start.wall(zone).stamp("M月d日")+" 周"+"一二三四五六日"[start.dayOfWeek.value-1]
                 else->start.wall(zone).stamp("yyyy/MM/dd")+"—"+end.minusDays(1).wall(zone).stamp("yyyy/MM/dd")
             })
+            if(pkg!=null)bindAppName(title,pkg,state.label)
             hint.update(when{home->"每日亮屏时长 · 长按小时查看应用";pkg!=null&&p==0->"左右滑动切页 · 当天应用时长";p==0->"左右滑动切页 · 长按小时查看应用";else->"左右滑动切页 · 短按查看，长按打开"})
             if(p==0){
                 val duration=if(!u.cached)"—" else rounded(u.bars.sum())
@@ -378,6 +428,7 @@ private fun Front.usagePanel(home:Boolean){
                 remove.visibility=if(u.cached&&!current&&p!=2)View.VISIBLE else View.GONE
                 remove.press{
                     if(!graph.interacting)confirm(if(n==7)"删除整周使用时间数据？" else "删除当天使用时间数据？",title.text.toString()){
+                        homeCache.forgetDays(zone,start,end)
                         database({store.delete(zone,start,end)}){pager.reset(start)}
                     }
                 }
@@ -439,5 +490,6 @@ private fun Front.usagePanel(home:Boolean){
         }else pager.invalidate(day.periodStart(p))
         updateHomeButton(state.date)
     }
-    pager.reset(state.date.periodStart(p))
+    val initial=state.date.periodStart(p)
+    pager.reset(initial,if(home)homeCache.day(zone,initial) else null)
 }

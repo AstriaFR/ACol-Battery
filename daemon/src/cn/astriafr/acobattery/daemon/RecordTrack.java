@@ -3,12 +3,18 @@ package cn.astriafr.acobattery.daemon;
 /** Independent per-track state for either normal or game recording. */
 final class RecordTrack {
     final boolean game;
+    static final long DISCHARGE_START_DELAY_MS = 10_000;
     long session = -1;
+    long firstDischargeAt = -1;
     long startElapsed;
     long startWall;
     long fastStatsNext = Long.MAX_VALUE;
     Core.Reading previous;
     String chargingProtocol;
+    int chargingPowerMw;
+    String liveProtocol;
+    int livePowerMw;
+    long nextHandshakeAt;
     Core.Reading fastStatsPrevious;
     boolean clockAdjusted;
     boolean timelineReady;
@@ -34,6 +40,22 @@ final class RecordTrack {
         return game ? "game_progress_v1" : "session_progress_v1";
     }
 
+    boolean awaitingFirstDischarge() {
+        return !game && state == 0 && session < 0 && firstDischargeAt >= 0;
+    }
+
+    boolean sampleDue(boolean screenBoundary, long now) {
+        return awaitingFirstDischarge() ? now >= firstDischargeAt : screenBoundary || now >= sampling.next;
+    }
+
+    long sampleDeadline() {
+        return awaitingFirstDischarge() ? firstDischargeAt : sampling.next;
+    }
+
+    static long dischargeDeadline(long unplugAt) {
+        return unplugAt + DISCHARGE_START_DELAY_MS;
+    }
+
     long interval() {
         return sampling.interval(state);
     }
@@ -45,9 +67,40 @@ final class RecordTrack {
         sampling.fastMs = fastMs;
     }
 
+    void resetProtocol() {
+        chargingProtocol = null;
+        chargingPowerMw = 0;
+        liveProtocol = null;
+        livePowerMw = 0;
+        nextHandshakeAt = 0;
+    }
+
+    static long summaryInterval(long elapsed) {
+        return elapsed < 60_000 ? 3_000 : 15_000;
+    }
+
+    void sampleHandshake(Core.Reading r,ChargingHandshake reader) {
+        if (r.chargingType <= 0 || !r.onlineKnown || !r.online || r.chargingProtocol == null) return;
+        if (r.elapsed < nextHandshakeAt && r.chargingProtocol.equals(liveProtocol)) {
+            r.chargingPowerMw = -1; // No probe due for this protocol.
+            return;
+        }
+        r.chargingPowerMw = reader.recordPower(r.chargingType, r.wiredVbusMv);
+        nextHandshakeAt = r.elapsed + summaryInterval(session < 0 ? 0 : r.elapsed - startElapsed);
+    }
+
+    boolean preferProtocol(Core.Reading r) {
+        if (game || state != 1 || session < 0 || !r.onlineKnown || !r.online || r.chargingProtocol == null) return false;
+        if (r.chargingPowerMw < 0) return false;
+        liveProtocol = r.chargingProtocol;
+        livePowerMw = r.chargingPowerMw;
+        if (chargingPowerMw > 0) return livePowerMw > chargingPowerMw;
+        return livePowerMw > 0 || !liveProtocol.equals(chargingProtocol);
+    }
+
     void clearSession() {
         session = -1;
-        chargingProtocol = null;
+        resetProtocol();
         previous = null;
         fastStatsPrevious = null;
         fastStatsNext = Long.MAX_VALUE;

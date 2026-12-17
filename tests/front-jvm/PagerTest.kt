@@ -2,7 +2,9 @@ package cn.astriafr.acobattery
 
 import java.io.File
 import java.time.LocalDate
+import java.time.ZoneId
 import org.json.JSONArray
+import org.json.JSONObject
 
 /** Test the production pager against delayed I/O and a manually advanced animation. */
 internal class Bars {
@@ -27,7 +29,41 @@ internal class Bars {
     }
 }
 
+private fun homeReturn(){
+    val cache=HomeCache()
+    val status=JSONObject().put("session",7).put("normalSession",7).put("reading",JSONObject().put("pct",76))
+    val packet=JSONObject().put("status",status).put("activeRecord",JSONObject().put("id",7)).put("screenOnAvgPower",1.2)
+    cache.remember(packet)
+    cache.favorite(7,true)
+    cache.remember(JSONObject().put("status",status))
+    cache.observeStatus(JSONObject().put("session",7))
+    check(cache.packet===packet&&cache.favorite(7))
+    cache.observeStatus(JSONObject().put("session",8))
+    check(cache.packet==null&&!cache.favorite(7))
+    cache.remember(packet)
+    cache.observeStatus(JSONObject().put("normalSession",9).put("session",7))
+    check(cache.packet==null)
+
+    val zone=ZoneId.of("Asia/Shanghai")
+    val date=LocalDate.of(2026,12,17)
+    fun hours(ms:Long)=FrontStore.PeriodData(Usage(LongArray(24){ms},emptyList(),false,1,true),emptyList(),emptySet(),emptyList())
+    cache.rememberDay(zone,date,hours(500))
+    check(cache.day(zone,date.plusDays(1))==null&&cache.day(ZoneId.of("UTC"),date)==null)
+    val graph=Bars()
+    val pager=BarPager<LocalDate,FrontStore.PeriodData>(graph,adjacent={_,_->null},
+        fetch={_->{hours(900)}},prepare={_,data->BarPage(data.usage.bars){}},selected={})
+    pager.reset(date,cache.day(zone,date))
+    check(graph.visible!!.values.first()==500L)
+    graph.pending.removeFirst().invoke()
+    check(graph.visible!!.values.first()==900L)
+    cache.rememberDay(zone,date.minusDays(1),hours(600))
+    cache.forgetDays(zone,date.minusDays(7),date)
+    check(cache.day(zone,date.minusDays(1))==null&&cache.day(zone,date)!=null)
+    println("Home: warm first frame, live refresh, session, timezone and deleted day checks passed")
+}
+
 fun main(args:Array<String>){
+    homeReturn()
     val frames=(0..60).map{captionOpacity(it/60f)}
     check(frames.first()==1f&&frames[30]==0f&&frames.last()==1f)
     check(frames.count{it>0f&&it<1f}>50)

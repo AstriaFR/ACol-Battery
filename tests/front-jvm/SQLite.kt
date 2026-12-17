@@ -11,7 +11,9 @@ abstract class SQLiteOpenHelper(ctx:Context,name:String,factory:Any?,version:Int
         val create=!file.exists()
         val db=SQLiteDatabase(DriverManager.getConnection("jdbc:sqlite:"+file.absolutePath))
         if(wal)db.execSQL("PRAGMA journal_mode=WAL")
-        if(create)onCreate(db)
+        val old=db.rawQuery("PRAGMA user_version",emptyArray()).use{check(it.moveToFirst());it.getInt(0)}
+        if(create)onCreate(db) else if(old<version)onUpgrade(db,old,version)
+        if(old!=version)db.execSQL("PRAGMA user_version=$version")
         db
     }
     val writableDatabase get()=db.value
@@ -44,5 +46,6 @@ class Cursor(private val statement:PreparedStatement):AutoCloseable{
     fun getInt(i:Int)=result.getInt(i+1)
     fun getLong(i:Int)=result.getLong(i+1)
     fun getString(i:Int):String=result.getString(i+1)
+    fun getBlob(i:Int):ByteArray=result.getBytes(i+1)
     override fun close()=statement.close()
 }

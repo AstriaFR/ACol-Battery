@@ -1,6 +1,9 @@
 package cn.astriafr.acobattery
 
 import android.graphics.drawable.GradientDrawable
+import android.text.Layout
+import android.text.TextPaint
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.widget.*
@@ -15,7 +18,8 @@ internal fun Design.recordAccent(kind:String)=when(kind){
 }
 
 /** The summary stays attached while watch packets update only changed fields. */
-internal fun Front.summary(record:JSONObject,high:Boolean,lastSample:DoubleArray?):(JSONObject,JSONObject?)->Unit {
+internal fun Front.summary(record:JSONObject,high:Boolean,samples:List<DoubleArray>):(JSONObject,JSONObject?)->Unit {
+    val lastSample=samples.lastOrNull()
     val id=record.getLong("id")
     val start=record.getLong("start_wall")
     val charge=record.kind=="charge"
@@ -48,6 +52,7 @@ internal fun Front.summary(record:JSONObject,high:Boolean,lastSample:DoubleArray
                     (id in store.stars()) to error
                 }){(saved,error)->
                     marked=saved
+                    homeCache.favorite(id,saved)
                     draw()
                     if(error!=null)fail(error)
                 }
@@ -71,14 +76,15 @@ internal fun Front.summary(record:JSONObject,high:Boolean,lastSample:DoubleArray
         if(shade!=surface)background=round(shade,12)
     })
     fun LinearLayout.metric(mark:SummaryMark,name:String):SummaryMetric {
-        val cell=put(box(),-2,0,1f).apply{setPadding(dp(12),dp(7),dp(4),dp(6))}
+        val plug=mark==SummaryMark.PLUG
+        val cell=put(box(),-2,0,if(plug)1.14f else 1f).apply{setPadding(dp(12),dp(7),dp(4),dp(6))}
         val label=text(name,11,muted)
         cell.row {
             put(SummaryIcon(this@summary,mark,accent),14,14)
             put(Space(app),1,5)
             put(label,16)
         }
-        return SummaryMetric(label,cell.put(summaryNumber(17),23,gap=1))
+        return SummaryMetric(label,cell.put(summaryNumber(17,minimum=if(plug)7 else 9),23,gap=1))
     }
     val sensors=if(record.active)sheet.pair() else null
     val voltage=sensors?.metric(SummaryMark.VOLTAGE,"")
@@ -118,15 +124,17 @@ internal fun Front.summary(record:JSONObject,high:Boolean,lastSample:DoubleArray
     body.line()
 
     var average=Double.NaN
+    val estimateRefresh=EstimateRefresh()
     fun update(r:JSONObject,pkt:JSONObject?){
         // The detail page is rebuilt with the final sample when recording stops.
         if(r.active!=record.active)return
         val status=pkt?.optJSONObject("status")
         val live=status?.optJSONObject("reading")
-        val values=RecordSummaryValues(r,live,lastSample)
+        val profile=status?.optBoolean("highDesignCapacity",high)?:high
+        val values=RecordSummaryValues(r,live,samples,profile)
         val elapsed=if(r.active&&live!=null)maxOf(r.elapsed,live.optLong("elapsed")-r.getLong("start_elapsed")) else r.elapsed
         bindOverview(values,elapsed,live!=null)
-        protocol?.measurement(values.protocol,if(values.protocol=="—")muted else accent)
+        protocol?.measurement(values.protocol,if(values.protocol=="—")muted else accent,"W")
         voltage?.let { (label,value) ->
             label.update(if(values.separateCells)"电芯 1 / 2 电压" else "电池电压")
             value.measurement(values.voltageText,ink,"V")
@@ -140,8 +148,11 @@ internal fun Front.summary(record:JSONObject,high:Boolean,lastSample:DoubleArray
         power?.measurement(live.num("power",2," W"),signColor(live.optDouble("power")),"W")
         if(energy==null||screen==null)return
         average=pkt.optJSONArray("drainSummary")?.optJSONObject(0)?.optDouble("avgPower")?:average
-        val canEstimate=values.cells>0&&(!game||(live.optBoolean("onlineKnown",true)&&!live.optBoolean("online",true)))
-        bindEstimates(energy,screen,DischargeEstimate(live,status.optBoolean("highDesignCapacity",high),average,canEstimate))
+        val canEstimate=values.cells>0&&live.optDouble("rm")>=0&&live.optDouble("voltage")>0&&
+            (!game||(live.optBoolean("onlineKnown",true)&&!live.optBoolean("online",true)))
+        if(estimateRefresh.due(id,live.optLong("elapsed"),elapsed,canEstimate,profile)){
+            bindEstimates(energy,screen,DischargeEstimate(live,profile,average,canEstimate))
+        }
     }
     update(record,null)
     return ::update
@@ -155,21 +166,51 @@ private fun Design.recordOverview(parent:LinearLayout,record:JSONObject,end:Long
         background=round(wash,16)
         setPadding(dp(8),dp(12),dp(8),dp(8))
     }
-    val columns=panel.put(box(true))
+    val columns=panel.put(box(true).apply{isBaselineAligned=false})
+    val showEnergy=record.kind!="charge"
     val headings=listOf("初始电量",if(record.active)"当前电量" else "结束电量","电量变化")
     val fields=headings.mapIndexed { index,title->
-        if(index==1)columns.put(text("→",18,muted).apply{gravity=Gravity.CENTER},26,20)
+        if(index==1)columns.put(text("→",18,muted).apply{gravity=Gravity.CENTER},26,20,gap=21).apply{
+            (layoutParams as LinearLayout.LayoutParams).gravity=Gravity.TOP
+        }
         if(index==2){
             columns.put(Space(app),1,9)
-            columns.put(View(app).apply{setBackgroundColor(muted);alpha=.22f},49,1)
+            columns.put(View(app).apply{setBackgroundColor(muted);alpha=.22f},if(showEnergy)64 else 49,1)
             columns.put(Space(app),1,10)
         }
-        val block=columns.put(box(),-2,0,1f)
+        val block=columns.put(box(),-2,0,1f).apply{
+            (layoutParams as LinearLayout.LayoutParams).gravity=Gravity.TOP
+        }
         block.put(text(title,11,muted,true).apply{gravity=Gravity.CENTER},16)
-        val pct=block.put(summaryNumber(if(index==1)29 else 25,Gravity.CENTER),36)
-        val mah=block.put(summaryNumber(12,Gravity.CENTER),17)
-        pct to mah
+        val pct=block.put(OverviewNumber(this@recordOverview,25),36).apply{
+            if(index==2)translationY=-this@recordOverview.dp(1).toFloat()
+        }
+        val mah=block.put(OverviewNumber(this@recordOverview,12),17)
+        val wh=if(showEnergy)block.put(OverviewNumber(this@recordOverview,11),15) else null
+        Triple(pct,mah,wh)
     }
+    // Treat percentage, capacity, and energy as three independent rows.
+    val numberRows=listOf(fields.map{it.first},fields.map{it.second},fields.mapNotNull{it.third}).filter{it.isNotEmpty()}
+    val measure=TextPaint()
+    fun alignOverviewNumbers(){
+        for(row in numberRows){
+            if(row.any{it.width<=0||it.height<=0})continue
+            val first=row.first()
+            val preferred=first.preferredTextSize
+            measure.set(first.paint)
+            measure.textSize=preferred
+            val scale=row.minOf { view->
+                val available=(view.width-view.totalPaddingLeft-view.totalPaddingRight).coerceAtLeast(1)
+                val needed=Layout.getDesiredWidth(view.text,measure)
+                if(needed<=available)1f else (available-1).coerceAtLeast(1)/needed
+            }
+            val shared=preferred*scale
+            row.forEach{if(it.textSize!=shared)it.setTextSize(TypedValue.COMPLEX_UNIT_PX,shared)}
+            val top=first.referenceDigitTop()
+            row.forEach{it.alignDigitTop(top)}
+        }
+    }
+    columns.addOnLayoutChangeListener { _,_,_,_,_,_,_,_,_->alignOverviewNumbers() }
     val inset=panel.put(box()).apply{setPadding(dp(6),0,dp(6),0)}
     val scale=inset.put(RecordLevelStrip(this,wash,record.kind=="charge"),14,gap=6)
     val time=inset.put(box(true),22,gap=4)
@@ -191,10 +232,14 @@ private fun Design.recordOverview(parent:LinearLayout,record:JSONObject,end:Long
         val capacities=values.capacities
         val levelTone=signColor(levels.change?.toDouble()?:0.0)
         val capacityTone=signColor(capacities.change?.toDouble()?:0.0)
-        fields.forEachIndexed { i,(pct,mah)->
+        val energy=values.energyHundredths
+        val energyTone=signColor(energy?.change?.toDouble()?:0.0)
+        fields.forEachIndexed { i,(pct,mah,wh)->
             pct.measurement(levels.display(i,"%"),if(i==2)levelTone else ink,"%")
             mah.measurement(capacities.display(i," mAh"),if(i==2)capacityTone else muted,"mAh")
+            if(energy!=null)wh?.measurement(energy.display(i," Wh"),if(i==2)energyTone else muted,"Wh")
         }
+        alignOverviewNumbers()
         scale.bind(levels,if(levels.change==null||levels.change==0)accent else levelTone)
         val until=when{!record.active->finish;ready->"现在";else->"正在读取"}
         interval.update("$from  →  $until")

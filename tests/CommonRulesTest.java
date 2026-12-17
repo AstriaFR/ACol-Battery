@@ -103,8 +103,13 @@ public final class CommonRulesTest {
         accelerationStatus.put("chargeThermal",acceleration);
         QuickTileState disabledAcceleration=QuickTileState.readChargingAcceleration(accelerationStatus);
         check(disabledAcceleration.available&&!disabledAcceleration.enabled&&disabledAcceleration.subtitle.isEmpty());
+        acceleration.put("startIssue","请断开充电器后开启");
+        QuickTileState blocked=QuickTileState.readChargingAcceleration(accelerationStatus);
+        check(!blocked.available&&!blocked.enabled&&blocked.subtitle.equals("请断开充电器后开启"));
         acceleration.put("enabled",true);
-        check(QuickTileState.readChargingAcceleration(accelerationStatus).enabled);
+        check(QuickTileState.readChargingAcceleration(accelerationStatus).enabled&&
+            QuickTileState.readChargingAcceleration(accelerationStatus).available);
+        acceleration.remove("startIssue");
         acceleration.put("available",false).put("unavailableReason","接口缺失");
         QuickTileState enabledWithMissingInterface=QuickTileState.readChargingAcceleration(accelerationStatus);
         check(enabledWithMissingInterface.available&&enabledWithMissingInterface.enabled);

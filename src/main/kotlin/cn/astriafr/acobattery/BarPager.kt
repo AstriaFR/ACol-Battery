@@ -85,7 +85,7 @@ internal class BarPager<K:Any,T:Any>(
         requests.keys.retainAll(window)
         window.forEach(::request)
     }
-    fun reset(key:K){
+    fun reset(key:K,initial:T?=null){
         if(graph.interacting||waiting!=null){refresh=key;return}
         refresh=null
         if(current==key&&key in pages){
@@ -97,7 +97,14 @@ internal class BarPager<K:Any,T:Any>(
             visible.forEach{request(it,update=true)}
         }else{
             requests.clear();pages.clear()
-            current=key;request(key)
+            current=key
+            if(initial!=null){
+                val page=prepare(key,initial)
+                pages[key]=page
+                graph.show(page)
+                request(key,update=true)
+                warm(key)
+            }else request(key)
         }
     }
     fun invalidate(key:K){

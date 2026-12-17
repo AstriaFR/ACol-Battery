@@ -1,6 +1,11 @@
 package cn.astriafr.acobattery
 
 import android.graphics.drawable.ColorDrawable
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.util.Base64
+import cn.astriafr.acobattery.common.AppMetadataRequest
 import android.os.Handler
 import android.os.Looper
 import android.view.*
@@ -47,10 +52,12 @@ internal class HomeScroll(app:MainActivity):ScrollView(app){
 }
 internal class Front(app:MainActivity):Design(app) {
     val store=FrontStore(app)
+    val homeCache=HomeCache()
     val retention=RecordRetentionClient(store,::api)
     private val migration=LegacyImport(app)
     private val io=Executors.newSingleThreadExecutor()
     private val calls=Executors.newFixedThreadPool(3)
+    private val iconWorker=Executors.newSingleThreadExecutor()
     private val main=Handler(Looper.getMainLooper())
     @Volatile var closed=false
     @Volatile var generation=0
@@ -226,7 +233,7 @@ internal class Front(app:MainActivity):Design(app) {
     fun reload(top:Boolean=false){route.scroll=if(top)0 else scroll.scrollY;render()}
     private fun render(direction:Int=0){
         dismissUsage()
-        reveal=null;generation++;stopWatch();live=null;refresh=null;usageRefresh=null;busy=false;mode=-1;after=-1
+        reveal=null;generation++;pendingNames.clear();stopWatch();live=null;refresh=null;usageRefresh=null;busy=false;mode=-1;after=-1
         val current=route
         val page=current.page
         val footerWasVisible=footer.visibility==View.VISIBLE
@@ -365,19 +372,109 @@ internal class Front(app:MainActivity):Design(app) {
         }
     }
     var explanationChanged:((JSONObject)->Unit)?=null
-    private val icons=android.util.LruCache<String,android.graphics.Bitmap>(80)
+    private val appNames=android.util.LruCache<String,String>(512)
+    private val pendingNames=linkedMapOf<TextView,String>()
+    private fun String.realName(pkg:String)=trim().takeUnless{it.isEmpty()||it=="null"||it==pkg}
+    // Only the RPC and icon workers wait for cache reads. Keep SQLite work on the store queue.
+    private fun <T> cachedMetadata(load:()->T):T?=runCatching{
+        if(closed)return null
+        io.submit(Callable{if(closed)null else load()}).get()
+    }.getOrNull()
+    private fun rememberApp(pkg:String,label:String?,png:ByteArray?=null){
+        if(closed)return
+        try{io.execute{runCatching{store.saveApp(pkg,label,png)}}}
+        catch(_:RejectedExecutionException){ /* The activity closed during lookup. */ }
+    }
+
+    // Called on a worker. One unknown or uninstalled package must not discard a whole batch.
+    fun resolveNames(packages:Collection<String>):Map<String,String>{
+        val result=mutableMapOf<String,String>()
+        val missing=packages.distinct().filter{pkg->
+            if(!AppMetadataRequest.valid(pkg))return@filter false
+            val cached=appNames.get(pkg)
+            if(cached!=null)result[pkg]=cached
+            cached==null
+        }
+        for(batch in missing.chunked(AppMetadataRequest.LABEL_BATCH)){
+            if(closed)break
+            val saved=cachedMetadata{store.savedNames(batch)}.orEmpty()
+            val unknown=batch.filterNot{it in saved}
+            val root=if(unknown.isEmpty())null else runCatching{api("app_labels "+unknown.joinToString(" ")).getJSONObject("labels")}.getOrNull()
+            for(pkg in batch){
+                val name=saved[pkg]?:root?.optString(pkg)?.realName(pkg)?:runCatching{
+                    val pm=app.packageManager
+                    pm.getApplicationLabel(pm.getApplicationInfo(pkg,0)).toString().realName(pkg)
+                }.getOrNull()?:continue
+                if(pkg !in saved)rememberApp(pkg,name)
+                appNames.put(pkg,name)
+                result[pkg]=name
+            }
+        }
+        return result
+    }
+    fun bindAppName(target:TextView,pkg:String,label:String){
+        target.tag=pkg
+        pendingNames.remove(target)
+        if(!AppMetadataRequest.valid(pkg)){target.update(label);return}
+        val known=label.realName(pkg)
+        if(known!=null&&appNames.put(pkg,known)!=known)rememberApp(pkg,known)
+        val display=known?:appNames.get(pkg)
+        target.update(display?:pkg)
+        if(display!=null)return
+        if(pendingNames.isEmpty())main.post{
+            val rows=pendingNames.toMap()
+            pendingNames.clear()
+            if(rows.isNotEmpty())read({resolveNames(rows.values)}){names->
+                rows.forEach{(view,key)->if(view.tag==key)names[key]?.let{view.update(it)}}
+            }
+        }
+        pendingNames[target]=pkg
+    }
+    private val icons=android.util.LruCache<String,Bitmap>(80)
+    private fun decodeIcon(bytes:ByteArray):Bitmap {
+        require(bytes.size in 1..AppMetadataRequest.MAX_PNG_BYTES)
+        val bounds=BitmapFactory.Options().apply{inJustDecodeBounds=true}
+        BitmapFactory.decodeByteArray(bytes,0,bytes.size,bounds)
+        require(bounds.outWidth==AppMetadataRequest.SIZE&&bounds.outHeight==AppMetadataRequest.SIZE)
+        return checkNotNull(BitmapFactory.decodeByteArray(bytes,0,bytes.size))
+    }
+    private fun localIcon(pkg:String):Bitmap {
+        val size=AppMetadataRequest.SIZE
+        val pm=app.packageManager
+        val info=pm.getApplicationInfo(pkg,0)
+        require(info.icon!=0)
+        val icon=pm.getResourcesForApplication(info).getDrawable(info.icon,null).mutate()
+        val bitmap=Bitmap.createBitmap(size,size,Bitmap.Config.ARGB_8888)
+        icon.setBounds(0,0,size,size)
+        icon.draw(Canvas(bitmap))
+        return bitmap
+    }
+    private fun loadIcon(pkg:String):Bitmap?{
+        icons.get(pkg)?.let{return it}
+        val saved=cachedMetadata{store.savedIcon(pkg)}
+        val disk=saved?.let{runCatching{decodeIcon(it)}.getOrNull()}
+        val bitmap=disk?:runCatching{
+            val bytes=Base64.decode(api("app_icon $pkg").getString("png"),Base64.NO_WRAP)
+            decodeIcon(bytes).also{rememberApp(pkg,null,bytes)}
+        }.recoverCatching{
+            localIcon(pkg).also{image->
+                val out=java.io.ByteArrayOutputStream()
+                if(image.compress(Bitmap.CompressFormat.PNG,100,out))rememberApp(pkg,null,out.toByteArray())
+            }
+        }.getOrNull()?:return null
+        icons.put(pkg,bitmap)
+        return bitmap
+    }
     fun appIcon(pkg:String,target:ImageView,label:String){
         fun fallback(){target.setImageBitmap(iconFallback(pkg,label))}
-        if(pkg.startsWith("__")){fallback();return}
-        val size=128
+        if(!AppMetadataRequest.valid(pkg)){fallback();return}
         icons.get(pkg)?.let{target.setImageBitmap(it);return}
-        read({
-            runCatching{
-                val icon=app.packageManager.getApplicationIcon(pkg)
-                val bitmap=android.graphics.Bitmap.createBitmap(size,size,android.graphics.Bitmap.Config.ARGB_8888)
-                icon.setBounds(0,0,size,size);icon.draw(android.graphics.Canvas(bitmap));bitmap
-            }.getOrNull()
-        }){bitmap->if(bitmap!=null){icons.put(pkg,bitmap);target.setImageBitmap(bitmap)}else fallback()}
+        val stamp=generation
+        task(iconWorker,{
+            if(closed||stamp!=generation)return@task null
+            // Adjacent usage pages often queue the same package before the first lookup finishes.
+            loadIcon(pkg)
+        }){bitmap->if(bitmap!=null)target.setImageBitmap(bitmap)else fallback()}
     }
     fun api(command:String):JSONObject {
         check(!closed && app.startup.rootReady) { app.startup.connectionStatus.ifBlank{"正在连接后台…"} }
@@ -404,17 +501,21 @@ internal class Front(app:MainActivity):Design(app) {
     fun write(command:String,done:(JSONObject)->Unit={reload()}){
         if(busy)return
         busy=true
+        when(command.substringBefore(' ')){
+            "set_recording","set_fast","set_cell_count","set_double_cell_current","set_half_charge_current"->homeCache.clearReading()
+            "delete"->if(homeCache.packet?.optJSONObject("activeRecord")?.optLong("id")==command.substringAfter(' ').toLongOrNull())homeCache.clearReading()
+        }
         request(command){busy=false;if(it.optInt("removed")>0)sweepRecords();done(it)}
     }
     fun later(delay:Long,action:()->Unit){
         val ticket=generation
         main.postDelayed({if(!closed&&generation==ticket&&foreground)action()},delay)
     }
-    fun startDetail()=watch()
+    fun startWatch()=watch()
     private fun watch(){
         if(mode<0||!foreground||!ready||closed||stream.isNotEmpty()||!app.startup.rootReady)return
         val session=app.startup.root?:return
-        app.startup.takeInitialStatus().takeIf { it.isNotBlank() && mode==5 }?.let { live?.invoke(JSONObject().put("status",JSONObject(it))) }
+        app.startup.takeInitialStatus().takeIf { it.isNotBlank() && mode==5 && homeCache.packet==null }?.let { live?.invoke(JSONObject().put("status",JSONObject(it))) }
         val id=UUID.randomUUID().toString();stream=id
         val args=if(mode==6)"0 -1 6 1 1 1" else if(mode==0)"${route.id} $after 0 1 1 0 1" else "0 -1 $mode 1 0 0"
         calls.execute {
@@ -443,11 +544,12 @@ internal class Front(app:MainActivity):Design(app) {
                         if(lastList!=null)sweepRecords()
                         lastList=version
                     }
+                    if(mode!=5)data.optJSONObject("status")?.let(homeCache::observeStatus)
                     live?.invoke(data)
                 }
             }.onFailure {if(id==stream)fail(it)}
             "exit","error" -> if(stream==id) {stopWatch();later(800){watch()}}
-            "disconnected" -> {stream="";pid=0}
+            "disconnected" -> {stream="";pid=0;homeCache.clearReading()}
         }
     }
     private var syncGeneration=0
@@ -457,6 +559,21 @@ internal class Front(app:MainActivity):Design(app) {
         if(ready&&foreground&&!closed)main.postDelayed(sync,600)
     }
     private var syncing=false
+    private val attemptedIcons=mutableSetOf<String>()
+    private val iconBacklog=ArrayDeque<String>()
+    private var warmingIcon=false
+    private fun warmNextIcon(){
+        if(warmingIcon||closed||!foreground||!app.startup.rootReady)return
+        val pkg=iconBacklog.removeFirstOrNull()?:return
+        warmingIcon=true
+        iconWorker.execute{
+            if(!closed)loadIcon(pkg)
+            main.post{
+                warmingIcon=false
+                if(!closed)main.postDelayed(::warmNextIcon,120)
+            }
+        }
+    }
     private fun syncDate(index:Int,ticket:Int){
         if(ticket!=syncGeneration||closed||!foreground)return
         if(syncing){scheduleSync();return}
@@ -466,6 +583,7 @@ internal class Front(app:MainActivity):Design(app) {
         syncing=true
         io.execute {
             val changed=runCatching { store.collect(zone,today.minusDays(index.toLong()),::api) }
+            val missing=if(index==9)runCatching{store.missingIcons()}.getOrDefault(emptyList()) else emptyList()
             main.post {
                 syncing=false
                 if(ticket!=syncGeneration||closed||!foreground)return@post
@@ -474,7 +592,11 @@ internal class Front(app:MainActivity):Design(app) {
                 }
                 if(index==0&&changed.isFailure&&route.page==Page.USAGE)fail(changed.exceptionOrNull()!!)
                 if(index<9)main.postDelayed({syncDate(index+1,ticket)},110)
-                else main.postDelayed(sync,30000)
+                else{
+                    for(pkg in missing)if(AppMetadataRequest.valid(pkg)&&attemptedIcons.add(pkg))iconBacklog.addLast(pkg)
+                    warmNextIcon()
+                    main.postDelayed(sync,30000)
+                }
             }
         }
     }
@@ -486,8 +608,8 @@ internal class Front(app:MainActivity):Design(app) {
     }
     fun close():CountDownLatch {
         dismissUsage()
-        closed=true;generation++;migration.close();main.removeCallbacksAndMessages(null)
-        stopWatch();calls.shutdownNow()
+        closed=true;generation++;pendingNames.clear();migration.close();main.removeCallbacksAndMessages(null)
+        stopWatch();calls.shutdownNow();iconWorker.shutdownNow()
         val latch=CountDownLatch(1)
         io.execute {try{store.close()}finally{latch.countDown()}}
         io.shutdown()

@@ -9,6 +9,36 @@ import org.json.JSONObject
 fun main(args:Array<String>){
     val context=Context(File(args[0]))
     FrontStoreTest.run(context)
+    val legacy="front-test-v1.db"
+    java.sql.DriverManager.getConnection("jdbc:sqlite:"+context.file(legacy).absolutePath).use{conn->
+        conn.createStatement().use{s->
+            s.execute("PRAGMA user_version=1")
+            s.execute("CREATE TABLE apps(z TEXT,d INTEGER,h INTEGER,pkg TEXT,label TEXT,ms INTEGER)")
+            s.execute("CREATE TABLE stars(id INTEGER PRIMARY KEY)")
+            s.execute("CREATE TABLE prefs(k TEXT PRIMARY KEY,v TEXT)")
+            s.execute("INSERT INTO stars VALUES(7)")
+            s.execute("INSERT INTO apps VALUES('z',1,-1,'old.app','旧名称',120000),('z',2,-1,'old.app','最后名称',180000),('z',3,-1,'old.app','old.app',240000)")
+        }
+    }
+    val png=byteArrayOf(0,-1,7,0,23)
+    FrontStore(context,legacy).use{db->
+        check(db.stars()==setOf(7L))
+        check(db.savedNames(listOf("old.app"))["old.app"]=="最后名称")
+        check(db.missingIcons()==listOf("old.app"))
+        db.saveApp("old.app",null,png)
+        db.saveApp("old.app","old.app")
+        db.saveApp("other.app","应用乙")
+        db.saveApp("other.app","null",png)
+        db.saveApp("__other__","其他",png)
+    }
+    FrontStore(context,legacy).use{db->
+        check(db.savedNames(listOf("old.app","other.app","__other__"))==mapOf("old.app" to "最后名称","other.app" to "应用乙"))
+        check(db.savedIcon("old.app")!!.contentEquals(png)&&db.savedIcon("__other__")==null)
+        check(db.missingIcons().isEmpty())
+        db.saveApp("old.app","更新后的名称")
+        check(db.savedIcon("old.app")!!.contentEquals(png))
+        check(db.savedNames(listOf("old.app"))["old.app"]=="更新后的名称")
+    }
     val name="front-test-bridge.db"
     val trace=JSONObject(File(args[1]).readText())
     val parts=trace.getJSONArray("parts")

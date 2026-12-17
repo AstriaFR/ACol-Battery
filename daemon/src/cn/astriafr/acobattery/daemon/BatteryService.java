@@ -397,11 +397,11 @@ final class BatteryService {
             .put("manufactureDate",jsonValue(optionalText(read(BAT+"battery_manu_date"))))
             .put("batteryType",jsonValue(optionalText(type))).put("coefficients",relationships);
     }
-    static JSONObject readingJson(Core.Reading r,boolean doubleCellCurrent)throws JSONException {
+    static JSONObject readingJson(Core.Reading r,boolean doubleCellCurrent,boolean halfChargeCurrent)throws JSONException {
         JSONObject o=new JSONObject();
         o.put("elapsed",r.elapsed).put("wall",r.wall).put("rm",nullable(r.rm)).put("pct",nullable(r.pct));
         o.put("current",jsonValue(nullable(r.chargingCurrent()))).put("voltage",jsonValue(nullable(r.displayVoltage())));
-        o.put("cellCount",r.cellCount).put("displayCurrent",nullable(Core.compensatedCurrent(r.chargingCurrent(),r.cellCount,doubleCellCurrent)));
+        o.put("cellCount",r.cellCount).put("displayCurrent",nullable(r.displayCurrent(doubleCellCurrent,halfChargeCurrent)));
         o.put("voltageSource",r.voltageSource).put("currentSource",r.currentSource).put("rmSource",r.rmSource).put("pctSource",r.pctSource).put("onlineSource",r.onlineSource);
         o.put("vmax",nullable(r.vmax)).put("vmin",nullable(r.vmin)).put("power",nullable(r.power()));
         o.put("cell1",nullable(r.cell1)).put("cell2",nullable(r.cell2));
@@ -409,16 +409,7 @@ final class BatteryService {
         o.put("temp",jsonValue(nullable(r.temp))).put("tempSource",r.tempSource).put("source",r.source).put("error",r.error);return o;
     }
 
-    static void addChargingInfo(JSONObject reading,Map<String,String> batteryLog)throws JSONException {
-        String usb=PS+"usb/";
-        if(!Boolean.TRUE.equals(PowerInputs.parseOnline(read(usb+"online"))))return;
-        double inputMillivolts=num(read(usb+"voltage_now"))/1000;
-        if(Core.finite(inputMillivolts)&&inputMillivolts>0)reading.put("usbInputVoltage",inputMillivolts);
-        Integer type=integer(batteryLog.get("charge_type"));
-        if(type==null)return;
-        String protocol=chargingProtocolName(type);
-        if(protocol==null)return;
-        reading.put("chargingProtocol",protocol);
+    static void addInputLimits(JSONObject reading,int type,double inputMillivolts)throws JSONException {
         OplusVotes.Node currentVote=inputCurrentVote(type,inputMillivolts);
         if(currentVote==null)return;
         reading.put("targetInputCurrentSource",currentVote.name());

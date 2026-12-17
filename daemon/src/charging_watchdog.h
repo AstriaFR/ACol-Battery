@@ -2,6 +2,8 @@
 #include <sys/types.h>
 #include <sys/stat.h>
 #include <sys/file.h>
+#include <sys/inotify.h>
+#include <poll.h>
 #include <sys/prctl.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -13,8 +15,11 @@
 #include <string.h>
 #include <time.h>
 
-#define LEASE DATA "/charging-force.lease"
+#define LEASE_NAME "charging-force.lease"
+#define LEASE DATA "/" LEASE_NAME
+#ifndef VOTES
 #define VOTES "/proc/oplus-votable"
+#endif
 
 struct lease {
     long long deadline;
@@ -130,8 +135,46 @@ static long long elapsed_ms(void) {
     return (long long)now.tv_sec*1000+now.tv_nsec/1000000;
 }
 
+static volatile sig_atomic_t child_event;
+
 static void on_sigchld(int sig) {
     (void)sig;
+    child_event=1;
+}
+
+// Owner replaces the lease by rename, so watch its directory, not the old inode.
+static int watch_lease(void) {
+    int fd=inotify_init1(IN_NONBLOCK|IN_CLOEXEC);
+    if(fd<0)return -1;
+    if(inotify_add_watch(fd,DATA,IN_MOVED_TO|IN_MOVED_FROM|IN_DELETE|IN_CLOSE_WRITE|
+            IN_DELETE_SELF|IN_MOVE_SELF|IN_ONLYDIR)<0){
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+// Unblock SIGCHLD atomically with the wait, including an exit after waitpid.
+// Return to waitpid on any interruption. Lost watches fall back to polling.
+static int wait_lease_change(int fd,const sigset_t *mask) {
+    struct pollfd item={fd,POLLIN,0};
+    char buffer[4096] __attribute__((aligned(__alignof__(struct inotify_event))));
+    for(;;){
+        int ready=ppoll(&item,1,NULL,mask);
+        if(child_event)return 0;
+        if(ready<0)return errno==EINTR?0:-1;
+        if(item.revents&(POLLERR|POLLHUP|POLLNVAL))return -1;
+        ssize_t count=read(fd,buffer,sizeof(buffer));
+        if(count<=0)return count<0&&errno==EINTR?0:-1;
+        int changed=0;
+        for(ssize_t pos=0;pos<count;){
+            const struct inotify_event *event=(const struct inotify_event *)(buffer+pos);
+            if(event->mask&(IN_IGNORED|IN_UNMOUNT|IN_DELETE_SELF|IN_MOVE_SELF|IN_Q_OVERFLOW))return -1;
+            if(event->len&&!strcmp(event->name,LEASE_NAME))changed=1;
+            pos+=sizeof(*event)+event->len;
+        }
+        if(changed)return 0;
+    }
 }
 
 static int acquire_supervisor_lock(int max_wait_ms) {
@@ -160,11 +203,11 @@ static int supervise_recorder(void) {
     memset(&sa,0,sizeof(sa));
     sa.sa_handler=on_sigchld;
     sigemptyset(&sa.sa_mask);
-    sigaction(SIGCHLD,&sa,NULL);
+    int can_wait=sigaction(SIGCHLD,&sa,NULL)==0;
     sigset_t chld,oldmask;
     sigemptyset(&chld);
     sigaddset(&chld,SIGCHLD);
-    sigprocmask(SIG_BLOCK,&chld,&oldmask);
+    if(sigprocmask(SIG_BLOCK,&chld,&oldmask)<0)return 1;
     pid_t supervisor=getpid(),child=fork();
     if(child<0)return 1;
     if(child==0){
@@ -184,7 +227,11 @@ static int supervise_recorder(void) {
     int status,timed_out=0;
     pid_t ended;
     struct timespec wait_step={1,0};
+    sigset_t idle_mask=oldmask;
+    sigdelset(&idle_mask,SIGCHLD);
+    int lease_fd=-1;
     for(;;){
+        child_event=0;
         ended=waitpid(child,&status,watch?WNOHANG:0);
         if(ended<0){
             if(errno==EINTR)continue;
@@ -197,14 +244,26 @@ static int supervise_recorder(void) {
         struct lease state;
         int live=load_lease(boot,&state);
         long long now=elapsed_ms();
-        // A cooldown-only entry records ownership for recovery and never expires.
-        if(live!=0&&(live!=1||(strcmp(state.node,"-")&&(now<0||now>=state.deadline)))){
+        int active=live==1&&strcmp(state.node,"-")!=0;
+        if((live!=0&&live!=1)||(active&&(now<0||now>=state.deadline))){
             // Switch to a blocking wait so the recorder cannot write after recovery.
             kill(child,SIGKILL);
             timed_out=1;
             watch=0;
-        }else sigtimedwait(&chld,NULL,&wait_step);
+            continue;
+        }
+        // Cooldown and FV alone need exit recovery but have no deadline.
+        if(!active&&can_wait){
+            if(lease_fd<0){
+                lease_fd=watch_lease();
+                if(lease_fd>=0)continue; // Re-read after arming to close the rename race.
+            }else if(wait_lease_change(lease_fd,&idle_mask)==0)continue;
+            can_wait=0;
+        }
+        if(lease_fd>=0){close(lease_fd);lease_fd=-1;}
+        sigtimedwait(&chld,NULL,&wait_step);
     }
+    if(lease_fd>=0)close(lease_fd);
     if(has_boot)recover_lease(boot);
     if(timed_out)return 75;
     return WIFEXITED(status)?WEXITSTATUS(status):1;

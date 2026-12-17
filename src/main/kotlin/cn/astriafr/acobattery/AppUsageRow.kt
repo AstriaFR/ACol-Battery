@@ -86,11 +86,19 @@ internal fun Front.appUsageRow(a:JSONObject,sum:Double,energyWh:Double,game:Bool
         setSingleLine();ellipsize=TextUtils.TruncateAt.END
     },-2,0,1f)
     val percent=heading.put(text(share,10,mint,true),-2,-2)
+    bindAppName(title,pkg,label)
     // Keep the percentage next to short names, and reserve its width even for very long names.
     heading.addOnLayoutChangeListener{_,_,_,_,_,_,_,_,_->
-        val w=title.paint.measureText(label)
+        val w=title.paint.measureText(title.text.toString())
         percent.translationX=minOf(0f,w+dp(7)-title.width)
     }
+    title.addTextChangedListener(object:android.text.TextWatcher{
+        override fun beforeTextChanged(s:CharSequence?,start:Int,count:Int,after:Int){}
+        override fun onTextChanged(s:CharSequence?,start:Int,before:Int,count:Int){
+            percent.translationX=minOf(0f,title.paint.measureText(s.toString())+dp(7)-title.width)
+        }
+        override fun afterTextChanged(s:android.text.Editable?){}
+    })
     title.setPadding(0,0,dp(7),0)
     val meta=buildString{
         append(rounded(a.optLong("ms")))

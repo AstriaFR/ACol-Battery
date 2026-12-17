@@ -61,6 +61,26 @@ public final class CoreRulesTest {
         close(mixed.value(),2.5);close(mixed.displayValue(),4);
         mixed.sample(3000,3600,0);
         close(mixed.displayValue(),mixed.value());
+        Core.ChargingIntegral half=new Core.ChargingIntegral(1);
+        half.sample(0,3600,Core.HALF_CHARGE_CURRENT);
+        half.sample(1000,-1800,Core.HALF_CHARGE_CURRENT);
+        half.sample(2000,3600,0);
+        close(half.value(),.5);close(half.displayValue(),.5);
+        close(Core.sampleCurrent(-1801,1,Core.HALF_CHARGE_CURRENT),-900.5);
+        close(Core.sampleCurrent(3600,1,Core.HALF_CHARGE_CURRENT),1800);
+        close(Core.sampleCurrent(3600,1,0),3600);
+        close(Core.sampleCurrent(3600,2,Core.HALF_CHARGE_CURRENT),7200);
+        Core.Reading single=reading(1);
+        single.online=true;
+        close(single.compensatedCurrent(),-1000);
+        single.halfChargeCurrent=true;
+        close(single.compensatedCurrent(),-500);close(single.power(),-4);
+        single.current=-1001;
+        close(single.compensatedCurrent(),500.5);close(single.power(),4.004);
+        single.onlineKnown=false;
+        close(single.compensatedCurrent(),1001);
+        single.onlineKnown=true;single.online=false;single.current=1000;
+        close(single.compensatedCurrent(),-1000);
     }
 
     static void coreMath(){

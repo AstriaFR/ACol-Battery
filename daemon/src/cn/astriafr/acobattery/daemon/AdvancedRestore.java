@@ -27,8 +27,8 @@ final class AdvancedRestore {
     private static final long NONE=Long.MAX_VALUE;
     private static final EnumSet<OplusVotes.Node> ACCELERATION_CONFLICTS=EnumSet.of(OplusVotes.Node.COOL_DOWN,
         OplusVotes.Node.PPS_CURR,OplusVotes.Node.UFCS_CURR,OplusVotes.Node.VOOC_CURR,OplusVotes.Node.UFCS_DISABLE);
-    private static final EnumSet<OplusVotes.Node> UPGRADE_DEFAULTS=EnumSet.of(OplusVotes.Node.FV_MIN,
-        OplusVotes.Node.WIRED_FCC,OplusVotes.Node.WIRED_ICL);
+    // Also filters pending releases saved by earlier versions. Keep both wired current settings.
+    private static final EnumSet<OplusVotes.Node> UPGRADE_DEFAULTS=EnumSet.of(OplusVotes.Node.FV_MIN);
 
     private final SQLiteDatabase db;
     private final String boot;
@@ -234,7 +234,6 @@ final class AdvancedRestore {
             for(OplusVotes.Node node:upgradePending.clone()){
                 // A manual override saved after an interrupted upgrade takes precedence.
                 if(!targets.containsKey(node))try{
-                    if(Pd20W.uses(node))pd20w.disable();
                     OplusVotes.restoreIfAdjusted(node,gaugeUpdate);
                 }catch(IOException failure){
                     FallbackDiagnostics.record("应用升级恢复 "+node.name(),failure);

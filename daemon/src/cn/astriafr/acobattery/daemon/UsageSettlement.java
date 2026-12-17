@@ -18,7 +18,7 @@ final class UsageSettlement {
     final Set<Long> queued = new HashSet<>();
     final LinkedHashMap<Long, Long> requested = new LinkedHashMap<>();
     final LinkedHashMap<Long, JSONObject> snapshots = new LinkedHashMap<>();
-    private long homeSession = -1, homeVersion = -1, nextHomeRefresh;
+    private long homeSession = -1, homeRefreshAt, nextHomeRefresh;
     private Double homePower;
 
     UsageSettlement(Main host) {
@@ -62,24 +62,23 @@ final class UsageSettlement {
     }
 
     // Home only needs the screen-on average. Never load the app list or the curve here.
-    Double homeScreenPower(long id, long now) {
-        boolean refresh = homeSession != id || now >= nextHomeRefresh;
-        if (!refresh && homeVersion == host.statsVersion) return homePower;
-        homeSession = id;
-        homeVersion = host.statsVersion;
-        try {
-            if (refresh) {
-                nextHomeRefresh = now + 15_000;
+    void attachHomeEstimate(JSONObject packet, RecordTrack track, long now) throws JSONException {
+        long id = track.session;
+        if (homeSession != id || now >= nextHomeRefresh) {
+            homeSession = id;
+            homeRefreshAt = now;
+            nextHomeRefresh = now + RecordTrack.summaryInterval(now - track.startElapsed);
+            try {
                 request(id);
+                double average = host.deferred.drainSummary(id).getJSONObject(0).optDouble("avgPower");
+                homePower = BatteryService.nullable(average);
+            } catch (Exception error) {
+                // A missing estimate must not interrupt the live battery stream.
+                homePower = null;
+                FallbackDiagnostics.record("首页亮屏功耗", error);
             }
-            double average = host.deferred.drainSummary(id).getJSONObject(0).optDouble("avgPower");
-            homePower = BatteryService.nullable(average);
-        } catch (Exception error) {
-            // A missing estimate must not interrupt the live battery stream.
-            homePower = null;
-            FallbackDiagnostics.record("首页亮屏功耗", error);
         }
-        return homePower;
+        packet.put("estimateAt", homeRefreshAt).put("screenOnAvgPower", homePower);
     }
 
     JSONObject snapshot(long id) throws Exception {

@@ -68,8 +68,13 @@ final class RecordNotification {
     private static final class Request {
         final long session,x;
         final boolean charging,highCapacity;
-        Request(long session,long x,boolean charging,boolean highCapacity){
-            this.session=session;this.x=x;this.charging=charging;this.highCapacity=highCapacity;
+        final String protocol;
+        final int handshakeMw;
+        Request(RecordTrack track,long x,boolean highCapacity){
+            session=track.session;this.x=x;charging=track.state==1;this.highCapacity=highCapacity;
+            // Copy the current negotiation before dispatch. The session row holds the historical peak.
+            protocol=charging&&track.liveProtocol!=null?track.liveProtocol:"—";
+            handshakeMw=charging?track.livePowerMw:0;
         }
     }
 
@@ -116,14 +121,15 @@ final class RecordNotification {
             scheduleCancellation(requested);
         }
     }
-    synchronized void sample(long session,long x,boolean charging,boolean highCapacity){
+    synchronized void sample(RecordTrack track,long x,boolean highCapacity){
+        long session=track.session;
         Request before=requested;
         if(!interactive){
             if(before==null||before.session!=session)clear();
             return;
         }
         if(worker.isShutdown()||before!=null&&before.session==session&&before.x==x)return;
-        Request next=new Request(session,x,charging,highCapacity);
+        Request next=new Request(track,x,highCapacity);
         discardCancellation();
         requested=next;
         if(!watcherStarted){watcherStarted=true;worker.execute(this::startWatcher);}
@@ -232,8 +238,9 @@ final class RecordNotification {
 
     private void publishCharge(Request request,boolean restore)throws Exception{
         long wall;
-        double rm,current,watts,voltage,temp,percentChange,pct;
-        try(Cursor row=db.rawQuery("SELECT s.wall,s.rm,s.current,s.power,s.voltage,s.temp,t.cell_count,s.quality,s.pct-t.pct_start,s.pct FROM samples s"
+        boolean dualCell;
+        double rm,current,watts,voltage,temp,percentChange,pct,cell1,cell2;
+        try(Cursor row=db.rawQuery("SELECT s.wall,s.rm,s.current,s.power,s.voltage,s.temp,t.cell_count,s.quality,s.pct-t.pct_start,s.pct,s.cell1,s.cell2 FROM samples s"
                 +" JOIN sessions t ON t.id=s.session WHERE s.session=? AND s.x=? AND s.online=1 AND (s.quality&?)=0",
                 new String[]{Long.toString(request.session),Long.toString(request.x),Integer.toString(invalidChargeQuality(request.x))})){
             if(!row.moveToFirst()){
@@ -244,12 +251,17 @@ final class RecordNotification {
             current=Core.sampleCurrent(reading(row,2),row.getInt(6),row.getInt(7));
             watts=reading(row,3);voltage=reading(row,4);temp=reading(row,5);
             percentChange=reading(row,8);pct=reading(row,9);
+            dualCell=row.getInt(6)==2;
+            cell1=reading(row,10);cell2=reading(row,11);
         }
         if(!beginPublish(request))return;
         if(!deliver("--ez","visible","true","--ez","charging","true","--ez","onlyIfMissing",Boolean.toString(restore),
                 "--el","wall",Long.toString(wall),"--el","elapsed",Long.toString(request.x),
+                "--es","protocol",request.protocol,"--el","handshakeMw",Integer.toString(request.handshakeMw),
                 "--es","pct",Double.toString(pct),"--es","percentChange",Double.toString(percentChange),
                 "--es","rm",Double.toString(rm),"--es","current",Double.toString(current),
+                "--ez","dualCell",Boolean.toString(dualCell),
+                "--es","cell1Mv",Double.toString(cell1),"--es","cell2Mv",Double.toString(cell2),
                 "--es","watts",Double.toString(watts),"--es","voltage",Double.toString(voltage/1000),"--es","temp",Double.toString(temp)))return;
         shownSession=request.session;shownX=request.x;
     }
