@@ -111,6 +111,9 @@ final class DaemonServer {
                                 JSONArray args = req.optJSONArray("args");
                                 if (args == null || args.length() != 3) throw new IOException("使用情况参数无效");
                                 answer = history.read(args.getLong(0), args.getLong(1), args.getString(2));
+                            } else if ("home_discharge_usage".equals(action)) {
+                                android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
+                                answer = dispatch(req);
                             } else if (UsageSettlement.isUsageRead(action)) answer = host.usageSettlement.read(req);
                             else if (action.equals("charge_integral")) {
                                 android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
@@ -329,6 +332,26 @@ final class DaemonServer {
         JSONArray p = req.optJSONArray("args");
         if (p == null) p = new JSONArray();
         JSONObject o = new JSONObject().put("ok", true);
+        if ("home_discharge_usage".equals(action)) {
+            if (p.length()!=0) throw new IOException("Invalid home discharge usage request");
+            // -1: select last completed discharge; 0: no confirmed current selection.
+            final long selected;
+            synchronized (host.mutex) {
+                if (host.stopping) selected=0;
+                else if (!host.recordingEnabled) {
+                    // While paused the live home watch still samples the real input.
+                    Core.Reading live=host.uiReading;
+                    selected=live!=null&&live.onlineKnown&&live.online&&
+                        SystemClock.elapsedRealtime()-live.elapsed<3000?-1:0;
+                } else if (!host.powerReady || !host.powerError.isEmpty()) selected=0;
+                else {
+                    Core.Reading candidate=host.candidate;
+                    boolean online=candidate!=null&&candidate.onlineKnown?candidate.online:host.stableOnline;
+                    selected=online?-1:host.normalTrack.state==0?Math.max(0,host.normalTrack.session):0;
+                }
+            }
+            return host.deferred.homeDischargeUsage(selected);
+        }
         if (action.equals(Pd20W.STATUS)) {
             if(p.length()!=0)throw new IOException("PD20W 参数无效。");
             return host.pd20w.snapshot(host.cellProfile.confirmedCount());
@@ -349,8 +372,16 @@ final class DaemonServer {
             if (p.length()!=0&&!enteringSettings)throw new IOException("参数无效。");
             JSONObject nodes=OplusVotes.snapshot();
             String batteryType=readBatteryType();
+            JSONObject decrement=nodes.optJSONObject("FV_DEC");
+            if(decrement!=null&&decrement.optInt("effective",-1)>=0)
+                decrement.put("factoryMv",ChargingFloatVoltage.factoryDecMv(batteryType));
             if(enteringSettings){
                 o.put("recommendedFvMax",ChargingFloatVoltage.recommendation(batteryType));
+                o.put("warmBoundaryDeciC",ChargingFloatVoltage.warmBoundary(batteryType));
+                int[] fullCharge=ChargingFloatVoltage.fullChargeSummary(batteryType,
+                    decrement==null?-1:decrement.optInt("effective",-1));
+                if(fullCharge!=null)o.put("fullChargeThreshold",new JSONObject()
+                    .put("normalMv",fullCharge[0]).put("boundaryDeciC",fullCharge[1]).put("dropMv",fullCharge[2]));
                 o.put("fastDropSocMv",readFastDropSocVoltage(batteryType));
             }
             o.put("nodes",nodes).put("highDesignCapacity", host.battery.usesLowVoltageProfile())
@@ -652,7 +683,8 @@ final class DaemonServer {
     }
 
     private JSONObject status(boolean includeReading) throws Exception {
-        JSONObject o = new JSONObject().put("ok", true).put("recorderReady", host.recorderReady && !host.stopping).put("version", "3.2.1").put("resumeProtocol", 1).put("fastEnabled", host.fastEnabled)
+        host.reconcileScreen(true);
+        JSONObject o = new JSONObject().put("ok", true).put("recorderReady", host.recorderReady && !host.stopping).put("version", "3.2.2").put("resumeProtocol", 1).put("fastEnabled", host.fastEnabled)
             .put("androidSdk", Build.VERSION.SDK_INT).put("androidVersion", Build.VERSION.RELEASE).put("screenEventApi", host.screenEventApi)
             .put("highDesignCapacity", host.battery.usesLowVoltageProfile());
         o.put("powerDisplayEnabled", host.powerIndicator.state.enabled).put("powerDisplayError", host.powerIndicator.error());

@@ -40,6 +40,40 @@ public final class UsageAccountingTest {
         restored.apply(event(1002,2,"a-second"));duration(restored.split(1002,2002,Collections.emptyList()),"z-first",1000);
     }
 
+    static void startupScreen()throws Exception{
+        Core.Timeline timeline=new Core.Timeline();
+        long[] on=new long[24],covered=new long[24];
+        List<Map<String,Long>> apps=new ArrayList<>();
+        for(int i=0;i<24;i++)apps.add(new HashMap<>());
+        TimeZone utc=TimeZone.getTimeZone("UTC");
+        // Two framework restarts. The second reports screen-on 83 ms before startup.
+        List<Core.Event> events=Arrays.asList(event(0,15,null),event(605997,26,null),
+            event(763000,15,null),event(763010,27,null),event(763039,26,null),
+            event(1554000,15,null),event(1554010,17,null),event(1554083,27,null),
+            event(1558000,18,null),event(1558000,1,"reader"));
+        check(DailyUsage.replay(timeline,events,0,5315807,utc,on,covered,apps),"missed startup repair");
+        check(on[0]==605997+39+3600000-1554000&&on[1]==1715807,"screen time stuck or shutdown gap credited");
+        check(covered[0]+covered[1]==5315807&&timeline.screenOn(),"incomplete replay");
+        duration(apps.get(0),"reader",3600000-1558000);
+        duration(apps.get(1),"reader",1715807);
+
+        timeline.apply(event(6000000,15,null));timeline.apply(event(6000001,17,null));
+        Core.Timeline restored=new Core.Timeline();DeferredStats.decode(restored,DeferredStats.encode(timeline));
+        restored.apply(event(6000083,27,null));
+        check(restored.screenOn()&&restored.snapshot().locked,"startup straddling checkpoint");
+        restored.apply(event(6000090,18,null));
+        check(restored.currentOwner().equals(Core.OTHER),"stale activity survived restart");
+        restored.apply(event(6000091,16,null));restored.apply(event(6000092,27,null));
+        check(!restored.screenOn(),"explicit screen off must win");
+        restored.apply(event(6000100,15,null));restored.apply(event(6060100,27,null));
+        restored.apply(event(6060200,18,null));restored.apply(event(6060300,1,"reader"));
+        check(!restored.screenOn(),"stale screen, unlock or resume inferred screen-on");
+        check(DailyUsage.replay(restored,Arrays.asList(event(86399000,15,null),event(86399000,27,null)),
+            86400000,86401000,utc,on,covered,apps),"midnight lost startup edge");
+        check(!DailyUsage.replay(restored,Arrays.asList(event(86399000,15,null),event(86399010,27,null),event(86399020,26,null)),
+            86400000,86401000,utc,on,covered,apps)&&!restored.screenOn(),"unrelated previous-day startup");
+    }
+
     static DeferredStats.Sample sample(long x,boolean on,long since,String pkg){
         DeferredStats.Sample s=new DeferredStats.Sample();
         s.x=x;s.wall=10000+x;s.screen=on;s.screenSince=since;s.focus=pkg;
@@ -143,8 +177,28 @@ public final class UsageAccountingTest {
         check(resumed.average("app.b")==0,"Already settled sample cannot be added again");
     }
 
+    static void homeDischargeCalendarDays(){
+        long h=3600000L, day=24*h;
+        TimeZone zone=TimeZone.getTimeZone("GMT+08:00");
+        long midnight=2*day-8*h;
+        Map<Long,ScreenUsage.Hours> pages=ScreenUsage.byDay(Arrays.asList(
+            new ScreenUsage.Span(midnight-h/2,midnight+h/4,true),
+            new ScreenUsage.Span(midnight+h/4,midnight+h/2,false),
+            new ScreenUsage.Span(midnight+day,midnight+day+h/3,true)),
+            midnight-h/2,midnight+day+h,zone);
+        check(pages.size()==3,"one chart per local day");
+        check(pages.get(midnight-day).on[23]==h/2,"before midnight belongs to previous day");
+        check(pages.get(midnight).on[0]==h/4,"00:00 on the first day");
+        check(pages.get(midnight+day).on[0]==h/3,"same hour on next day stays separate");
+        check(pages.get(midnight).totalCovered==h/2,"off is confirmed coverage, gaps are unknown");
+        check(pages.values().stream().mapToLong(a->a.totalOn).sum()==h/2+h/4+h/3,"total across days");
+        check(ScreenUsage.byDay(Collections.emptyList(),midnight-h,midnight,zone).size()==1,
+            "exclusive midnight does not create an extra page");
+    }
     public static void main(String[] args)throws Exception{
+        homeDischargeCalendarDays();
         timelineBoundaries();
+        startupScreen();
         sampledAttribution();
         hourlyEnergy();
         gameAppFps();

@@ -470,8 +470,44 @@ public final class DaemonDatabaseTest {
         }finally{release(m);}
     }
 
+    static void homeDischargeUsage()throws Exception{
+        Main m=open(Files.createTempDirectory("acol-home-discharge-").toFile());
+        java.util.TimeZone previous=java.util.TimeZone.getDefault();
+        try{
+            java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone("UTC"));
+            long hour=3600000L,day=24*hour,wall=20000*day+23*hour;
+            String sql="INSERT INTO sessions(id,kind,start_wall,start_elapsed,boot,end_elapsed,active,fast_seconds) VALUES(?,?,?,?,?,?,?,?)";
+            m.db.execSQL(sql,new Object[]{1,"discharge",wall,0,m.boot,26*hour,0,0});
+            m.db.execSQL(sql,new Object[]{2,"discharge",wall,0,m.boot,26*hour,0,1});
+            m.db.execSQL(sql,new Object[]{3,"charge",wall,0,m.boot,26*hour,0,0});
+            m.db.execSQL(sql,new Object[]{4,"discharge",wall,0,m.boot,2*hour,1,0});
+            m.deferred.saveScreenSpans(1,java.util.Arrays.asList(
+                new ScreenUsage.Span(wall,wall+2*hour,true),new ScreenUsage.Span(wall+24*hour,wall+25*hour,true)));
+            m.deferred.saveScreenSpans(4,java.util.Collections.singletonList(new ScreenUsage.Span(wall,wall+2*hour,true)));
+            JSONObject req=new JSONObject().put("action","home_discharge_usage");
+            m.recordingEnabled=true;m.powerReady=true;m.stableOnline=true;
+            JSONObject charging=m.server.dispatch(req);
+            check(charging.getLong("recordId")==1&&charging.getBoolean("known")&&charging.getJSONArray("hours").length()==24);
+            check(charging.getJSONArray("hours").getLong(23)==2*hour&&charging.getJSONArray("hours").getLong(0)==hour);
+            m.candidate=reading(0,5000,false);
+            check(m.server.dispatch(req).getLong("recordId")==0);
+            m.candidate=null;m.stableOnline=false;m.normalTrack.state=0;
+            check(m.server.dispatch(req).getLong("recordId")==0);
+            m.normalTrack.session=4;m.normalTrack.previous=reading(hour,5000,false);
+            JSONObject discharging=m.server.dispatch(req);
+            check(discharging.getLong("recordId")==4&&discharging.getBoolean("known"));
+            check(discharging.getJSONArray("hours").getLong(23)==hour&&discharging.getJSONArray("hours").getLong(0)==0);
+            m.powerReady=false;
+            check(!m.server.dispatch(req).getBoolean("known"));
+        }finally{
+            java.util.TimeZone.setDefault(previous);
+            release(m);
+        }
+    }
+
     public static void main(String[] args)throws Exception{
         context=Admin.context();
+        homeDischargeUsage();
         persistentDisplayToggles();
         firstDischargeAfterUnplug();
         halfChargeCurrent();

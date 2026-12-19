@@ -10,9 +10,9 @@ private val overrides=linkedMapOf(
     "GAUGE_SHUTDOWN_VOLTAGE" to Field("软件关机电压",dischargeVoltage=true),
     "DEC_DELTA" to Field("浮充降压修正"),"FV_MAX" to Field("浮充电压上限"),"FV_MIN" to Field("浮充电压设定"),
     "GAUGE_UPDATE" to Field("电流计采样间隔","s",20000),"COOL_DOWN" to Field("温控限流档位",""),
-    "WIRED_FCC" to Field("普通有线电池电流","mA",5000),"WIRED_ICL" to Field("普通有线输入电流","mA",3000),
-    "PPS_CURR" to Field("PPS 电流","mA",8000),"UFCS_CURR" to Field("UFCS 电流","mA",15000),
-    "VOOC_CURR" to Field("VOOC 电流","mA",15000)
+    "WIRED_FCC" to Field("普通有线电池电流","mA",6000),"WIRED_ICL" to Field("普通有线输入电流","mA",3000),
+    "PPS_CURR" to Field("PPS 电流","mA",7000),"UFCS_CURR" to Field("UFCS 电流","mA",12000),
+    "VOOC_CURR" to Field("VOOC 电流","mA",12000)
 )
 internal fun Front.advanced(data:JSONObject){
     val nodes=data.getJSONObject("nodes")
@@ -28,7 +28,12 @@ internal fun Front.advanced(data:JSONObject){
         for((key,value) in effective){
             val node=n.optJSONObject(key)
             val missing=node==null||node.optBoolean("missing")
-            value.setTextColor(if(node?.optBoolean("forced")==true)mint else ink)
+            val highlight=if(key=="FV_DEC"){
+                val mv=node?.optInt("effective",-1)?:-1
+                val factory=node?.optInt("factoryMv",-1)?:-1
+                !missing&&mv>=0&&factory>=0&&mv!=factory
+            }else node?.optBoolean("forced")==true
+            value.setTextColor(if(highlight)mint else ink)
             value.update(when{
                 key=="mode"->if(modes.drop(1).none{n.has(it)})"接口缺失" else modeNames[modeIndex(n)]
                 missing->"接口缺失"
@@ -165,6 +170,12 @@ internal fun Front.advanced(data:JSONObject){
         val note="进入超级省电取决于电量计截止电压"+(fastDropMv?.let{"\n关机实际还受到内核的快速归零电压限制：${it}mV"}?:"")
         label(note,11,muted,gap=3).setLineSpacing(0f,1.35f)
         space(6);line();field("DEC_DELTA");line();field("FV_MAX")
+        data.optJSONObject("fullChargeThreshold")?.let{threshold->
+            val normal=threshold.getInt("normalMv")
+            val boundary=(threshold.getInt("boundaryDeciC")/10.0).f(1).removeSuffix(".0")
+            val drop=threshold.getInt("dropMv")
+            label("常规温区下的电压判满阈值:"+normal+"mV，"+boundary+"℃以上会低"+drop+"mV",11,muted,gap=3)
+        }
     }
     val status=text("",11,mint)
     val values=mutableListOf<TextView>()
@@ -175,6 +186,7 @@ internal fun Front.advanced(data:JSONObject){
         if(at<lastReadingAt)return
         lastReadingAt=at
         status.update("●  "+when{
+            t.optBoolean("recovering")->t.optString("status")
             !t.optBoolean("available",available)->t.optString("unavailableReason",thermal.optString("unavailableReason"))
             !t.optBoolean("enabled",enabled)&&t.optString("startIssue").isNotEmpty()->t.optString("startIssue")
             else->t.optString("status")
@@ -211,19 +223,26 @@ internal fun Front.advanced(data:JSONObject){
             }
         }
         readings(thermal)
+        val showTarget=available&&temperatureControl&&!thermal.isNull("target")
+        fun warmNote(){
+            if(thermal.has("temperatureControl")&&!data.isNull("warmBoundaryDeciC")){
+                val warm=(data.getInt("warmBoundaryDeciC")/10.0).f(1).removeSuffix(".0")
+                label("还可能受到系统温控限制而降流，暖区界限：${warm}℃。",11,muted)
+            }
+        }
         if(thermal.has("temperatureControl")){
             toggle("额外温度控制",temperatureControl){write("set_charge_thermal temperature "+it.bit)}
+            if(!showTarget)warmNote()
         }
         if(available){
             val params=listOf("target","originalMaxCurrent","thirdPartyMaxCurrent","originalVoltage","thirdPartyVoltage")
             val titles=listOf("目标温度","原厂适配器最大电流","第三方适配器最大电流","原厂适配器电压","第三方适配器电压")
             fun voltageRange(key:String)=4400..thermal.getInt(key+"Max")
-            val limits=listOf(380..450,3000..12000,3000..7000,voltageRange(params[3]),voltageRange(params[4]))
+            val limits=listOf(400..470,3000..12000,3000..7000,voltageRange(params[3]),voltageRange(params[4]))
             fun applyValue(i:Int,v:Int){
-                val step=if(i in 1..2)100 else 10
+                val step=when(i){0->10;1,2->100;else->1}
                 val range=limits[i]
-                val deviceDefault=i>=3&&v==thermal.optInt(params[i]+"Default")
-                require(v in range&&(v==range.first||deviceDefault||(range.last-v)%step==0))
+                require(v in range&&(range.last-v)%step==0)
                 request("oplus_votes"){fresh->
                     val t=fresh.getJSONObject("chargeThermal")
                     check(t.optBoolean("enabled")==enabled&&t.optBoolean("available")&&(i<3||!t.optBoolean("voltageLocked")))
@@ -242,13 +261,9 @@ internal fun Front.advanced(data:JSONObject){
                 val key=params[i]
                 if(i==0&&!temperatureControl||thermal.isNull(key))continue
                 val raw=thermal.getInt(key)
-                val u=if(i==0)"℃" else if(i<3)"A" else "V"
-                val digits=when{
-                    i<3->1
-                    limits[i].last%10!=0||thermal.optInt(key+"Default",raw)%10!=0->3
-                    else->2
-                }
-                val value=if(i==0)(raw/10).toString() else (raw/1000.0).f(digits)
+                val u=if(i==0)"℃" else if(i<3)"A" else "mV"
+                val digits=if(i in 1..2)1 else 0
+                val value=when(i){0->(raw/10).toString();1,2->(raw/1000.0).f(digits);else->raw.toString()}
                 row{
                     minimumHeight=dp(40);put(text(titles[i],14,ink,true),-2,0,1f)
                     if(i==0){
@@ -263,19 +278,26 @@ internal fun Front.advanced(data:JSONObject){
                         }
                     }else{
                         val control=put(action("$value $u"){
-                            input(titles[i],value,null,u,(limits[i].first/1000.0).f(digits)+"–"+(limits[i].last/1000.0).f(digits)+" $u",digits){s->
-                                applyValue(i,s.toBigDecimal().movePointRight(3).intValueExact())
+                            val range=limits[i]
+                            val hint=if(i>=3)"${range.first}–${range.last} $u" else (range.first/1000.0).f(digits)+"–"+(range.last/1000.0).f(digits)+" $u"
+                            input(titles[i],value,null,u,hint,digits){s->
+                                applyValue(i,if(i>=3)s.toInt() else s.toBigDecimal().movePointRight(3).intValueExact())
                             }
                         }.apply{background=outline(surface,10,hair)},34,108)
                         if(i>=3&&thermal.optBoolean("voltageLocked")){control.isEnabled=false;control.alpha=.5f}
                     }
                 }
+                if(i==0){
+                    label("最高温度可能会达到比目标高1-2℃",11,muted)
+                    warmNote()
+                }
             }
             if(!thermal.isNull("originalVoltage") || !thermal.isNull("thirdPartyVoltage")){
-                label("充电会中断时优先逐渐下调电压",11,muted,gap=-7)
+                label("设置过高时充电会中断",11,muted,gap=-7)
             }
         }
         field("COOL_DOWN")
+        line()
         toggle("PD20W",pd.first,enabled=pd.second){write("set_pd20w "+it.bit)}
         label("启用临时9V2.2A快充，90%电量自动关闭",11,muted)
     }

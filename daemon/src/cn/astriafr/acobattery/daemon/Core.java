@@ -171,9 +171,6 @@ public final class Core {
             interactive=on;screenSample=true;next=now;return true;
         }
         public boolean takeScreenSample() { boolean pending=screenSample;screenSample=false;return pending; }
-        static long powerRetryDelay(boolean interactive,int failures){
-            return interactive?5000:Math.min(120000,5000L<<Math.min(5,failures));
-        }
         // Follow the previous sample's plan, even if the screen has just turned on.
         public long maxGap() { return fastMs>0?Math.max(5000,expected*3):expected+expected/2; }
     }
@@ -351,16 +348,22 @@ public final class Core {
         // A previous page may stop after the next page has already resumed.
         private final LinkedHashMap<String,String> resumed = new LinkedHashMap<>();
         private boolean screen = false, locked = false, screenKnown = false;
+        // UsageStats can publish the new session's screen/keyguard events just
+        // before DEVICE_STARTUP. Never carry an old session's screen across boot.
+        private static final long STARTUP_WINDOW_MS=5000;
+        private long interactiveAt=-1;
         static final class State {
             boolean screen,locked,known;
+            long interactiveAt=-1;
             final LinkedHashMap<String,String> resumed=new LinkedHashMap<>();
         }
-        State snapshot(){State s=new State();s.screen=screen;s.locked=locked;s.known=screenKnown;s.resumed.putAll(resumed);return s;}
-        void restore(State s){screen=s.screen;locked=s.locked;screenKnown=s.known;resumed.clear();resumed.putAll(s.resumed);}
+        State snapshot(){State s=new State();s.screen=screen;s.locked=locked;s.known=screenKnown;s.interactiveAt=interactiveAt;s.resumed.putAll(resumed);return s;}
+        void restore(State s){screen=s.screen;locked=s.locked;screenKnown=s.known;interactiveAt=s.interactiveAt;resumed.clear();resumed.putAll(s.resumed);}
         boolean screenKnown(){return screenKnown;}
         boolean screenOn(){return screen;}
         void confirmScreen(boolean on,String focus){
             screen=on;screenKnown=true;
+            if(!on)interactiveAt=-1;
             if(on&&locked&&focus!=null){
                 locked=false;
                 // Do not resurrect the app that was in front before a missed unlock.
@@ -374,14 +377,19 @@ public final class Core {
                     if(e.pkg!=null) {resumed.remove(e.activityKey());resumed.put(e.activityKey(),e.pkg);}
                     break; // ACTIVITY_RESUMED
                 case 2: case 23: resumed.remove(e.activityKey()); break;
-                case 15: screen=true;screenKnown=true;break;
-                case 16: screen=false;screenKnown=true;break;
+                case 15: screen=true;screenKnown=true;interactiveAt=e.time;break;
+                case 16: screen=false;screenKnown=true;interactiveAt=-1;break;
                 case 17: locked=true; break;
                 case 18: locked=false; break;
-                case 26: case 27: resumed.clear();screen=false;locked=false;screenKnown=true;break;
+                case 26: seed(false,false);break;
+                case 27:
+                    if(screen&&interactiveAt>=0&&e.time>=interactiveAt&&e.time-interactiveAt<=STARTUP_WINDOW_MS)
+                        resumed.clear();
+                    else seed(false,false);
+                    break;
             }
         }
-        public void seed(boolean interactive, boolean keyguard) { resumed.clear();screen=interactive;locked=keyguard;screenKnown=true; }
+        public void seed(boolean interactive, boolean keyguard) { resumed.clear();screen=interactive;locked=keyguard;screenKnown=true;interactiveAt=-1; }
         private String owner() {
             if(!screen)return OFF;if(locked)return OTHER;
             String top=OTHER;for(String pkg:resumed.values())top=pkg;return top;

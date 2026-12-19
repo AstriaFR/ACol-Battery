@@ -31,6 +31,13 @@ public final class DaemonBridgeTest {
         check(!ChargingThermal.startIssue(offline,log).isEmpty());
         log.put("wired_online","0");log.put("prop_status","1");
         check(!ChargingThermal.startIssue(offline,log).isEmpty());
+        for(int target=360;target<=480;target++)
+            check(ChargingThermal.validTarget(target)==(target>=400&&target<=470&&target%10==0));
+        for(int target=370;target<400;target+=10)check(ChargingThermal.restoreTarget(target)==400);
+        check(ChargingThermal.restoreTarget(405)==400);
+        check(ChargingThermal.restoreTarget(470)==470);
+        check(ChargingThermal.restoreTarget(null)==430);
+        check(ChargingThermal.restoreTarget(480)==430);
         check(!ChargingThermal.targetLocked(false,true,true));
         check(!ChargingThermal.targetLocked(true,false,false));
         check(ChargingThermal.targetLocked(true,true,false));
@@ -41,6 +48,34 @@ public final class DaemonBridgeTest {
             ChargingThermal.checkTargetChange(true,430,440);
             throw new AssertionError("Changed target while acceleration was in control");
         }catch(IOException expected){check(expected.getMessage().contains("目标温度"));}
+    }
+
+    static void accelerationConfiguration()throws Exception{
+        boolean[] saved={false},enabled={false},owned={false};
+        int[] wakeCount={0};
+        Runnable wake=()->wakeCount[0]++;
+        try{
+            ChargingThermal.applyConfiguration(true,()->{throw new IOException("journal");},
+                ()->{saved[0]=true;enabled[0]=true;},()->{throw new AssertionError("started without journal");},
+                ()->{throw new AssertionError("unexpected cleanup");},wake);
+            throw new AssertionError("Accepted enable without a journal");
+        }catch(IOException expected){check(expected.getCause() instanceof IOException);}
+        check(!saved[0]&&!enabled[0]&&!owned[0]&&wakeCount[0]==0);
+
+        ChargingThermal.applyConfiguration(true,()->check(!saved[0]&&!enabled[0]),
+            ()->{saved[0]=true;enabled[0]=true;},
+            ()->{check(saved[0]&&enabled[0]);owned[0]=true;},
+            ()->{throw new AssertionError("unexpected cleanup");},wake);
+        check(saved[0]&&enabled[0]&&owned[0]&&wakeCount[0]==1);
+        ChargingThermal.applyConfiguration(false,()->{throw new AssertionError("disable preflight");},
+            ()->{saved[0]=false;enabled[0]=false;},
+            ()->{throw new AssertionError("unexpected enable");},
+            ()->{check(!saved[0]&&!enabled[0]);throw new IOException("cleanup");},wake);
+        check(!saved[0]&&!enabled[0]&&owned[0]&&wakeCount[0]==2);
+        ChargingThermal.applyConfiguration(false,()->{throw new AssertionError("disable preflight");},
+            ()->check(!saved[0]&&!enabled[0]),()->{throw new AssertionError("unexpected enable");},
+            ()->owned[0]=false,wake);
+        check(!saved[0]&&!enabled[0]&&!owned[0]&&wakeCount[0]==3);
     }
 
     static void bridgeRouting()throws Exception{
@@ -254,10 +289,45 @@ public final class DaemonBridgeTest {
         RecordTrack normal=new RecordTrack(false),game=new RecordTrack(true);
         normal.state=0;
         normal.sampling.next=150_000;
-        normal.firstDischargeAt=RecordTrack.dischargeDeadline(1000);
+        check(normal.dischargeWakeDeadline()==Long.MAX_VALUE);
+        normal.session=game.session=1;
+        check(normal.dischargeWakeDeadline()==150_000&&game.dischargeWakeDeadline()==Long.MAX_VALUE);
+        normal.sampling.screenSample=true;
+        check(normal.dischargeWakeDeadline()==Long.MAX_VALUE);
+        normal.sampling.screenSample=false;
+        normal.state=1;
+        check(normal.dischargeWakeDeadline()==Long.MAX_VALUE);
+        normal.state=0;
+        normal.session=game.session=-1;
+        normal.scheduleFirstDischarge(RecordTrack.dischargeDeadline(1000));
+        check(normal.dischargeWakeDeadline()==11000);
+        normal.retryOnScreenOn(4000);
         check(normal.sampleDeadline()==11000);
         check(!normal.sampleDue(false,4000)&&!normal.sampleDue(true,10999));
         check(normal.sampleDue(false,11000)&&normal.sampleDue(true,11000));
+        normal.sampling.interactive=false;
+        long now=11000;
+        for(long delay:new long[]{5000,10000,20000,40000,80000}){
+            normal.retryFirstDischarge(now);
+            check(normal.dischargeWakeDeadline()==Long.MAX_VALUE);
+            check(normal.sampleDeadline()==now+delay&&!normal.sampleDue(true,now+delay-1));
+            now+=delay;
+        }
+        normal.retryFirstDischarge(now);
+        check(normal.wakeDeadline()==Long.MAX_VALUE&&!normal.sampleDue(true,now+RetryGate.HOUR));
+        normal.sampling.interactive=true;
+        normal.retryOnScreenOn(now+100);
+        check(!normal.retryAllowed(false)&&normal.retryAllowed(true));
+        check(!normal.sampleDue(true,now+RetryGate.HOUR-1)&&normal.sampleDue(true,now+RetryGate.HOUR));
+        normal.retryFirstDischarge(now+RetryGate.HOUR);
+        check(normal.sampleDeadline()==now+2*RetryGate.HOUR&&normal.wakeDeadline()==Long.MAX_VALUE);
+        normal.scheduleFirstDischarge(now);
+        normal.retryFirstDischarge(now);
+        check(normal.sampleDeadline()==now+1000);
+        normal.sampling.interactive=false;
+        normal.scheduleFirstDischarge(11000);
+        normal.retryFirstDischarge(11000);
+        check(normal.sampleDeadline()==16000);
         normal.state=1;
         check(normal.sampleDue(true,5000)&&normal.sampleDeadline()==150_000);
         normal.state=0;normal.session=12;
@@ -273,10 +343,48 @@ public final class DaemonBridgeTest {
         check(!Main.restorePowerDisplayEnabled("",""));
     }
 
+    static void waitFailures()throws Exception{
+        Main.WaitRetry retry=new Main.WaitRetry();
+        long now=1000;
+        for(long ms:new long[]{1000,2000,4000,8000,16000}){
+            retry.result(now,false,-1);
+            check(retry.delay(now,Long.MAX_VALUE,false)==ms);
+            check(retry.delay(now,now+300,false)==300&&!retry.both.ready(now+300,true));
+            now+=ms;
+            check(retry.both.ready(now,false));
+        }
+        retry.result(now,false,-1);
+        check(retry.delay(now,Long.MAX_VALUE,true)==RetryGate.HOUR);
+        check(!retry.both.ready(now+RetryGate.HOUR-1,true));
+        check(!retry.both.ready(now+RetryGate.HOUR,false)&&retry.both.ready(now+RetryGate.HOUR,true));
+        check(retry.delay(now,now+50,false)==50);
+        retry.result(now+RetryGate.HOUR,false,-1);
+        check(retry.delay(now+RetryGate.HOUR,Long.MAX_VALUE,true)==RetryGate.HOUR);
+        retry.result(now+2*RetryGate.HOUR,false,1);
+        check(retry.both.failures()==0&&retry.poll.failures()==0);
+        retry.result(now,false,2048|1);
+        check(!retry.poll.ready(now,true)&&retry.both.ready(now,true));
+        retry.result(now,true,1);
+        check(!retry.poll.ready(now,true));
+        // An already delivered stop/change must bypass the wait even if the
+        // native eventfd could not be polled. A real wait would throw here.
+        long before=retry.ticket();
+        retry.signal();
+        Thread.currentThread().interrupt();
+        try{
+            retry.pause(before,60000);
+            check(Thread.currentThread().isInterrupted());
+            try{retry.pause(retry.ticket(),60000);throw new AssertionError();}
+            catch(InterruptedException expected){}
+        }finally{Thread.interrupted();}
+    }
+
     public static void main(String[] args)throws Exception{
+        waitFailures();
         firstDischargeDelay();
         persistentPowerDisplay();
         accelerationAccess();
+        accelerationConfiguration();
         bridgeRouting();
         parallelRecording();
         pd20w();

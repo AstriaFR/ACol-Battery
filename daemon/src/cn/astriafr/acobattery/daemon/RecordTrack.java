@@ -6,6 +6,7 @@ final class RecordTrack {
     static final long DISCHARGE_START_DELAY_MS = 10_000;
     long session = -1;
     long firstDischargeAt = -1;
+    private final RetryGate firstSampleRetry=new RetryGate();
     long startElapsed;
     long startWall;
     long fastStatsNext = Long.MAX_VALUE;
@@ -44,12 +45,42 @@ final class RecordTrack {
         return !game && state == 0 && session < 0 && firstDischargeAt >= 0;
     }
 
+    void scheduleFirstDischarge(long at) {
+        firstDischargeAt = at;
+        firstSampleRetry.reset();
+    }
+
+    void retryFirstDischarge(long now) {
+        firstDischargeAt = Math.max(firstDischargeAt, firstSampleRetry.powerFailed(now,sampling.interactive,1000));
+    }
+
+    void retryOnScreenOn(long now) {
+        // Only expedite retries, never the initial delay after unplugging.
+        if (awaitingFirstDischarge() && firstSampleRetry.failures()>0 && !firstSampleRetry.hourly()) firstDischargeAt=now;
+    }
+
+    boolean retryAllowed(boolean screenKnown) {
+        return !awaitingFirstDischarge() || !firstSampleRetry.hourly() || screenKnown && sampling.interactive;
+    }
+
     boolean sampleDue(boolean screenBoundary, long now) {
-        return awaitingFirstDischarge() ? now >= firstDischargeAt : screenBoundary || now >= sampling.next;
+        return awaitingFirstDischarge() ? now >= sampleDeadline() : screenBoundary || now >= sampling.next;
     }
 
     long sampleDeadline() {
-        return awaitingFirstDischarge() ? firstDischargeAt : sampling.next;
+        if (!awaitingFirstDischarge()) return sampling.next;
+        return firstSampleRetry.hourly() ? firstSampleRetry.deadline(sampling.interactive) : firstDischargeAt;
+    }
+
+    long wakeDeadline() {
+        return awaitingFirstDischarge() && firstSampleRetry.hourly() ? Long.MAX_VALUE : sampleDeadline();
+    }
+
+    // Only planned discharge samples, never retries, game ticks or display callbacks.
+    long dischargeWakeDeadline() {
+        if (game || state != 0) return Long.MAX_VALUE;
+        if (awaitingFirstDischarge()) return firstSampleRetry.failures() == 0 ? firstDischargeAt : Long.MAX_VALUE;
+        return session >= 0 && !sampling.screenSample ? sampling.next : Long.MAX_VALUE;
     }
 
     static long dischargeDeadline(long unplugAt) {

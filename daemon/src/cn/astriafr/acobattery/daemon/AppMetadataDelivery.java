@@ -18,19 +18,29 @@ final class AppMetadataDelivery implements AutoCloseable {
         new ArrayBlockingQueue<>(256),task->{
             Thread thread=new Thread(task,"aco-usage-icons");thread.setDaemon(true);return thread;
         });
-    private final LinkedHashMap<String,Long> retryAt=new LinkedHashMap<>();
+    private static final class Delivery {
+        final RetryGate retry=new RetryGate();
+        long next;
+    }
+    private final LinkedHashMap<String,Delivery> deliveries=new LinkedHashMap<>(32,.75f,true);
+    private volatile boolean interactive;
     private NotificationProviderClient.Api client;
 
     AppMetadataDelivery(Context context){this.context=context;}
+    void screen(boolean on){interactive=on;}
 
     synchronized void observe(String pkg){
-        if(!AppMetadataRequest.valid(pkg)||worker.isShutdown()||retryAt.getOrDefault(pkg,0L)>SystemClock.elapsedRealtime())return;
-        retryAt.put(pkg,Long.MAX_VALUE);
-        try{worker.execute(()->send(pkg));}
-        catch(RejectedExecutionException busy){retryAt.remove(pkg);}
+        if(!AppMetadataRequest.valid(pkg)||worker.isShutdown())return;
+        long now=SystemClock.elapsedRealtime();
+        Delivery delivery=deliveries.computeIfAbsent(pkg,key->new Delivery());
+        if(delivery.next>now||!delivery.retry.ready(now,interactive))return;
+        delivery.next=Long.MAX_VALUE;
+        try{worker.execute(()->send(pkg,delivery));}
+        catch(RejectedExecutionException busy){delivery.next=0;}
+        while(deliveries.size()>1024)deliveries.remove(deliveries.keySet().iterator().next());
     }
 
-    private void send(String pkg){
+    private void send(String pkg,Delivery delivery){
         boolean complete=false;
         try{
             // Usage accounting is restricted to the primary Android user.
@@ -47,8 +57,9 @@ final class AppMetadataDelivery implements AutoCloseable {
             // A later sighting or the foreground UI can retry without delaying accounting.
         }finally{
             synchronized(this){
-                retryAt.put(pkg,SystemClock.elapsedRealtime()+(complete?86400000L:60000L));
-                while(retryAt.size()>1024)retryAt.remove(retryAt.keySet().iterator().next());
+                long now=SystemClock.elapsedRealtime();
+                if(complete){delivery.retry.reset();delivery.next=now+86400000L;}
+                else delivery.next=delivery.retry.failed(now,60000L);
             }
         }
     }

@@ -76,6 +76,9 @@ internal class FrontStore(ctx:Context, name:String="acol-front.db"):
     var chartExtrema:Boolean
         get()=pref("battery_curves.extrema")!="0"
         set(value)=save("battery_curves.extrema",if(value)"1" else "0")
+    var homeDischargeOnly:Boolean
+        get()=pref("home.usage.discharge_only")=="1"
+        set(value)=save("home.usage.discharge_only",if(value)"1" else "0")
     // The empty suffix is the existing legacy namespace. A rebuilt backend can
     // reuse numeric IDs, so select a new namespace without erasing the old one.
     private val binding="native.record.generation"
@@ -226,19 +229,62 @@ internal class FrontStore(ctx:Context, name:String="acol-front.db"):
     private fun cursor(z:String,d:Long)=query("SELECT until_ms,seed,deleted FROM days WHERE z=? AND d=?",z,d).use {
         if(!it.moveToFirst()) d to "0" else if(it.getInt(2)==1)null else it.getLong(0) to it.getString(1)
     }
-    fun collect(zone:ZoneId,date:LocalDate,read:(String)->JSONObject):Boolean {
-        val d=date.wall(zone);val end=date.plusDays(1).wall(zone);val z=zone.id
-        val (from,state)=cursor(z,d)?:return false
-        val to=minOf(end,System.currentTimeMillis()-5000)
-        if(from>=to)return false
-        val seed=if(from==d)cursor(z,date.minusDays(1).wall(zone))?.takeIf { it.first==from }?.second?:"0" else state
-        val data=read("daily_usage $from $to "+(seed.takeIf { it.matches(seedFormat) }?:"0"))
-        require(data.getLong("dayStart")==d && data.getLong("dayEnd")==end && data.getLong("from")==from && data.getLong("through") in from..to)
-        atomic { check(cursor(z,d)?.first==from);addUsage(z,d,data) }
+    // Local marker only. A checkpoint from the old startup rule may say "off"
+    // indefinitely, even when the day is already marked completely covered.
+    private val usageVersion="2:"
+    private val seedFormat=Regex("[A-Za-z0-9_-]{1,4096}")
+    private fun retainsHours(z:String,d:Long,data:JSONObject):Boolean {
+        val hours=data.getJSONArray("hours")
+        require(hours.length()==24)
+        query("SELECT h,screen,covered FROM hours WHERE z=? AND d=?",z,d).use { rows->
+            while(rows.moveToNext()){
+                val hour=hours.getJSONObject(rows.getInt(0))
+                if(hour.getLong("onMs")<rows.getLong(1)||hour.getLong("coveredMs")<rows.getLong(2))return false
+            }
+        }
         return true
     }
-    private val seedFormat=Regex("[A-Za-z0-9_-]{1,4096}")
-    private fun addUsage(z:String,d:Long,data:JSONObject) {
+    fun collect(zone:ZoneId,date:LocalDate,read:(String)->JSONObject):Boolean {
+        val d=date.wall(zone);val end=date.plusDays(1).wall(zone);val z=zone.id
+        val checkpoint=cursor(z,d)?:return false
+        val (from,state)=checkpoint
+        val to=minOf(end,System.currentTimeMillis()-5000)
+        if(from>to)return false
+        fun fetch(start:Long,until:Long,seed:String):JSONObject {
+            val data=read("daily_usage $start $until "+(seed.takeIf { it.matches(seedFormat) }?:"0"))
+            require(data.getLong("dayStart")==d && data.getLong("dayEnd")==end && data.getLong("from")==start && data.getLong("through")==until)
+            return data
+        }
+        // Compare exactly the old interval. Missing system history must not
+        // erase existing hours, and a retry must not credit the interval twice.
+        val replay=if(from>d&&!state.startsWith(usageVersion))fetch(d,from,"0") else null
+        val checked=replay?.takeIf { it.has("startupScreenRecovered") }
+        val affected=checked?.optBoolean("startupScreenRecovered")==true
+        val complete=checked?.takeIf { retainsHours(z,d,it) }
+        val replacement=complete?.takeIf { affected }
+        val token=when {
+            // A checkpoint between SCREEN_INTERACTIVE and DEVICE_STARTUP needs
+            // the new event timestamp even if the first interval was correct.
+            checked!=null&&(affected||complete!=null) -> checked.optString("state","0")
+            from>d -> state.removePrefix(usageVersion)
+            else -> cursor(z,date.minusDays(1).wall(zone))?.takeIf { it.first==from&&it.second.startsWith(usageVersion) }
+                ?.second?.removePrefix(usageVersion)?:"0"
+        }
+        val delta=if(from<to)fetch(from,to,token) else null
+        if(delta==null&&replay==null)return false
+        atomic {
+            check(cursor(z,d)==checkpoint)
+            if(replacement!=null){
+                for(t in listOf("hours","apps","days"))exec("DELETE FROM $t WHERE z=? AND d=?",z,d)
+                addUsage(z,d,replacement,usageVersion)
+            }else if(delta==null&&checked!=null){
+                exec("UPDATE days SET seed=? WHERE z=? AND d=?",usageVersion+token,z,d)
+            }
+            if(delta!=null)addUsage(z,d,delta,if(delta.has("startupScreenRecovered"))usageVersion else "")
+        }
+        return replacement!=null||delta!=null
+    }
+    private fun addUsage(z:String,d:Long,data:JSONObject,version:String="") {
         val hours=data.getJSONArray("hours").objects()
         require(hours.size==24)
         val labels=data.optJSONObject("labels")
@@ -254,7 +300,7 @@ internal class FrontStore(ctx:Context, name:String="acol-front.db"):
                 app(z,d,h,p,label,ms,true);app(z,d,-1,p,label,ms,true)
             }
         }
-        exec("INSERT INTO days VALUES(?,?,?,?,?,0,?) ON CONFLICT(z,d) DO UPDATE SET until_ms=excluded.until_ms,screen=screen+excluded.screen,covered=covered+excluded.covered,seed=excluded.seed",z,d,data.getLong("through"),on,covered,data.optString("state","0"))
+        exec("INSERT INTO days VALUES(?,?,?,?,?,0,?) ON CONFLICT(z,d) DO UPDATE SET until_ms=excluded.until_ms,screen=screen+excluded.screen,covered=covered+excluded.covered,seed=excluded.seed",z,d,data.getLong("through"),on,covered,version+data.optString("state","0"))
     }
     data class PeriodData(val usage:Usage,val complete:List<Int>,val known:Set<Int>,val stacks:List<LongArray>)
     fun periodData(zone:ZoneId,first:LocalDate,n:Int,pkg:String?):PeriodData{

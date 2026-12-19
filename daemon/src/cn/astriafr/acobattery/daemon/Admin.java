@@ -142,6 +142,7 @@ public final class Admin {
         stopSupervisorForUpdate();
         long statusDeadline=boundedSwitch?Math.min(deadline,System.nanoTime()+java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(1500)):deadline;
         JSONObject current=status(statusDeadline);
+        Exception shutdownFailure=null;
         if(current!=null&&current.optInt("resumeProtocol",0)>=1){
             int remaining=OperationTimeout.remaining(deadline);
             try{
@@ -149,6 +150,7 @@ public final class Admin {
                 requireShutdownReply(reply);
             }
             catch(Exception stopFailure){
+                shutdownFailure=stopFailure;
                 if(boundedSwitch)try{terminateRecorder(deadline);}
                 catch(Exception fallbackFailure){fallbackFailure.addSuppressed(stopFailure);throw fallbackFailure;}
             }
@@ -158,7 +160,17 @@ public final class Admin {
             // SQLite WAL rolls back any in-flight transaction on the next open.
             terminateRecorder(deadline);
         }
-        waitStopped(deadline);
+        awaitShutdown(() -> waitStopped(deadline),shutdownFailure);
+    }
+    @FunctionalInterface
+    interface ShutdownWait{void run()throws Exception;}
+    static void awaitShutdown(ShutdownWait wait,Exception shutdownFailure)throws Exception{
+        // The recorder can release its locks before a shutdown reply arrives.
+        try{wait.run();}
+        catch(Exception waitFailure){
+            if(shutdownFailure!=null&&shutdownFailure!=waitFailure)waitFailure.addSuppressed(shutdownFailure);
+            throw waitFailure;
+        }
     }
     static void requireShutdownReply(JSONObject reply)throws IOException{
         if(!reply.optBoolean("ok",false))throw new IOException(reply.optString("error","后台未能停止记录。"));
@@ -238,11 +250,41 @@ public final class Admin {
         }
         if(!failed.isEmpty())throw new IOException("部分参数未能恢复，请重试清除。未恢复："+failed);
     }
+    // Only used after repeated launcher failures, when the normal collector
+    // cannot provide a screen callback. No alarm or suspend blocker.
+    private static void waitForRetry()throws Exception{
+        long due=android.os.SystemClock.elapsedRealtime()+RetryGate.HOUR;
+        Context ctx=context();
+        android.os.PowerManager power=ctx.getSystemService(android.os.PowerManager.class);
+        Object signal=new Object();
+        android.content.BroadcastReceiver screen=new android.content.BroadcastReceiver(){
+            @Override public void onReceive(Context context,android.content.Intent intent){
+                synchronized(signal){signal.notifyAll();}
+            }
+        };
+        android.os.HandlerThread events=new android.os.HandlerThread("aco-retry-screen");
+        events.start();
+        try{
+            ctx.registerReceiver(screen,new android.content.IntentFilter(android.content.Intent.ACTION_SCREEN_ON),
+                null,new android.os.Handler(events.getLooper()),Context.RECEIVER_EXPORTED);
+            synchronized(signal){
+                for(;;){
+                    long remaining=due-android.os.SystemClock.elapsedRealtime();
+                    if(remaining<=0&&power.isInteractive())return;
+                    signal.wait(Math.max(0,remaining));
+                }
+            }
+        }finally{
+            events.quitSafely();
+            ctx.unregisterReceiver(screen);
+        }
+    }
     public static void main(String[] args)throws Exception{
         if(android.os.Process.myUid()!=0)throw new SecurityException("root required");
         String action=args.length==0?"":args[0];
         try{
-            if(action.startsWith("transfer-")){System.out.println(DataTransfer.handle(args));}
+            if(action.equals("wait-retry"))waitForRetry();
+            else if(action.startsWith("transfer-")){System.out.println(DataTransfer.handle(args));}
             else if(action.equals("ensure")){ensure();System.out.println("READY");}
             else if(action.equals("clear-all-data")){
                 if(args.length==1){clearAllData(OperationTimeout.deadline());System.out.println(new JSONObject().put("ok",true));}

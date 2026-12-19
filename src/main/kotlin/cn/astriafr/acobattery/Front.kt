@@ -92,6 +92,12 @@ internal class Front(app:MainActivity):Design(app) {
         store.chartExtrema=enabled
         showChartExtrema=enabled
     }
+    @Volatile var homeDischargeOnly=false
+        private set
+    fun saveHomeDischargeOnly(enabled:Boolean){
+        store.homeDischargeOnly=enabled
+        homeDischargeOnly=enabled
+    }
     var live:((JSONObject)->Unit)?=null
     var refresh:(()->Unit)?=null
     var usageRefresh:((LocalDate)->Unit)?=null
@@ -121,6 +127,7 @@ internal class Front(app:MainActivity):Design(app) {
             try {
                 migration.run(store)
                 showChartExtrema=store.chartExtrema
+                homeDischargeOnly=store.homeDischargeOnly
                 val pref=store.pref("acol.theme.preference")?.let { runCatching{JSONObject(it)}.getOrNull() }
                 main.post {
                     if(closed)return@post
@@ -204,6 +211,14 @@ internal class Front(app:MainActivity):Design(app) {
     private lateinit var indicator:View
     private lateinit var footer:LinearLayout
     lateinit var header:LinearLayout
+    fun updateHomeNavPalette(discharge:Boolean){
+        if(route.page!=Page.HOME)return
+        val col=nav.getChildAt(0) as LinearLayout
+        val tone=if(discharge)homeBlue else mint
+        (col.getChildAt(0) as NavMark).tone=tone
+        (col.getChildAt(1) as TextView).setTextColor(tone)
+        indicator.background=round(if(discharge)homeBlueWash else tint,13)
+    }
     private fun moveIndicator(animate:Boolean){
         val target=nav.getChildAt(when(route.page){Page.RECORDS->1;Page.SETTINGS->2;else->0})?:return
         if(target.width<=0)return
@@ -247,6 +262,7 @@ internal class Front(app:MainActivity):Design(app) {
             (col.getChildAt(1) as TextView).setTextColor(tone)
             col.isSelected=marked
         }
+        indicator.background=round(tint,13)
         moveIndicator(direction!=0)
         reveal=null
         val panel=box();pagePanel=panel

@@ -10,6 +10,14 @@ import kotlin.math.*
 
 internal class Bars(val ui:Front,private val select:(Int)->Unit):View(ui.app){
     var dashboard=false
+    var dischargeTint=false
+        set(value){
+            if(field==value)return
+            field=value
+            updateBarFill(height)
+            invalidate()
+        }
+    private val accent get()=if(dischargeTint)color(if(ui.dark)"61B6AE" else "218A85") else ui.mint
     private var barFill:LinearGradient?=null
     var picked=-1
     var detailOpen=false
@@ -126,10 +134,13 @@ internal class Bars(val ui:Front,private val select:(Int)->Unit):View(ui.app){
 
     override fun onSizeChanged(w:Int,h:Int,oldw:Int,oldh:Int){
         super.onSizeChanged(w,h,oldw,oldh)
-        if(dashboard&&h>33*ui.unit){
-            barFill=LinearGradient(0f,9*ui.unit,0f,h-24*ui.unit,
-                ui.mint,color(if(ui.dark)"388D7C" else "51B89F"),Shader.TileMode.CLAMP)
-        }
+        updateBarFill(h)
+    }
+    private fun updateBarFill(h:Int){
+        barFill=if(dashboard&&h>33*ui.unit){
+            val end=if(dischargeTint){if(ui.dark)"499D97" else "409D98"}else{if(ui.dark)"388D7C" else "51B89F"}
+            LinearGradient(0f,9*ui.unit,0f,h-24*ui.unit,accent,color(end),Shader.TileMode.CLAMP)
+        } else null
     }
 
     override fun onDraw(c:Canvas){
@@ -180,7 +191,7 @@ internal class Bars(val ui:Front,private val select:(Int)->Unit):View(ui.app){
         for(i in plot.values.indices){
             val x=step*(i+.5f)
             if(i==selected){
-                paint.color=(ui.mint and 0xffffff) or 0x1A000000
+                paint.color=(accent and 0xffffff) or 0x1A000000
                 c.drawRoundRect(x-step*.48f,top,x+step*.48f,base,radius,radius,paint)
             }
             val value=plot.values[i]
@@ -188,7 +199,7 @@ internal class Bars(val ui:Front,private val select:(Int)->Unit):View(ui.app){
             val h=(value/plot.maximum).coerceAtMost(1f)*(base-top)
             val r=step*if(dashboard).32f else .29f
             val y=base-max(h,1f)
-            paint.color=plot.color?:if(plot.stacks.isNotEmpty())ui.rankColor(3) else if(i==selected)ui.mint else (ui.mint and 0xFFFFFF) or 0xC2000000.toInt()
+            paint.color=plot.color?:if(plot.stacks.isNotEmpty())ui.rankColor(3) else if(i==selected)accent else (accent and 0xFFFFFF) or 0xC2000000.toInt()
             if(dashboard&&i!=selected){
                 paint.alpha=255
                 paint.shader=barFill

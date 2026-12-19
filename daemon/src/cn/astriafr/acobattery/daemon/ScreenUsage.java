@@ -91,6 +91,22 @@ final class ScreenUsage {
     static final class Hours {
         final long[] on=new long[24],covered=new long[24];long totalOn,totalCovered;
     }
+    static Map<Long,Hours> byDay(List<Span> spans,long start,long end,TimeZone zone){
+        Map<Long,Hours> days=new LinkedHashMap<>();
+        if(end<=start)return days;
+        List<Span> ordered=normalized(spans,start,end);
+        int first=0;
+        for(long day=midnight(start,zone);day<end;){
+            long next=nextDay(day,zone),from=Math.max(start,day),to=Math.min(end,next);
+            if(next<=day)break;
+            while(first<ordered.size()&&ordered.get(first).end<=from)first++;
+            int last=first;
+            while(last<ordered.size()&&ordered.get(last).start<to)last++;
+            days.put(day,hours(ordered.subList(first,last),from,to,zone));
+            day=next;
+        }
+        return days;
+    }
     static Hours hours(List<Span> spans,long start,long end,TimeZone zone){
         Hours result=new Hours();
         for(Span span:normalized(spans,start,end)){

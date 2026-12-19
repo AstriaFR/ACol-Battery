@@ -33,18 +33,40 @@ private class HomeWordmark(private val ui:Design):View(ui.app){
     }
 }
 
-private fun Front.homeLink(label:String,click:()->Unit)=box(true).apply{
+private class HomePalette {
+    private var discharge=false
+    private val listeners=ArrayList<(Boolean)->Unit>()
+    fun bind(listener:(Boolean)->Unit){
+        listeners.add(listener)
+        listener(discharge)
+    }
+    fun update(value:Boolean){
+        if(discharge==value)return
+        discharge=value
+        listeners.forEach{it(value)}
+    }
+}
+
+private fun Front.homeLink(palette:HomePalette,label:String,click:()->Unit)=box(true).apply{
     gravity=Gravity.CENTER
-    background=outline(surface,12,if(dark)color("284638") else color("D5EAE2"))
     setPadding(dp(5),0,dp(5),0)
-    put(buttonText(label,12,mint,true).apply{gravity=Gravity.CENTER},-1,0,1f)
-    put(NavMark(app,5).apply{tone=mint;rotation=90f},18,18)
+    val caption=put(buttonText(label,12,mint,true).apply{gravity=Gravity.CENTER},-1,0,1f)
+    val arrow=put(NavMark(app,5).apply{rotation=90f},18,18)
+    palette.bind{blue->
+        background=if(blue)outline(homeBlueWash,12,homeBlueBorder)
+            else outline(surface,12,color(if(dark)"284638" else "D5EAE2"))
+        val tone=if(blue)homeBlue else mint
+        caption.setTextColor(tone)
+        arrow.tone=tone
+    }
     contentDescription=label
     press(click)
 }
 
 internal fun Front.homePage(){
     mode=5
+    val palette=HomePalette()
+    palette.bind(::updateHomeNavPalette)
     val gauge=HomeBatteryGauge(this)
     lateinit var current:TextView
     lateinit var powerLabel:TextView
@@ -76,15 +98,15 @@ internal fun Front.homePage(){
         setPadding(dp(16),dp(15),dp(16),dp(15))
         row{
             put(HomeWordmark(this@homePage),36,0,1f)
-            put(homeLink("电池信息"){open(Page.BATTERY)},33,82)
+            put(homeLink(palette,"电池信息"){open(Page.BATTERY)},33,82)
         }
         val overview=put(box(true),132,gap=12)
         (scroll as HomeScroll).overview=overview
         overview.put(gauge,-1,0,.43f)
         overview.put(Space(app),1,14)
-        fun panel(fill:String)=overview.put(box(),-1,0,.57f).apply{
+        fun panel(fill:Int)=overview.put(box(),-1,0,.57f).apply{
             visibility=View.GONE
-            background=round(color(fill),14)
+            background=round(fill,14)
             setPadding(dp(13),0,dp(13),0)
         }
         fun LinearLayout.summaryRow(mark:SummaryMark,name:String,tone:Int,size:Int=20):Pair<TextView,TextView>{
@@ -92,18 +114,19 @@ internal fun Front.homePage(){
             block.gravity=Gravity.CENTER_VERTICAL
             val caption=buttonText(name,11,tone,true)
             block.row{
-                put(SummaryIcon(this@homePage,mark,tone),14,14)
+                val icon=put(SummaryIcon(this@homePage,mark,tone),14,14)
+                palette.bind{blue->icon.tint(if(blue)homeBlue else tone)}
                 put(Space(app),1,5)
                 put(caption,16,0,1f)
             }
             return caption to block.put(summaryNumber(size),25,gap=2)
         }
         val teal=color(if(dark)"79DACC" else "176F70")
-        val estimates=panel(if(dark)"102329" else "EAF5F5")
+        val estimates=panel(homeBlueWash)
         energy=estimates.summaryRow(SummaryMark.ENERGY,"估算剩余能量",teal).second
-        estimates.line().setBackgroundColor(color(if(dark)"264049" else "D1E7E7"))
+        estimates.line().setBackgroundColor(homeBlueBorder)
         screen=estimates.summaryRow(SummaryMark.SCREEN,"估算亮屏时长",teal).second
-        val adapter=panel(if(dark)"123326" else "E1F5EB")
+        val adapter=panel(color(if(dark)"123326" else "E1F5EB"))
         val green=color(if(dark)"86DDBA" else "0B6754")
         val protocol=adapter.summaryRow(SummaryMark.PLUG,"充电协议",green,18).second
         adapter.line().setBackgroundColor(color(if(dark)"295040" else "C5E6D8"))
@@ -190,12 +213,14 @@ internal fun Front.homePage(){
     database({store.stars()}){saved->
         stars=saved;latest?.let{bindActive(it)}
     }
+    val dischargeUsage=if(homeDischargeOnly)dischargeUsagePanel(palette) else null
     val estimateRefresh=EstimateRefresh()
     fun bindHome(packet:org.json.JSONObject){
         val s=packet.getJSONObject("status")
         val r=s.optJSONObject("reading")?:org.json.JSONObject()
         val connected=if(r.optBoolean("onlineKnown",true)&&!r.isNull("online"))r.optBoolean("online") else null
         val discharge=s.hasDischargeRecord
+        dischargeUsage?.invoke(connected,s.optLong("normalSession"))
         showSummary(connected==true,discharge)
         if(connected==true||!discharge){
             estimateRefresh.reset()
@@ -215,15 +240,16 @@ internal fun Front.homePage(){
         val ma=r.optDouble("displayCurrent",r.optDouble("current")*(if(two)2 else 1))
         val watts=abs(r.optDouble("power"))
         val state=HomePowerState.from(ma,connected,r.optBoolean("driverFull"))
+        palette.update(connected==false || connected==null && state==HomePowerState.DISCHARGING)
         gauge.bind(r.optDouble("pct"),r.optDouble("rm"),state)
         val fill=if(state.mintBackground)charging else neutral
         if(overviewCard.background!==fill)overviewCard.background=fill
-        val iconTone=when(state){
+        val flowTone=when(state){
             HomePowerState.DISCHARGING->homeCoral
             HomePowerState.IDLE,HomePowerState.UNKNOWN->muted
             else->mint
         }
-        flowIcons.forEach{it.tint(iconTone)}
+        flowIcons.forEach{it.tint(flowTone)}
         val numberTone=if(state.mintBackground)color(if(dark)"86DDBA" else "0B6754") else ink
         fun TextView.reading(value:Double,n:Int,unit:String,tone:Int=ink){
             measurement(if(value.isFinite())value.f(n)+" "+unit else "—",tone,unit)
@@ -262,7 +288,113 @@ internal fun Front.homePage(){
         homeCache.remember(packet)
         bindHome(packet)
     }
-    usagePanel(true)
+    if(dischargeUsage==null)usagePanel(true,palette)
+}
+
+private fun Front.dischargeUsagePanel(palette:HomePalette):(Boolean?,Long)->Unit{
+    val total=text("—",29,ink,true)
+    val hint=text("放电亮屏时长 · 长按小时查看应用",12,muted)
+    data class Day(val date:LocalDate,val hours:List<Long>,val known:Boolean)
+    data class Session(val id:Long,val totalMs:Long?,val days:List<Day>)
+    var current=Session(0,null,emptyList())
+    var page=-1
+    var pendingRender:Session?=null
+    var pages=emptyList<BarPage>()
+    val empty=BarPage(LongArray(24)){}
+    lateinit var graph:Bars
+    fun caption(hour:Int=-1){
+        val day=current.days.getOrNull(page)
+        val date=if(day!=null&&current.days.size>1)"${day.date.monthValue}/${day.date.dayOfMonth} · " else ""
+        hint.update(when{
+            day==null->"放电亮屏时长"
+            !day.known->date+"暂无已确认数据"
+            hour in day.hours.indices->date+hourLabel(hour)+" · "+rounded(day.hours[hour])
+            else->date+"放电亮屏时长 · 长按小时查看应用"
+        })
+    }
+    graph=Bars(this){i->
+        if(current.days.getOrNull(page)?.known==true){
+            graph.picked=i;graph.invalidate();caption(i)
+        }
+    }
+    graph.dashboard=true
+    palette.bind{graph.dischargeTint=it}
+    graph.preview={dir->pages.getOrNull(page+dir)}
+    graph.swipe={dir->
+        val next=page+dir
+        val plot=pages.getOrNull(next)
+        if(plot==null)graph.bounce() else graph.turn(dir,plot){page=next;caption()}
+    }
+    fun show(value:Session){
+        if(value==current)return
+        val same=value.id==current.id&&value.id>0
+        val previousDay=current.days.getOrNull(page)?.date
+        val follow=page==current.days.lastIndex
+        val previousHour=graph.picked
+        current=value
+        page=if(same&&!follow)value.days.indexOfFirst{it.date==previousDay}.takeIf{it>=0}?:value.days.lastIndex
+            else value.days.lastIndex
+        pages=value.days.map{BarPage(it.hours.toLongArray(),aggregateHours=true){}}
+        total.text=styledUsageDuration(value.totalMs?.let(::rounded)?:"—")
+        graph.show(pages.getOrNull(page)?:empty)
+        if(same&&current.days.getOrNull(page)?.date==previousDay&&current.days.getOrNull(page)?.known==true)
+            graph.picked=previousHour
+        caption(graph.picked)
+    }
+    fun render(value:Session){
+        if(graph.interacting)pendingRender=value else{pendingRender=null;show(value)}
+    }
+    graph.idle={pendingRender?.let{pendingRender=null;show(it)}}
+    graph.show(empty)
+    caption()
+    body.card(0){
+        setPadding(dp(16),dp(12),dp(16),dp(12))
+        row{
+            val icon=put(SummaryIcon(this@dischargeUsagePanel,SummaryMark.SCREEN,mint),18,18)
+            palette.bind{blue->icon.tint(if(blue)homeBlue else mint)}
+            put(Space(app),1,6)
+            put(text("本次放电总亮屏时长",15,ink,true),-2,0,1f)
+            put(homeLink(palette,"详情"){openUsage(LocalDate.now())},33,58)
+        }
+        space(3)
+        row{put(total,38,0,1f)}
+        put(graph,200,gap=6)
+        row{put(hint,20,0,1f,gap=7)}
+        (scroll as HomeScroll).graph=graph
+    }
+    var scope:Pair<Boolean?,Long>?=null
+    var pending=false
+    var due=0L
+    return update@{online,session->
+        val next=online to session
+        if(scope!=next){
+            scope=next;due=0
+            // Do not show a different record while the new scope is being read.
+            render(Session(0,null,emptyList()))
+        }
+        val now=android.os.SystemClock.elapsedRealtime()
+        if(online==null||pending||now<due)return@update
+        pending=true;due=now+30_000
+        read({runCatching{api("home_discharge_usage")}.getOrNull()}){result->
+            pending=false
+            if(scope==next&&result==null)due=android.os.SystemClock.elapsedRealtime()+5_000
+            if(scope==next&&result!=null){
+                val id=result.optLong("recordId")
+                val matching=id>0&&(online==true||id==session)
+                val zone=runCatching{ZoneId.of(result.optString("zone"))}.getOrDefault(ZoneId.systemDefault())
+                val rawDays=result.optJSONArray("days")
+                val days=if(matching&&rawDays!=null)(0 until rawDays.length()).mapNotNull{index->
+                    val day=rawDays.optJSONObject(index)?:return@mapNotNull null
+                    val hours=day.optJSONArray("hours")?.takeIf{it.length()==24}?:return@mapNotNull null
+                    val date=Instant.ofEpochMilli(day.getLong("start")).atZone(zone).toLocalDate()
+                    Day(date,List(24){hours.optLong(it).coerceAtLeast(0)},day.optBoolean("known"))
+                } else emptyList()
+                val totalMs=result.optLong("totalMs",-1).takeIf{it>=0&&days.isNotEmpty()&&result.optBoolean("known")}
+                if(totalMs==null)due=android.os.SystemClock.elapsedRealtime()+5_000
+                render(Session(if(matching)id else 0,totalMs,days))
+            }
+        }
+    }
 }
 
 internal fun Design.rankColor(rank:Int)=(if(dark)darkRanks else lightRanks)[rank]
@@ -292,7 +424,7 @@ private fun Design.styledUsageDuration(value:String):CharSequence {
     return formatted.append(value,start,value.length)
 }
 internal fun Front.usagePage()=usagePanel(false)
-private fun Front.usagePanel(home:Boolean){
+private fun Front.usagePanel(home:Boolean,homePalette:HomePalette?=null){
     val zone=ZoneId.systemDefault()
     val state=route.usage?:if(home)UsageRoute(LocalDate.now(),0,null,"",true).also{route.usage=it} else return
     val p=state.period
@@ -451,10 +583,13 @@ private fun Front.usagePanel(home:Boolean){
         else setPadding(px(16.86f),dp(17),px(16.86f),dp(16))
         row{
             if(home){
-                put(SummaryIcon(this@usagePanel,SummaryMark.SCREEN,mint),18,18)
+                val palette=checkNotNull(homePalette)
+                palette.bind{graph.dischargeTint=it}
+                val icon=put(SummaryIcon(this@usagePanel,SummaryMark.SCREEN,mint),18,18)
+                palette.bind{blue->icon.tint(if(blue)homeBlue else mint)}
                 put(Space(app),1,6)
                 put(text("亮屏使用时长",15,ink,true),-2,0,1f)
-                put(homeLink("详情"){openUsage(state.date)},33,58)
+                put(homeLink(palette,"详情"){openUsage(state.date)},33,58)
             }else{
                 val grow=p==2||pkg!=null
                 put(title,34,if(grow)0 else -2,if(grow)1f else 0f)

@@ -40,13 +40,8 @@ final class DailyUsage {
             // screen/keyguard/app state before counting a midnight or cold start.
             // A valid continuous checkpoint avoids rereading that history.
             long queryFrom=restored&&timeline.screenKnown()?from:Math.max(0,from-86400000L);
-            List<Core.Event> events=DeferredStats.queryUsage(context,queryFrom,to);long cursor=from;
-            for(Core.Event event:events){
-                if(event.time<=from){timeline.apply(event);continue;}
-                if(event.time>to)break;
-                accumulate(timeline,cursor,event.time,zone,on,covered,apps);timeline.apply(event);cursor=event.time;
-            }
-            accumulate(timeline,cursor,to,zone,on,covered,apps);
+            List<Core.Event> events=DeferredStats.queryUsage(context,queryFrom,to);
+            boolean recovered=replay(timeline,events,from,to,zone,on,covered,apps);
             JSONArray hours=new JSONArray();JSONObject names=new JSONObject();
             for(int i=0;i<24;i++){
                 JSONArray rows=new JSONArray();
@@ -58,12 +53,30 @@ final class DailyUsage {
             }
             JSONObject result=new JSONObject().put("ok",true).put("dayStart",day).put("dayEnd",next).put("zone",zone.getID())
                 .put("from",from).put("through",to).put("hours",hours).put("labels",names)
-                .put("state",checkpoint(timeline,to,zone)).put("seedAccepted",restored);
+                .put("state",checkpoint(timeline,to,zone)).put("seedAccepted",restored).put("startupScreenRecovered",recovered);
             // Unknown leading time must remain repairable if events arrive later.
             long known=0;for(long ms:covered)known+=ms;
             if(known==to-from){recent.put(key,result);while(recent.size()>8)recent.remove(recent.keySet().iterator().next());}
             return result;
         } finally {try{Process.setThreadPriority(priority);}finally{busy.set(false);}}
+    }
+    /** Report only startup corrections relevant to this range, including one spanning midnight. */
+    static boolean replay(Core.Timeline timeline,List<Core.Event> events,long from,long to,TimeZone zone,
+                          long[] on,long[] covered,List<Map<String,Long>> apps){
+        long cursor=from;
+        boolean recovered=false;
+        for(Core.Event event:events){
+            if(event.time>to)break;
+            if(event.time>cursor){
+                accumulate(timeline,cursor,event.time,zone,on,covered,apps);
+                cursor=event.time;
+            }
+            timeline.apply(event);
+            if(event.time<=from&&(event.type==15||event.type==16||event.type==26||event.type==27))recovered=false;
+            if(event.type==27&&timeline.screenOn())recovered=true;
+        }
+        accumulate(timeline,cursor,to,zone,on,covered,apps);
+        return recovered;
     }
     static void accumulate(Core.Timeline timeline,long start,long end,TimeZone zone,long[] on,long[] covered,List<Map<String,Long>> apps){
         if(!timeline.screenKnown())return;
@@ -89,6 +102,7 @@ final class DailyUsage {
         Core.Timeline.State state=timeline.snapshot();JSONArray resumed=new JSONArray();
         for(Map.Entry<String,String> app:state.resumed.entrySet())resumed.put(new JSONArray().put(app.getKey()).put(app.getValue()));
         JSONObject json=new JSONObject().put("v",1).put("at",through).put("zone",zone.getID()).put("screen",state.screen).put("locked",state.locked).put("known",state.known).put("apps",resumed);
+        json.put("interactiveAt",state.interactiveAt);
         ByteArrayOutputStream bytes=new ByteArrayOutputStream();try(GZIPOutputStream zip=new GZIPOutputStream(bytes)){zip.write(json.toString().getBytes(StandardCharsets.UTF_8));}
         String token=Base64.encodeToString(bytes.toByteArray(),Base64.URL_SAFE|Base64.NO_WRAP|Base64.NO_PADDING);
         return token.length()<=4096?token:"0";
@@ -102,6 +116,7 @@ final class DailyUsage {
             if(json.optInt("v")!=1||json.optLong("at")!=from||!json.optString("zone").equals(zone.getID()))return false;
             JSONArray resumed=json.getJSONArray("apps");if(resumed.length()>256)return false;
             Core.Timeline.State state=new Core.Timeline.State();state.screen=json.getBoolean("screen");state.locked=json.getBoolean("locked");state.known=json.getBoolean("known");
+            state.interactiveAt=json.optLong("interactiveAt",-1);
             for(int i=0;i<resumed.length();i++){JSONArray app=resumed.getJSONArray(i);state.resumed.put(app.getString(0),app.getString(1));}
             timeline.restore(state);return true;
         }catch(Exception ignored){return false;}

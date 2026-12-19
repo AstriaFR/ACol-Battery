@@ -39,21 +39,28 @@ final class DeferredStats {
     final CaptureSchedule captureSchedule=new CaptureSchedule();
     static final class CaptureSchedule {
         static final long INTERVAL_MS=20*60000L;
+        final RetryGate retry=new RetryGate();
         long deadline=Long.MAX_VALUE,remaining=INTERVAL_MS;
         boolean offPending;
         boolean screen(boolean interactive,long now){
             if(interactive==(deadline!=Long.MAX_VALUE))return false;
-            if(interactive)deadline=now+remaining;
+            if(interactive)deadline=retry.hourly()?retry.deadline(true):now+remaining;
             else{remaining=Math.max(0,deadline-now);deadline=Long.MAX_VALUE;offPending=true;}
             return true;
         }
-        boolean due(long now){return offPending||now>=deadline;}
+        boolean due(long now){return !blocked(now)&&(offPending||now>=deadline);}
+        boolean blocked(long now){return retry.hourly()&&!retry.ready(now,deadline!=Long.MAX_VALUE);}
+        void failed(long now){
+            offPending=false;
+            schedule(now,retry.failed(now,60000)-now);
+        }
         void dispatched(long now){
             // An extra screen-off capture does not spend the remaining interactive time.
             if(!offPending||now>=deadline||deadline==Long.MAX_VALUE&&remaining==0)schedule(now,INTERVAL_MS);
             offPending=false;
         }
         void schedule(long now,long delay){
+            if(retry.hourly())delay=Math.max(delay,retry.deadline(true)-now);
             remaining=delay;
             if(deadline!=Long.MAX_VALUE)deadline=now+delay;
         }
@@ -203,7 +210,7 @@ final class DeferredStats {
         }finally{if(own)db.endTransaction();}
     }
     void completeRead(List<Core.Event> events){
-        saveEvents(eventBatch,events);eventRead=null;eventBatch=null;if(host!=null)host.usageError(null);
+        saveEvents(eventBatch,events);eventRead=null;eventBatch=null;captureSchedule.retry.reset();if(host!=null)host.usageError(null);
     }
     static void requireMainUser()throws Exception{
         int user=(Integer)Class.forName("android.app.ActivityManager").getMethod("getCurrentUser").invoke(null);
@@ -220,6 +227,7 @@ final class DeferredStats {
     }
     private void capture(boolean force,long only,long wallNow,boolean wait){
         long now=SystemClock.elapsedRealtime();boolean due=force||captureSchedule.due(now);
+        if(!force&&captureSchedule.blocked(now))return;
         try{
             // A timed-out Binder read continues in its worker. Consume it once it
             // finishes instead of replacing a useful result with another query.
@@ -250,7 +258,7 @@ final class DeferredStats {
                     pending.add(new Pending(c.getLong(0),begin,target,checkTail,c.getLong(3)));from=Math.min(from,begin);to=Math.max(to,target);
                 }
             }
-            if(pending.isEmpty()){if(only==0)captureSchedule.dispatched(now);return;}
+            if(pending.isEmpty()){if(only==0){captureSchedule.retry.reset();captureSchedule.dispatched(now);}return;}
             requireMainUser();
             final long queryFrom=from,queryTo=to;
             eventBatch=pending;eventRead=new FutureTask<List<Core.Event>>(() -> reader.read(queryFrom,queryTo)){
@@ -262,8 +270,7 @@ final class DeferredStats {
         }catch(Throwable error){
             if(error instanceof ExecutionException||error instanceof CancellationException){eventRead=null;eventBatch=null;}
             if(only==0){
-                captureSchedule.offPending=false;
-                captureSchedule.schedule(now,60000);
+                captureSchedule.failed(now);
             }
             if(host!=null){host.usageError(error);host.observe(error);}
             FallbackDiagnostics.record("应用事件批量读取",error);
@@ -271,10 +278,11 @@ final class DeferredStats {
     }
     static String encode(Core.Timeline timeline)throws JSONException{
         Core.Timeline.State state=timeline.snapshot();JSONArray resumed=new JSONArray();for(Map.Entry<String,String> entry:state.resumed.entrySet())resumed.put(new JSONArray().put(entry.getKey()).put(entry.getValue()));
-        return new JSONObject().put("screen",state.screen).put("locked",state.locked).put("known",state.known).put("resumed",resumed).toString();
+        return new JSONObject().put("screen",state.screen).put("locked",state.locked).put("known",state.known).put("interactiveAt",state.interactiveAt).put("resumed",resumed).toString();
     }
     static void decode(Core.Timeline timeline,String json)throws JSONException{
         JSONObject value=new JSONObject(json);Core.Timeline.State state=new Core.Timeline.State();state.screen=value.getBoolean("screen");state.locked=value.getBoolean("locked");state.known=value.getBoolean("known");
+        state.interactiveAt=value.optLong("interactiveAt",-1);
         JSONArray resumed=value.getJSONArray("resumed");for(int i=0;i<resumed.length();i++){JSONArray entry=resumed.getJSONArray(i);state.resumed.put(entry.getString(0),entry.getString(1));}timeline.restore(state);
     }
     static final class Sample{
@@ -580,6 +588,48 @@ final class DeferredStats {
         }
         return new JSONObject().put("ok",true).put("spans",intervals).put("transitions",saved.isEmpty()?JSONObject.NULL:transitions)
             .put("appRevision",record.optLong("app_revision")).put("endElapsed",record.getLong("end_elapsed"));
+    }
+    /** Dashboard-only: total and calendar-day charts for one ordinary discharge. */
+    JSONObject homeDischargeUsage(long selected)throws JSONException{
+        long id=0,from=0,to=0;
+        ScreenUsage.Hours result=new ScreenUsage.Hours();
+        TimeZone zone=TimeZone.getDefault();
+        JSONArray days=new JSONArray();
+        if(selected!=0){
+            String sql="SELECT id,start_wall,start_elapsed,end_elapsed,active FROM sessions "+
+                "WHERE kind='discharge' AND fast_seconds=0 AND "+
+                (selected<0?"active=0 ORDER BY id DESC LIMIT 1":"id=? AND active=1");
+            JSONArray rows=rows(sql,selected<0?null:new String[]{Long.toString(selected)});
+            JSONObject record=rows.optJSONObject(0);
+            if(record!=null){
+                id=record.getLong("id");
+                from=record.getLong("start_wall");
+                long startElapsed=record.getLong("start_elapsed");
+                long endElapsed=record.getLong("end_elapsed");
+                if(record.getInt("active")==1){
+                    Core.Reading settled=host.settledReading(id);
+                    endElapsed=settled==null?startElapsed:Math.min(endElapsed,settled.elapsed);
+                }
+                to=confirmedEnd(id,from,from+Math.max(0,endElapsed-startElapsed));
+                if(to>from)for(Map.Entry<Long,ScreenUsage.Hours> entry:
+                    ScreenUsage.byDay(screenSpans(id,from,to),from,to,zone).entrySet()){
+                    ScreenUsage.Hours daily=entry.getValue();
+                    JSONArray bars=new JSONArray();
+                    for(int h=0;h<24;h++){
+                        bars.put(daily.on[h]);
+                        result.on[h]+=daily.on[h];
+                    }
+                    result.totalOn+=daily.totalOn;result.totalCovered+=daily.totalCovered;
+                    days.put(new JSONObject().put("start",entry.getKey()).put("hours",bars)
+                        .put("known",daily.totalCovered>0));
+                }
+            }
+        }
+        JSONArray hours=new JSONArray();
+        for(long on:result.on)hours.put(on);
+        return new JSONObject().put("ok",true).put("recordId",id).put("known",result.totalCovered>0)
+            .put("hours",hours).put("unknownMs",Math.max(0,to-from-result.totalCovered))
+            .put("days",days).put("totalMs",result.totalOn).put("zone",zone.getID());
     }
     JSONObject screenUsage(long id,long requested,long requestedFrom,long requestedTo,int seed)throws Exception{
         JSONArray found=rows("SELECT start_wall,start_elapsed,end_elapsed,active,kind,clock_adjusted FROM sessions WHERE id=?",new String[]{""+id});

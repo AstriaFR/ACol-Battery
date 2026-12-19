@@ -104,6 +104,7 @@ final class AdvancedRestore {
 
     boolean watchesPower(){return !closed&&schedule.next!=NONE;}
     boolean needsPowerState(long now){return powerOnline==null||now>=powerAt;}
+    boolean idleOffline(){return !watchesPower()||Boolean.FALSE.equals(powerOnline);}
 
     synchronized void observePower(boolean online,long now){
         if(!watchesPower())return;

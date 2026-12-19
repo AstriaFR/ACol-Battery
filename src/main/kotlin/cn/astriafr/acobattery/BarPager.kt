@@ -10,12 +10,15 @@ internal class BarPage(
     firstDay:LocalDate?=null,
     val color:Int?=null,
     ticks:List<String>?=null,
+    aggregateHours:Boolean=false,
     val bind:()->Unit
 ){
     val size=values.size
-    private val hours=if(size==24)1 else max(3,ceil((values.maxOrNull()?:0)/10800000.0).toInt()*3)
+    private val hours=if(size==24){
+        if(aggregateHours)max(1,ceil((values.maxOrNull()?:0)/3600000.0).toInt()) else 1
+    }else max(3,ceil((values.maxOrNull()?:0)/10800000.0).toInt()*3)
     val maximum=hours*3600000f
-    val labels=ticks?:List(4){if(size==24)(60-it*20).toString() else (hours*(3-it)/3).toString()}
+    val labels=ticks?:List(4){if(size==24)(hours*(60-it*20)).toString() else (hours*(3-it)/3).toString()}
     val dates=List(size){i->
         when{
             size==7->firstDay!!.plusDays(i.toLong()).dayOfMonth

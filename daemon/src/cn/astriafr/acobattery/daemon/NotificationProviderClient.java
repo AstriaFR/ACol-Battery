@@ -24,28 +24,28 @@ final class NotificationProviderClient implements AutoCloseable {
     });
     private Api api;
     private Future<Boolean> pending;
-    private long retryAt;
+    private final RetryGate retry=new RetryGate();
 
     // A null result permits command fallback. Keep only one in-process call in
     // flight; the receiver orders late results and fallback delivery by sequence.
-    Boolean deliver(int user,Bundle extras)throws InterruptedException{
+    Boolean deliver(int user,Bundle extras,boolean interactive)throws InterruptedException{
         if(pending!=null){
             if(!pending.isDone())return null;
-            try{pending.get();}catch(ExecutionException failure){delayRetry();}
+            try{pending.get();retry.reset();}catch(ExecutionException alreadyCounted){/* timeout counted once */}
             pending=null;
         }
-        if(SystemClock.elapsedRealtime()<retryAt)return null;
+        if(!retry.ready(SystemClock.elapsedRealtime(),interactive))return null;
         pending=worker.submit(()->{
             if(api==null)api=new Api();
             return api.deliver(user,extras);
         });
-        try{return pending.get(1500,TimeUnit.MILLISECONDS);}
+        try{Boolean result=pending.get(1500,TimeUnit.MILLISECONDS);retry.reset();return result;}
         catch(TimeoutException slow){delayRetry();return null;}
         catch(ExecutionException unavailable){delayRetry();return null;}
         finally{if(pending.isDone())pending=null;}
     }
 
-    private void delayRetry(){retryAt=SystemClock.elapsedRealtime()+RETRY_MS;}
+    private void delayRetry(){retry.failed(SystemClock.elapsedRealtime(),RETRY_MS);}
     @Override public void close(){worker.shutdownNow();}
 
     static final class Api {

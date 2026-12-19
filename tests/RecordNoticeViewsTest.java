@@ -51,6 +51,12 @@ public final class RecordNoticeViewsTest {
         return bounds.left;
     }
 
+    private static float lineCenter(ViewGroup root,int id){
+        TextView text=root.findViewById(id);
+        Layout layout=text.getLayout();
+        return left(root,id)+text.getTotalPaddingLeft()+(layout.getLineLeft(0)+layout.getLineRight(0))/2f;
+    }
+
     private static float lineEnd(ViewGroup root,int id){
         TextView text=root.findViewById(id);
         Rect bounds=new Rect();
@@ -137,8 +143,10 @@ public final class RecordNoticeViewsTest {
                     check(view.findViewById(R.id.notice_discharge_grid).getVisibility()==View.VISIBLE
                         &&view.findViewById(R.id.notice_charge_grid).getVisibility()==View.GONE,"Compact discharge");
                     int gridWidth=view.findViewById(R.id.notice_discharge_grid).getWidth();
-                    check(Math.abs(left(root,R.id.notice_electrical)-gridWidth*.46f)<=2
-                        &&Math.abs(left(root,R.id.notice_voltage)-gridWidth*.49f)<=2
+                    check(Math.abs(lineCenter(root,R.id.notice_electrical)-lineCenter(root,R.id.notice_voltage))<=1,
+                        "Discharge energy and voltage centers");
+                    check(Math.abs(left(root,R.id.notice_electrical)-(gridWidth*.49f-3*density))<=2
+                        &&Math.abs(left(root,R.id.notice_voltage)-(gridWidth*.49f-3*density))<=2
                         &&Math.abs(left(root,R.id.notice_time)-gridWidth*.73f)<=2
                         &&Math.abs(left(root,R.id.notice_temperature)-gridWidth*.73f)<=2,
                         "Compact discharge column positions");

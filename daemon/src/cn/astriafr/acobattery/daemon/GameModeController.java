@@ -91,6 +91,7 @@ final class GameModeController {
             if (r.online != host.stableOnline) throw new IOException("正在确认充放电状态，请稍后重试。");
             host.powerError = "";
             host.powerRetryAt = 0;
+            host.powerRetry.reset();
             rememberFast(true);
             try {
                 host.syncGameSampling();
@@ -107,6 +108,7 @@ final class GameModeController {
                 host.candidate = null;
                 host.candidateAt = -1;
                 host.powerRetryAt = 0;
+                host.powerRetry.reset();
                 host.readingRecoveryProblem = "";
                 host.powerReady = r.onlineKnown;
                 host.stableOnline = r.online;

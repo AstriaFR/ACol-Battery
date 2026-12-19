@@ -124,7 +124,7 @@ final class TrackRecorder {
         t.state = t.game ? 0 : r.online ? 1 : 0;
         if (!t.awaitingFirstDischarge() || r.elapsed>=t.firstDischargeAt) {
             begin(t, r);
-            t.firstDischargeAt=-1;
+            t.scheduleFirstDischarge(-1);
         }
     }
 

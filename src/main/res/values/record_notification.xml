@@ -39,6 +39,13 @@
     <style name="NoticeText.Middle">
         <item name="android:layout_weight">27</item>
     </style>
+    <style name="NoticeText.Middle.Discharge">
+        <item name="android:layout_weight">24</item>
+        <item name="android:gravity">center</item>
+        <item name="android:paddingEnd">0dp</item>
+        <item name="android:layout_marginStart">-3dp</item>
+        <item name="android:layout_marginEnd">3dp</item>
+    </style>
     <style name="NoticeText.End">
         <item name="android:layout_weight">27</item>
         <item name="android:paddingEnd">0dp</item>

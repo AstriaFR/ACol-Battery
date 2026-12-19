@@ -36,14 +36,14 @@
         android:orientation="vertical">
 
         <LinearLayout style="@style/NoticeRow.Compact">
-            <TextView android:id="@+id/notice_capacity" style="@style/NoticeText" />
-            <TextView android:id="@+id/notice_electrical" style="@style/NoticeText.Middle" />
+            <TextView android:id="@+id/notice_capacity" style="@style/NoticeText" android:layout_weight="49" />
+            <TextView android:id="@+id/notice_electrical" style="@style/NoticeText.Middle.Discharge" />
             <TextView android:id="@+id/notice_time" style="@style/NoticeText.End" />
         </LinearLayout>
 
         <LinearLayout style="@style/NoticeRow.Compact">
             <TextView android:id="@+id/notice_power" style="@style/NoticeText" android:layout_weight="49" />
-            <TextView android:id="@+id/notice_voltage" style="@style/NoticeText.Middle" android:layout_weight="24" />
+            <TextView android:id="@+id/notice_voltage" style="@style/NoticeText.Middle.Discharge" />
             <TextView android:id="@+id/notice_temperature" style="@style/NoticeText.End" />
         </LinearLayout>
     </LinearLayout>

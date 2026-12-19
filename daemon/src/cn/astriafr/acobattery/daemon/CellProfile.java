@@ -84,6 +84,7 @@ final class CellProfile {
             host.store.rangeId = -1;
             host.store.rangeValues = null;
             host.powerReady = false;
+            host.powerRetry.reset();
             host.powerRetryAt = SystemClock.elapsedRealtime();
             host.deferred.requestCapture();
         }

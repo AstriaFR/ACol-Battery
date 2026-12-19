@@ -51,7 +51,8 @@ final class PerformanceCollector implements AutoCloseable {
     private IBinder flinger;
     private FocusedTask.Lookup focusedTaskLookup;
     private FpsSource layerSource;
-    private long layerChecked,fpsRetry;
+    private long layerChecked;
+    private final RetryGate fpsRetry=new RetryGate();
     private String layer="",layerTarget="";
     private long newestFrame,layerFramesSince;
     private JSONObject meta;
@@ -628,63 +629,68 @@ final class PerformanceCollector implements AutoCloseable {
     }
     private FpsSample fps(long intervalMs,FpsSource source){
         if(source!=fpsSource)return FpsSample.MISSING;
-        if(source.callback)return taskFpsActive?new FpsSample(taskFps.read(intervalMs)):FpsSample.MISSING;
+        if(source.callback)return new FpsSample(taskFps.read(intervalMs,taskFpsActive));
         long windowNanos=TimeUnit.MILLISECONDS.toNanos(intervalMs);
         if(layerSource!=source){
             layerSource=source;
             layer=layerTarget="";
-            newestFrame=fpsRetry=0;
+            newestFrame=0;fpsRetry.reset();
         }
-        long elapsed=SystemClock.elapsedRealtime();if(elapsed<fpsRetry)return FpsSample.MISSING;
+        long elapsed=SystemClock.elapsedRealtime();if(!fpsRetry.ready(elapsed,taskFpsActive))return FpsSample.MISSING;
         try{
-            if(focusedTaskLookup==null)focusedTaskLookup=new FocusedTask.Lookup();
-            FocusedTask task=focusedTaskLookup.read();
-            if(task==null){layer=layerTarget="";newestFrame=0;return FpsSample.MISSING;}
-            String target=task.id+":"+task.windowingMode+":"+task.activity.flattenToShortString();
-            boolean changed=!target.equals(layerTarget);
-            if(changed){layer="";layerTarget=target;newestFrame=0;}
-            long[] cachedFrames=NO_FRAMES;
-            double cachedFps=Double.NaN;
-            long cachedAt=0;
-            if(!layer.isEmpty()){
-                String history=dump("--latency",layer);
-                cachedAt=System.nanoTime();
-                cachedFrames=frameTimes(history,cachedAt);
-                if(cachedFrames.length>0){
-                    newestFrame=cachedFrames[cachedFrames.length-1];
-                    cachedFps=frameRate(cachedFrames,cachedAt,windowNanos);
-                }else if(emptyHistoryCanBeIdle(history,newestFrame,cachedAt,windowNanos))cachedFps=0;
-            }
-            // Recheck active layers too: a secondary surface can keep presenting as the main surface changes.
-            if(!changed&&elapsed-layerChecked<(cachedFps>0?LAYER_ACTIVE_REFRESH_MS:LAYER_IDLE_REFRESH_MS))
-                return new FpsSample(cachedFps,cachedFrames,cachedAt,windowNanos,layerFramesSince);
-            layerChecked=elapsed;
-            String report=dump("--list"),pkg=task.activity.getPackageName();
-            // Older dumps list names only. Use the full dump's parent links, never infer ownership from list order.
-            List<String> names=TaskLayerList.isLegacyFlatList(report)
-                ?frameLayerCandidates(TaskLayerList.legacyNames(dump(350,2*1024*1024),task.id),pkg)
-                :frameLayerCandidates(report,task.id,pkg);
-            int count=Math.min(3,names.size()),cachedIndex=names.indexOf(layer);
-            if(cachedIndex>=count){
-                names.add(count,names.remove(cachedIndex));
-                count++;
-            }
-            long[][] histories=new long[count][];
-            for(int i=0;i<count;i++){
-                String candidate=names.get(i);
-                try{histories[i]=candidate.equals(layer)?cachedFrames:frameTimes(dump("--latency",candidate),System.nanoTime());}
-                catch(Exception ignored){histories[i]=NO_FRAMES;}
-            }
-            long sampledAt=System.nanoTime();
-            int best=bestFrameHistory(histories,sampledAt,windowNanos);
-            long[] chosen=best<0?NO_FRAMES:histories[best];
-            // Retain an idle layer after history eviction, but prefer a layer with newly presented frames.
-            if(cachedFps==0&&recentFrameStart(chosen,sampledAt,windowNanos)==chosen.length&&cachedIndex>=0)return new FpsSample(0);
-            String selected=best<0?"":names.get(best);
-            if(!selected.equals(layer))layerFramesSince=sampledAt;
-            layer=selected;
-            newestFrame=best<0?0:chosen[chosen.length-1];
-            return new FpsSample(frameRate(chosen,sampledAt,windowNanos),chosen,sampledAt,windowNanos,layerFramesSince);
-        }catch(Throwable e){layer="";flinger=null;fpsRetry=elapsed+10000;return FpsSample.MISSING;}
+            FpsSample result=readLayerFps(elapsed,windowNanos);
+            fpsRetry.reset();
+            return result;
+        }catch(Throwable e){layer="";flinger=null;fpsRetry.failed(elapsed,10000);return FpsSample.MISSING;}
+    }
+    private FpsSample readLayerFps(long elapsed,long windowNanos)throws Exception{
+        if(focusedTaskLookup==null)focusedTaskLookup=new FocusedTask.Lookup();
+        FocusedTask task=focusedTaskLookup.read();
+        if(task==null){layer=layerTarget="";newestFrame=0;return FpsSample.MISSING;}
+        String target=task.id+":"+task.windowingMode+":"+task.activity.flattenToShortString();
+        boolean changed=!target.equals(layerTarget);
+        if(changed){layer="";layerTarget=target;newestFrame=0;}
+        long[] cachedFrames=NO_FRAMES;
+        double cachedFps=Double.NaN;
+        long cachedAt=0;
+        if(!layer.isEmpty()){
+            String history=dump("--latency",layer);
+            cachedAt=System.nanoTime();
+            cachedFrames=frameTimes(history,cachedAt);
+            if(cachedFrames.length>0){
+                newestFrame=cachedFrames[cachedFrames.length-1];
+                cachedFps=frameRate(cachedFrames,cachedAt,windowNanos);
+            }else if(emptyHistoryCanBeIdle(history,newestFrame,cachedAt,windowNanos))cachedFps=0;
+        }
+        // Recheck active layers too: a secondary surface can keep presenting as the main surface changes.
+        if(!changed&&elapsed-layerChecked<(cachedFps>0?LAYER_ACTIVE_REFRESH_MS:LAYER_IDLE_REFRESH_MS))
+            return new FpsSample(cachedFps,cachedFrames,cachedAt,windowNanos,layerFramesSince);
+        layerChecked=elapsed;
+        String report=dump("--list"),pkg=task.activity.getPackageName();
+        // Older dumps list names only. Use the full dump's parent links, never infer ownership from list order.
+        List<String> names=TaskLayerList.isLegacyFlatList(report)
+            ?frameLayerCandidates(TaskLayerList.legacyNames(dump(350,2*1024*1024),task.id),pkg)
+            :frameLayerCandidates(report,task.id,pkg);
+        int count=Math.min(3,names.size()),cachedIndex=names.indexOf(layer);
+        if(cachedIndex>=count){
+            names.add(count,names.remove(cachedIndex));
+            count++;
+        }
+        long[][] histories=new long[count][];
+        for(int i=0;i<count;i++){
+            String candidate=names.get(i);
+            try{histories[i]=candidate.equals(layer)?cachedFrames:frameTimes(dump("--latency",candidate),System.nanoTime());}
+            catch(Exception ignored){histories[i]=NO_FRAMES;}
+        }
+        long sampledAt=System.nanoTime();
+        int best=bestFrameHistory(histories,sampledAt,windowNanos);
+        long[] chosen=best<0?NO_FRAMES:histories[best];
+        // Retain an idle layer after history eviction, but prefer a layer with newly presented frames.
+        if(cachedFps==0&&recentFrameStart(chosen,sampledAt,windowNanos)==chosen.length&&cachedIndex>=0)return new FpsSample(0);
+        String selected=best<0?"":names.get(best);
+        if(!selected.equals(layer))layerFramesSince=sampledAt;
+        layer=selected;
+        newestFrame=best<0?0:chosen[chosen.length-1];
+        return new FpsSample(frameRate(chosen,sampledAt,windowNanos),chosen,sampledAt,windowNanos,layerFramesSince);
     }
 }

@@ -26,7 +26,7 @@ final class ChargingThermal {
     static final String CURRENT_KEY="charge_thermal_current_v1";
     static final String VOLTAGE_PAUSE_KEY="charge_voltage_pause_v1";
     static final int DEFAULT_TARGET=430;
-    private static final int MIN_TARGET=380, MAX_TARGET=450, TARGET_STEP=10;
+    private static final int MIN_TARGET=400, MAX_TARGET=470, TARGET_STEP=10;
     static final int DEFAULT_ORIGINAL_MAX_CURRENT=8000, DEFAULT_THIRD_PARTY_MAX_CURRENT=5000;
     private static final int MIN_CONFIGURED_CURRENT=3000, MAX_ORIGINAL_CURRENT=12000, MAX_THIRD_PARTY_CURRENT=7000;
     private static final Path UFCS_TREE=Paths.get("/sys/firmware/devicetree/base/soc/oplus,ufcs_charge");
@@ -48,6 +48,8 @@ final class ChargingThermal {
     private final ChargingFloatVoltage floatVoltage;
     private volatile long next=Long.MAX_VALUE;
     private volatile boolean standby;
+    private volatile boolean wakeForControl;
+    private int unknownConnectionChecks;
     private volatile boolean wired,enabled,temperatureControl=true;
     private boolean closed;
     private int target=DEFAULT_TARGET,originalMaxCurrent=DEFAULT_ORIGINAL_MAX_CURRENT,thirdPartyMaxCurrent=DEFAULT_THIRD_PARTY_MAX_CURRENT;
@@ -100,7 +102,7 @@ final class ChargingThermal {
             voltageRestart=voltageState.length==2&&"restart".equals(voltageState[1]);
             if(!voltageRestart){
                 Integer savedMv=voltageState.length>=2?BatteryService.integer(voltageState[1]):null;
-                int maxResumeMv=Math.max(original.max,thirdParty.max)-Stage.HIGH_SOC.raisedTargetOffset;
+                int maxResumeMv=Math.max(original.max,thirdParty.max)-Stage.HIGH_SOC.targetOffset;
                 voltageResumeMv=savedMv!=null&&Core.cellVoltage(savedMv)&&savedMv<=maxResumeMv?
                     savedMv:Math.min(original.defaultMv,thirdParty.defaultMv)-Stage.HIGH_SOC.targetOffset;
                 voltageNeedsCooling=voltageState.length==3&&"thermal".equals(voltageState[2]);
@@ -110,9 +112,7 @@ final class ChargingThermal {
         String[] values=(legacy?settings:settings.substring(3)).split(":",-1);
         if(values.length>=2&&values.length<=6){
             Integer saved=BatteryService.integer(values[1]);
-            if(saved!=null&&validTarget(saved))target=saved;
-            else if(saved!=null&&saved>=400&&saved<=450&&saved%5==0)
-                target=Math.min(MAX_TARGET,saved-saved%TARGET_STEP);
+            target=restoreTarget(saved);
             enabled="1".equals(values[0]);
             // Keep v2 slots: former UFCS/SVOOC and PPS settings become original and third-party.
             Integer limit=values.length>=3?BatteryService.integer(values[2]):null;
@@ -135,6 +135,13 @@ final class ChargingThermal {
         if(enabled||hasOwnedState())next=0;
     }
 
+    static int restoreTarget(Integer saved){
+        if(saved==null)return DEFAULT_TARGET;
+        if(validTarget(saved))return saved;
+        if(saved>=370&&saved<MIN_TARGET&&saved%TARGET_STEP==0)return MIN_TARGET;
+        if(saved>=MIN_TARGET&&saved<=450&&saved%5==0)return saved-saved%TARGET_STEP;
+        return DEFAULT_TARGET;
+    }
     static boolean validTarget(int value){return value>=MIN_TARGET&&value<=MAX_TARGET&&value%TARGET_STEP==0;}
     static boolean validOriginalMaxCurrent(int value){
         return value>=MIN_CONFIGURED_CURRENT&&value<=MAX_ORIGINAL_CURRENT&&value%FINE_CURRENT_STEP==0;
@@ -260,7 +267,8 @@ final class ChargingThermal {
         // The controller, power and protocol setpoint always use their original values.
         double shown=wired&&halveDisplayCurrent.getAsBoolean()?batteryCurrent/2:batteryCurrent;
         return out.put("readingAt",SystemClock.elapsedRealtimeNanos()).put("controlRevision",controlRevision)
-            .put("status",status).put("batteryTemperature",batteryTemp).put("shellTemperature",shellTemp)
+            .put("status",enabled?status:hasOwnedState()?"已关闭，正在解除覆盖":"已关闭")
+            .put("batteryTemperature",batteryTemp).put("shellTemperature",shellTemp)
             .put("highestCellMv",highestCell).put("targetCellMv",targetCellMv)
             .put("batteryCurrent",Core.finite(shown)?shown:JSONObject.NULL)
             .put("batteryPower",Core.finite(batteryPower)?batteryPower:JSONObject.NULL)
@@ -329,27 +337,41 @@ final class ChargingThermal {
                 String issue=startIssue(BatteryService.online(context),BatteryService.readBatteryLog());
                 if(!issue.isEmpty())throw new IOException(issue+"。");
             }
-            save(KEY,"v2:"+(enable?"1":"0")+":"+requested+":"+limit+":"+thirdPartyLimit+":"+originalSetting+":"+thirdPartySetting);
-            if(enable!=enabled||requested!=target){
-                currentControl.reset();
-            }
-            enabled=enable;ready=enable;target=requested;originalMaxCurrent=limit;thirdPartyMaxCurrent=thirdPartyLimit;
-            originalPreference=originalSetting;thirdPartyPreference=thirdPartySetting;
-            next=0;status="";
-            try{
-                forceLease.restoreJournal();
-                if(enable){
-                    if(starting)clearManualProtocolCurrents();
-                    status=syncCoolDown();
-                    readMetrics(now,compatibility(now,false),BatteryService.readBatteryLog());
-                }else{
-                    resetConnection();
-                    clearDisabledState();
-                }
-            }
-            catch(IOException failure){status=failure.getMessage();throw failure;}
-            finally{wake.run();}
+            applyConfiguration(enable,forceLease::restoreJournal,()->{
+                save(KEY,"v2:"+(enable?"1":"0")+":"+requested+":"+limit+":"+thirdPartyLimit+":"+originalSetting+":"+thirdPartySetting);
+                if(enable!=enabled||requested!=target)currentControl.reset();
+                enabled=enable;ready=enable;target=requested;originalMaxCurrent=limit;thirdPartyMaxCurrent=thirdPartyLimit;
+                originalPreference=originalSetting;thirdPartyPreference=thirdPartySetting;
+                next=0;status="";
+            },()->{
+                if(starting)clearManualProtocolCurrents();
+                status=syncCoolDown();
+                readMetrics(now,compatibility(now,false),BatteryService.readBatteryLog());
+            },()->{
+                resetConnection();
+                if(hasOwnedState())forceLease.restoreJournal();
+                clearDisabledState();
+            },wake);
         }
+    }
+
+    interface ConfigIo{void run()throws IOException;}
+
+    static void applyConfiguration(boolean enable,ConfigIo prepareLease,Runnable commit,
+                                   Runnable onEnabled,ConfigIo cleanup,Runnable wake)throws IOException{
+        // Reject enable before either persisting it or exposing it to the collector.
+        if(enable)try{prepareLease.run();}
+        catch(IOException|UncheckedIOException|SecurityException failure){
+            throw new IOException("充电加速监护初始化失败，设置未更改。",failure);
+        }
+        commit.run();
+        try{
+            if(enable)onEnabled.run();
+            else try{cleanup.run();}
+            catch(IOException|UncheckedIOException|SecurityException pending){
+                // The disable was committed. Keep unresolved ownership for the collector to retry.
+            }
+        }finally{wake.run();}
     }
 
     void setTemperatureControl(boolean value)throws IOException{
@@ -380,9 +402,18 @@ final class ChargingThermal {
     }
 
     long deadline(){return next;}
-    long wakeDeadline(){return wired||currentOverride.owned()||floatVoltage.owned()?next:Long.MAX_VALUE;}
+    long wakeDeadline(){return wakeForControl||currentOverride.owned()||floatVoltage.owned()||!enabled&&coolDown.owned()?next:Long.MAX_VALUE;}
     boolean ownsFloatVoltage(){return floatVoltage.owned();}
     boolean watchesPower(){return next!=Long.MAX_VALUE;}
+    // The vendor can confirm a wired session even if Android's supply read failed.
+    boolean connectedForControl(){return enabled&&wired&&unknownConnectionChecks==0;}
+    boolean idleOffline(){return !watchesPower()||standby&&!wakeForControl;}
+    boolean duplicateOfflineEvent(){
+        synchronized(OplusVotes.class){
+            return !watchesPower()||standby&&enabled&&ready&&!needsProtection()
+                &&confirmedOffline(usbOnline(),BatteryService.readBatteryLog())&&!AccelerationVotes.hasUsbCoolDownVote();
+        }
+    }
     boolean enabled(){return enabled;}
 
     static boolean confirmedOffline(Boolean usb,Map<String,String> log){
@@ -394,6 +425,39 @@ final class ChargingThermal {
         return wired?POLL_MS:standby?STANDBY_POLL:IDLE_POLL;
     }
 
+    static Boolean connection(Boolean usb,Boolean vendor,Boolean present,boolean voltageRecovery){
+        if(Boolean.TRUE.equals(usb)||Boolean.TRUE.equals(vendor)||Boolean.TRUE.equals(present))return true;
+        if(voltageRecovery&&!Boolean.FALSE.equals(present)&&!(Boolean.FALSE.equals(usb)&&Boolean.FALSE.equals(vendor)))
+            return null;
+        if(Boolean.FALSE.equals(usb)||Boolean.FALSE.equals(vendor)||Boolean.FALSE.equals(present))return false;
+        return null;
+    }
+
+    // A missing reading is not an unplug. Only relax an unprotected stale session
+    // when power events can immediately restart control on a new connection.
+    static boolean fastCheck(boolean wired,boolean protection,boolean allowStandby,int unknownChecks){
+        return protection||wired&&(!allowStandby||unknownChecks<3);
+    }
+
+    private Boolean observeConnection(Boolean usb,Map<String,String> log){
+        Boolean vendor=PowerInputs.parseOnline(log.get("wired_online"));
+        boolean recovery=voltageResumeMv>0||voltageRestart;
+        boolean checkPresence=acceleratedThisConnection||handoffReason!=null||recovery||AccelerationVotes.thermalPauseOwned();
+        Boolean present=checkPresence&&!Boolean.TRUE.equals(usb)&&!Boolean.TRUE.equals(vendor)
+            ?PowerInputs.parseOnline(BatteryService.read(ChargingCompatibility.USB+"present")):null;
+        Boolean connected=connection(usb,vendor,present,recovery);
+        if(connected==null){
+            if(recovery)wired=true;
+            unknownConnectionChecks="1".equals(log.get("prop_status"))?0:Math.min(3,unknownConnectionChecks+1);
+        }else{
+            unknownConnectionChecks=0;
+            if(connected&&!wired&&!voltageLocked())refreshVoltages();
+            wired=connected;
+            if(!connected)resetConnection();
+        }
+        return connected;
+    }
+
     static boolean fullCheckDue(long now,long next,boolean force,boolean standby,boolean allowStandby){
         return force||now>=next||standby&&!allowStandby;
     }
@@ -403,6 +467,7 @@ final class ChargingThermal {
     }
 
     void checkIfDue(boolean powerEvent,boolean force,boolean allowStandby){
+        if(wired&&!wakeForControl&&!allowStandby)force=true;
         if(!watchesPower()||!powerEvent&&!fullCheckDue(SystemClock.elapsedRealtime(),next,force,standby,allowStandby))return;
         synchronized(OplusVotes.class){
             long now=SystemClock.elapsedRealtime();
@@ -419,33 +484,43 @@ final class ChargingThermal {
             standby=false;
             gaugeRead=false;
             try{
-                forceLease.restoreJournal();
+                // Even when compatibility or vote recovery fails, unplug must
+                // invalidate the previous connection's one-second alarm.
+                Boolean usb=null,connected=null;
                 if(enabled){
                     if(log==null)log=BatteryService.readBatteryLog();
+                    usb=usbOnline();
+                    connected=observeConnection(usb,log);
+                }
+                forceLease.restoreJournal();
+                if(enabled){
                     if(forceLease.available())floatVoltage.observe(now,log);
                     ChargingCompatibility profile=compatibility(now,false);
                     String unavailable=ready?profile.issue:availabilityIssue(now,profile,log);
                     ready=unavailable.isEmpty();
                     if(ready){
                         String issue=syncCoolDown();
-                        Boolean usb=usbOnline();
-                        control(now,profile,issue,log,usb);
+                        control(now,profile,issue,log,connected!=null);
                         standby=allowStandby&&!wired&&confirmedOffline(usb,log)&&issue.isEmpty()
                             &&coolDown.status().isEmpty()&&!needsProtection();
                     }else{
-                        try{releaseCurrents();}finally{coolDown.restore();}
+                        try{
+                            if(Boolean.FALSE.equals(connected))clearSessionState();
+                            else releaseCurrents();
+                        }finally{coolDown.restore();}
                         currentControl.reset();setCurrent=-1;targetCellMv=null;
                         status=unavailable;
                     }
                 }else clearDisabledState();
-            }catch(IOException failure){
+            }catch(IOException|UncheckedIOException|SecurityException failure){
                 try{releaseCurrents();}
-                catch(IOException cleanup){failure.addSuppressed(cleanup);}
+                catch(IOException|UncheckedIOException|SecurityException cleanup){if(cleanup!=failure)failure.addSuppressed(cleanup);}
                 currentControl.reset();setCurrent=-1;targetCellMv=null;
                 status=currentOverride.owned()?"等待解除协议电流覆盖":failure.getMessage();
             }
             finally{
-                next=enabled||hasOwnedState()?now+pollInterval(wired,standby):Long.MAX_VALUE;
+                wakeForControl=fastCheck(enabled&&wired,needsProtection(),allowStandby,unknownConnectionChecks);
+                next=enabled||hasOwnedState()?now+pollInterval(wakeForControl,standby):Long.MAX_VALUE;
                 if(voltageResumeAt>now)next=Math.min(next,voltageResumeAt);
                 if(enabled&&wired){
                     if(!gaugeRead)readGauge();
@@ -534,25 +609,12 @@ final class ChargingThermal {
         return issue;
     }
 
-    private void control(long now,ChargingCompatibility profile,String coolDownIssue,Map<String,String> log,Boolean usb)throws IOException{
+    private void control(long now,ChargingCompatibility profile,String coolDownIssue,Map<String,String> log,boolean known)throws IOException{
         setCurrent=-1;targetCellMv=null;
         batteryCurrent=Double.NaN;
         batteryPower=Double.NaN;
-        Boolean vendor=PowerInputs.parseOnline(log.get("wired_online"));
-        boolean online=Boolean.TRUE.equals(usb)||Boolean.TRUE.equals(vendor);
-        boolean voltageRecovery=voltageResumeMv>0||voltageRestart;
-        boolean checkPresence=acceleratedThisConnection||handoffReason!=null||voltageRecovery||AccelerationVotes.thermalPauseOwned();
-        Boolean present=!online&&checkPresence?PowerInputs.parseOnline(BatteryService.read(ChargingCompatibility.USB+"present")):null;
-        boolean connected=online||Boolean.TRUE.equals(present);
-        boolean known=connected||Boolean.FALSE.equals(usb)||Boolean.FALSE.equals(vendor)||Boolean.FALSE.equals(present);
-        if(voltageRecovery&&!connected&&!Boolean.FALSE.equals(present)&&!(Boolean.FALSE.equals(usb)&&Boolean.FALSE.equals(vendor))){
-            wired=true;
-            known=false;
-        }
-        if(connected&&!wired&&!voltageLocked())refreshVoltages();
-        if(known)wired=connected;
         if(!wired){
-            if(known){resetConnection();clearSessionState();}
+            if(known)clearSessionState();
             else{releaseOverride();currentControl.reset();}
             readMetrics(now,profile,log);
             status=known?"等待连接充电器":"暂未读到有线连接状态";
@@ -847,6 +909,8 @@ final class ChargingThermal {
     }
 
     private void clearDisabledState()throws IOException{
+        wired=false;
+        unknownConnectionChecks=0;
         floatVoltage.reset();
         try{clearSessionState();}
         finally{coolDown.restore();}

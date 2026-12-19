@@ -172,7 +172,7 @@ private fun Front.general(data:JSONObject){
     }
     body.group(16) {
         setting(14);space(10);setting(2)
-        label("根据电池实际能量和容量填写",12,muted,gap=8)
+        label("根据电池实际能量和容量填写，仅影响图表显示",12,muted,gap=8)
         space(18);pair("默认电压量程",4)
         space(18);pair("默认温度量程",6)
         label("超出默认量程后自动扩展",12,muted,gap=8)
@@ -184,7 +184,12 @@ private fun Front.general(data:JSONObject){
             }
         }
         renderExtrema()
-        space(10);line();space(8)
+    }
+    body.group(12) {
+        toggle("首页使用时间仅显示本次放电",homeDischargeOnly){enabled->
+            changeSettings({saveHomeDischargeOnly(enabled)}){reload()}
+        }
+        space(8)
         val cells=listOf("单电芯","双电芯")
         val current=data.getInt("cellCount")-1
         val allowReselect=data.optInt("confirmedCellCount")==0
@@ -196,16 +201,17 @@ private fun Front.general(data:JSONObject){
         space(6)
         if(current==1){
             toggle("双电芯电流倍增",data.optBoolean("doubleCellCurrent",true)){write("set_double_cell_current "+it.bit)}
+            label("默认开启，关闭后电流减半显示，功率不变",12,muted,gap=6)
         }else if(current==0){
             toggle("充电电流减半显示",data.optBoolean("halfChargeCurrent")){write("set_half_charge_current "+it.bit)}
+            label("默认关闭，开启后电流减半显示，功率不变",12,muted,gap=6)
         }
-    }
-    body.put(box(),gap=10).apply {
+        space(12)
         fun pair(left:String,right:String,a:()->Unit,b:()->Unit){
             row {
                 for((title,action) in listOf(left to a,right to b)){
-                    if(childCount!=0)put(Space(app),1,9)
-                    val button=action(title,size=15,click=action).apply{
+                    if(childCount!=0)put(Space(app),1,8)
+                    val button=action(title,size=13,click=action).apply{
                         background=outline(surface,10,hair)
                         if(title=="清除所有数据")setTextColor(danger)
                     }
@@ -213,12 +219,12 @@ private fun Front.general(data:JSONObject){
                         val tone=if(dark)color("8AB4FF") else color("2762C4")
                         button.setTextColor(tone)
                         button.setPadding(dp(25),button.paddingTop,dp(25),button.paddingBottom)
-                        val frame=put(FrameLayout(app),41,0,1f)
+                        val frame=put(FrameLayout(app),36,0,1f)
                         frame.addView(button,-1,-1)
                         frame.addView(LinkIcon(this@general,tone),FrameLayout.LayoutParams(dp(14),dp(14),Gravity.TOP or Gravity.END).apply{
-                            marginEnd=dp(10);topMargin=dp(9)
+                            marginEnd=dp(8);topMargin=dp(8)
                         })
-                    }else put(button,41,0,1f)
+                    }else put(button,36,0,1f)
                 }
             }
         }
@@ -230,11 +236,12 @@ private fun Front.general(data:JSONObject){
                     if(data.optBoolean("fastEnabled"))api("set_fast 0")
                     if(!data.optBoolean("recordingEnabled"))api("set_recording 1")
                     saveChartExtrema(true)
+                    saveHomeDischargeOnly(false)
                 }){theme(null)}
             }
         }
-        space(9);pair("备份","读取备份",{app.dataTransfer.backup()}){app.dataTransfer.restore()}
-        space(9);pair("清除所有数据","GitHub 主页",{app.askClearAllData(1)}){
+        space(7);pair("备份","读取备份",{app.dataTransfer.backup()}){app.dataTransfer.restore()}
+        space(7);pair("清除所有数据","GitHub 主页",{app.askClearAllData(1)}){
             runCatching{app.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse("https://github.com/AstriaFR/ACol-Battery")))}.onFailure {message("无法打开浏览器")}
         }
     }

@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include <jni.h>
 #include <sys/timerfd.h>
+#include <sys/select.h>
 #include <sys/socket.h>
 #include <sys/eventfd.h>
 #include <sys/inotify.h>
@@ -18,10 +19,13 @@
 
 enum {
     WAIT_TIMER=1, WAIT_POWER=2, WAIT_SIGNAL=4, WAIT_MODULE=8, WAIT_SUPPLIES_CHANGED=16,
-    WAIT_POWER_LOST=32, WAIT_SIGNAL_LOST=64, WAIT_MODULE_LOST=128, WAIT_ALARM_LOST=256, WAIT_TIMER_LOST=512
+    WAIT_POWER_LOST=32, WAIT_SIGNAL_LOST=64, WAIT_MODULE_LOST=128, WAIT_ALARM_LOST=256, WAIT_TIMER_LOST=512,
+    WAIT_INPUT_ACTIVE=1024, WAIT_POLL_FAILED=2048
 };
 
 static int timer=-1, alarm_fd=-1, events=-1, notify=-1, module_events=-1, wake_hold=0;
+// The sampler owns the lock. Keep capability reporting independent of ownership.
+static int held=0;
 static pthread_mutex_t notify_lock=PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t error_lock=PTHREAD_MUTEX_INITIALIZER;
 static char wait_errors[4096];
@@ -40,8 +44,19 @@ static int write_node(const char *path,const char *value) {
     size_t n=strlen(value);ssize_t written=write(fd,value,n);int saved=written<0?errno:EIO;int ok=written==(ssize_t)n;
     close(fd);if(!ok)errno=saved;return ok;
 }
-static void hold(void) {
-    wake_hold=write_node("/sys/power/wake_lock","aco_battery_app 10000000000");
+static void hold(int64_t quiet_at) {
+    int64_t duration=10000000000LL;
+    if(quiet_at!=INT64_MAX){
+        struct timespec now;
+        if(clock_gettime(CLOCK_BOOTTIME,&now)<0)return;
+        int64_t left=(quiet_at/1000-now.tv_sec)*1000000000LL+(quiet_at%1000)*1000000-now.tv_nsec;
+        if(left<=0)return;
+        if(left<duration)duration=left;
+    }
+    char value[64];
+    snprintf(value,sizeof(value),"aco_battery_app %lld",(long long)duration);
+    wake_hold=write_node("/sys/power/wake_lock",value);
+    if(wake_hold)held=1;
 }
 JNIEXPORT jint JNICALL Java_cn_astriafr_acobattery_daemon_Main_waitCapabilities(JNIEnv *env,jclass cls) {
     (void)env;(void)cls;
@@ -50,7 +65,7 @@ JNIEXPORT jint JNICALL Java_cn_astriafr_acobattery_daemon_Main_waitCapabilities(
     pthread_mutex_unlock(&notify_lock);
     return (alarm_fd>=0?1:0)|(events>=0?2:0)|(wake_hold?4:0)|(timer>=0||alarm_fd>=0?8:0)|(has_notify?16:0);
 }
-JNIEXPORT jint JNICALL Java_cn_astriafr_acobattery_daemon_Main_initWait(JNIEnv *env,jclass cls) {
+JNIEXPORT jint JNICALL Java_cn_astriafr_acobattery_daemon_Main_initWait(JNIEnv *env,jclass cls,jboolean allow_hold) {
     (void)env;(void)cls;
     pthread_mutex_lock(&error_lock);
     wait_errors[0]=0;
@@ -66,7 +81,7 @@ JNIEXPORT jint JNICALL Java_cn_astriafr_acobattery_daemon_Main_initWait(JNIEnv *
     if(timer<0)wait_error("timerfd_create(CLOCK_BOOTTIME)",errno);
     alarm_fd=timerfd_create(CLOCK_BOOTTIME_ALARM,TFD_CLOEXEC|TFD_NONBLOCK);
     if(alarm_fd<0)wait_error("timerfd_create(CLOCK_BOOTTIME_ALARM)",errno);
-    else {
+    else if(allow_hold){
         // Verify CAP_WAKE_ALARM without leaving an alarm armed during initialization.
         struct itimerspec test={.it_value={.tv_sec=60}},disarmed={0};
         if(timerfd_settime(alarm_fd,0,&test,NULL)<0||timerfd_settime(alarm_fd,0,&disarmed,NULL)<0){
@@ -85,8 +100,10 @@ JNIEXPORT jint JNICALL Java_cn_astriafr_acobattery_daemon_Main_initWait(JNIEnv *
         struct sockaddr_nl address={0};address.nl_family=AF_NETLINK;address.nl_pid=getpid();address.nl_groups=1;
         if(bind(events,(struct sockaddr*)&address,sizeof(address))<0){wait_error("bind(NETLINK_KOBJECT_UEVENT)",errno);close(events);events=-1;}
     }
-    hold();
-    if(!wake_hold)wait_error("write(/sys/power/wake_lock)",errno);
+    if(allow_hold){
+        hold(INT64_MAX);
+        if(!wake_hold)wait_error("write(/sys/power/wake_lock)",errno);
+    }
     return Java_cn_astriafr_acobattery_daemon_Main_waitCapabilities(env,cls);
 }
 JNIEXPORT jstring JNICALL Java_cn_astriafr_acobattery_daemon_Main_waitDiagnostics(JNIEnv *env,jclass cls) {
@@ -119,7 +136,11 @@ JNIEXPORT jboolean JNICALL Java_cn_astriafr_acobattery_daemon_Main_watchModule(J
     return module_events>=0?JNI_TRUE:JNI_FALSE;
 }
 JNIEXPORT void JNICALL Java_cn_astriafr_acobattery_daemon_Main_releaseWait(JNIEnv *env,jclass cls) {
-    (void)env;(void)cls;write_node("/sys/power/wake_unlock","aco_battery_app");
+    (void)env;(void)cls;
+    if(held&&write_node("/sys/power/wake_unlock","aco_battery_app"))held=0;
+}
+JNIEXPORT void JNICALL Java_cn_astriafr_acobattery_daemon_Main_holdWait(JNIEnv *env,jclass cls,jlong quiet_at) {
+    (void)env;(void)cls;hold(quiet_at);
 }
 static void disable_fd(int *fd) {
     close(*fd);
@@ -148,7 +169,7 @@ static int remaining_timeout(int64_t deadline) {
 }
 
 static int power_event(const char *message,size_t length) {
-    int power=0,topology=0;
+    int power=0,topology=0,active=0;
     for(size_t i=0;i<length;){
         const char *field=message+i;
         size_t size=strnlen(field,length-i);
@@ -156,9 +177,11 @@ static int power_event(const char *message,size_t length) {
         if(!strcmp(field,"SUBSYSTEM=power_supply")||!strcmp(field,"SUBSYSTEM=oplus_chg")||
             (!strncmp(field,"DEVPATH=",8)&&(strstr(field,"/power_supply/")||strstr(field,"/oplus_chg/"))))power=1;
         if(!strcmp(field,"ACTION=add")||!strcmp(field,"ACTION=remove")||!strcmp(field,"ACTION=move"))topology=1;
+        if((!strncmp(field,"POWER_SUPPLY_ONLINE=",20)&&strcmp(field+20,"0"))||
+           !strcmp(field,"POWER_SUPPLY_STATUS=Charging")||!strcmp(field,"POWER_SUPPLY_STATUS=Full"))active=1;
         i+=size+1;
     }
-    return power?(WAIT_POWER|(topology?WAIT_SUPPLIES_CHANGED:0)):0;
+    return power?(WAIT_POWER|(topology?WAIT_SUPPLIES_CHANGED:0)|(active?WAIT_INPUT_ACTIVE:0)):0;
 }
 
 static int power_events(short ready) {
@@ -221,19 +244,59 @@ static int consume_counter(int *fd,short ready,int event,int lost) {
     return 0;
 }
 
-JNIEXPORT jint JNICALL Java_cn_astriafr_acobattery_daemon_Main_waitEvent(JNIEnv *env,jclass cls,jlong due,jlong wake_due,jboolean watch_power) {
+// Keep the armed alarm, power events and stop signal usable if poll fails.
+// Never pass a large descriptor to FD_SET. Java backs off if both waits fail.
+static int select_events(struct pollfd *fds,size_t count,int timeout_ms) {
+    int highest=-1;
+    fd_set reads;
+    FD_ZERO(&reads);
+    for(size_t i=0;i<count;i++){
+        int fd=fds[i].fd;
+        fds[i].revents=0;
+        if(fd<0)continue;
+        if(fd>=FD_SETSIZE){errno=EINVAL;return -1;}
+        FD_SET(fd,&reads);
+        if(fd>highest)highest=fd;
+    }
+    if(highest<0&&timeout_ms<0){errno=EBADF;return -1;}
+    struct timeval timeout={.tv_sec=timeout_ms/1000,.tv_usec=(timeout_ms%1000)*1000};
+    int n=select(highest+1,&reads,NULL,NULL,timeout_ms<0?NULL:&timeout);
+    if(n>0)for(size_t i=0;i<count;i++)
+        if(fds[i].fd>=0&&FD_ISSET(fds[i].fd,&reads))fds[i].revents=POLLIN;
+    return n;
+}
+
+JNIEXPORT jint JNICALL Java_cn_astriafr_acobattery_daemon_Main_waitEvent(JNIEnv *env,jclass cls,jlong due,jlong wake_due,jlong quiet_at,jlong discharge_due,jboolean watch_power,jboolean probe_offline,jboolean skip_poll) {
     (void)env;(void)cls;
+    // Filter before arming, even when the screen has only just turned off.
+    // No alarm is needed at the cutoff itself. Other work uses CLOCK_BOOTTIME.
+    if(quiet_at!=INT64_MAX&&(wake_due>=quiet_at||remaining_timeout(quiet_at)==0)){
+        if(wake_due<due)due=wake_due;
+        wake_due=discharge_due;
+    }
     int result=arm_timer(&alarm_fd,wake_due,WAIT_ALARM_LOST);
     int64_t normal_due=due<wake_due?due:alarm_fd>=0?INT64_MAX:wake_due;
     result|=arm_timer(&timer,normal_due,WAIT_TIMER_LOST);
-    if(result){hold();return result;}
+    if(result){hold(quiet_at);return result;}
     struct pollfd fds[]={{timer,POLLIN,0},{alarm_fd,POLLIN,0},{watch_power?events:-1,POLLIN,0},{notify,POLLIN,0},{module_events,POLLIN,0}};
+    int fallback=skip_poll,failed=0;
+    const size_t count=sizeof(fds)/sizeof(fds[0]);
     for(;;){
-        int n=poll(fds,sizeof(fds)/sizeof(fds[0]),timer>=0?-1:remaining_timeout(normal_due));
-        if(n<0){if(errno==EINTR)continue;hold();return -1;}
-        if(n==0){hold();return WAIT_TIMER;}
-        result=consume_counter(&timer,fds[0].revents,WAIT_TIMER,WAIT_TIMER_LOST)|
-            consume_counter(&alarm_fd,fds[1].revents,WAIT_TIMER,WAIT_ALARM_LOST);
+        int timeout=timer>=0?-1:remaining_timeout(normal_due);
+        int n=fallback?select_events(fds,count,timeout):poll(fds,count,timeout);
+        if(n<0){
+            if(errno==EINTR)continue;
+            if(fallback){
+                arm_timer(&alarm_fd,INT64_MAX,WAIT_ALARM_LOST);
+                return -1;
+            }
+            fallback=1;
+            failed=WAIT_POLL_FAILED;
+            continue;
+        }
+        if(n==0){hold(quiet_at);return WAIT_TIMER|failed;}
+        int alarm_result=consume_counter(&alarm_fd,fds[1].revents,WAIT_TIMER,WAIT_ALARM_LOST);
+        result=consume_counter(&timer,fds[0].revents,WAIT_TIMER,WAIT_TIMER_LOST)|alarm_result;
         result|=power_events(fds[2].revents);
         if(fds[3].revents){
             pthread_mutex_lock(&notify_lock);
@@ -241,6 +304,13 @@ JNIEXPORT jint JNICALL Java_cn_astriafr_acobattery_daemon_Main_waitEvent(JNIEnv 
             pthread_mutex_unlock(&notify_lock);
         }
         result|=module_changes(fds[4].revents);
-        if(result){hold();return result;}
+        if(result){
+            // A pending discharge alarm alone does not authorize a lock for
+            // a different event. Require an actual expiry on the alarm fd.
+            if((alarm_result&WAIT_TIMER)&&wake_due==discharge_due&&discharge_due!=INT64_MAX)
+                hold(INT64_MAX);
+            else if(!probe_offline||result!=WAIT_POWER)hold(quiet_at);
+            return result|failed;
+        }
     }
 }

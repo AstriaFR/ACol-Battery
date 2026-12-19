@@ -39,22 +39,17 @@ final class ChargingCurrentControl {
     private boolean coldStarting,limitedRise,startupRamp,halfStartupRise;
 
     enum Stage {
-        // mV below the adapter limit: startup pair, normal trio, raised trio.
-        PRIMARY (150,100, 50,35,20, 40,25,15),
-        HIGH_SOC(120, 80, 40,25,15, 30,15,10);
+        // mV below the adapter limit: startup pair, target, rapid. Raised primary shares the high-SOC control offsets.
+        PRIMARY (150,100, 40,25),
+        HIGH_SOC(120, 80, 30,15);
 
-        final int halfRiseOffset,rampEndOffset,targetOffset,rapidOffset,strongOffset;
-        final int raisedTargetOffset,raisedRapidOffset,raisedStrongOffset;
+        final int halfRiseOffset,rampEndOffset,targetOffset,rapidOffset;
 
-        Stage(int halfRise,int rampEnd,int target,int rapid,int strong,int raisedTarget,int raisedRapid,int raisedStrong){
+        Stage(int halfRise,int rampEnd,int target,int rapid){
             halfRiseOffset=halfRise;
             rampEndOffset=rampEnd;
             targetOffset=target;
             rapidOffset=rapid;
-            strongOffset=strong;
-            raisedTargetOffset=raisedTarget;
-            raisedRapidOffset=raisedRapid;
-            raisedStrongOffset=raisedStrong;
         }
 
         static Stage fromPercentage(double percentage,int highSocPercent){
@@ -63,7 +58,7 @@ final class ChargingCurrentControl {
     }
 
     static final class VoltageLimits {
-        final int halfRiseMv,rampEndMv,targetMv,rapidMv,strongMv,pauseMv;
+        final int halfRiseMv,rampEndMv,targetMv,rapidMv,pauseMv;
         final Stage stage;
         final boolean raised;
 
@@ -73,12 +68,12 @@ final class ChargingCurrentControl {
 
         VoltageLimits(int limitMv,Stage stage,boolean raised){
             this.stage=stage;
-            this.raised=raised;
+            this.raised=raised&&stage==Stage.PRIMARY;
+            Stage profile=this.raised?Stage.HIGH_SOC:stage;
             halfRiseMv=limitMv-stage.halfRiseOffset;
             rampEndMv=limitMv-stage.rampEndOffset;
-            targetMv=limitMv-(raised?stage.raisedTargetOffset:stage.targetOffset);
-            rapidMv=limitMv-(raised?stage.raisedRapidOffset:stage.rapidOffset);
-            strongMv=limitMv-(raised?stage.raisedStrongOffset:stage.strongOffset);
+            targetMv=limitMv-profile.targetOffset;
+            rapidMv=limitMv-profile.rapidOffset;
             pauseMv=limitMv;
         }
 
@@ -105,7 +100,8 @@ final class ChargingCurrentControl {
             if(now<observedAt||now>=holdUntil)reset();
             else roomSince=-1;
         }
-        if(voltageRaised&&!limits.raised)limits=new VoltageLimits(limits.pauseMv,limits.stage,true);
+        if(limits.stage==Stage.HIGH_SOC)voltageLimitedSince=-1;
+        if(voltageRaised&&limits.stage==Stage.PRIMARY&&!limits.raised)limits=new VoltageLimits(limits.pauseMv,limits.stage,true);
         // A different stage/adapter target must earn its own stable voltage headroom before rising.
         if(voltageLimits!=null&&voltageLimits.targetMv!=limits.targetMv)roomSince=-1;
         if(voltageLimits!=null&&voltageLimits.halfRiseMv!=limits.halfRiseMv)halfStartupRise=false;
@@ -217,7 +213,7 @@ final class ChargingCurrentControl {
     void applied(Decision plan,long appliedAt){
         // Only count successful voltage-controlled intervals. The raised profile lasts until unplug.
         if(voltageLimits.raised)voltageRaised=true;
-        if(voltageRaised||!plan.voltageLimited||!voltage.known())voltageLimitedSince=-1;
+        if(voltageLimits.stage!=Stage.PRIMARY||voltageRaised||!plan.voltageLimited||!voltage.known())voltageLimitedSince=-1;
         else if(voltageLimitedSince<0)voltageLimitedSince=appliedAt;
         if(plan.startHold)holdUntil=appliedAt+COLD_START_HOLD_MS;
         if(plan.appliedBand==Band.FIXED)session.firstFixed=false;
@@ -230,7 +226,7 @@ final class ChargingCurrentControl {
     private enum VoltageBand {
         FAST_RISE(FINE_CURRENT_STEP,1,1000), RISE(FINE_CURRENT_STEP,2,400), FINE_RISE(FINE_CURRENT_STEP,6,FINE_CURRENT_STEP),
         HOLD(0,6,0), FINE_TRIM(-FINE_CURRENT_STEP,6,0), TRIM(-FINE_CURRENT_STEP,1,0),
-        RAPID(-600,1,0), STRONG(-1200,1,0);
+        RAPID(-600,1,0);
 
         final int step,fixedRecoveryLimit;
         final long interval;
@@ -245,8 +241,7 @@ final class ChargingCurrentControl {
 
     private VoltageBand voltageBand(){
         if(!voltage.known())return VoltageBand.HOLD;
-        // Measured voltage triggers both rapid reductions. Use the forecast for normal feedback.
-        if(voltage.raw>=voltageLimits.strongMv)return VoltageBand.STRONG;
+        // Measured voltage triggers rapid reduction. Use the forecast for normal feedback.
         if(voltage.raw>=voltageLimits.rapidMv)return VoltageBand.RAPID;
         int targetMv=voltageLimits.targetMv;
         double predicted=voltage.forecast();
@@ -298,7 +293,7 @@ final class ChargingCurrentControl {
         Decision plan=regulate(now,maximum,effective,owned,restarting,stage,band,cool,feedback);
         // Check which limit actually won before switching. Reuse this sample's thermal decision
         // and commit just one current step, even on the boundary poll.
-        if(plan.voltageLimited&&voltageLimitedSince>=0&&now-voltageLimitedSince>=VOLTAGE_CONTROL_MS){
+        if(stage==Stage.PRIMARY&&plan.voltageLimited&&voltageLimitedSince>=0&&now-voltageLimitedSince>=VOLTAGE_CONTROL_MS){
             voltageLimits=new VoltageLimits(voltageLimits.pauseMv,stage,true);
             roomSince=-1;
             feedback=voltageBand();

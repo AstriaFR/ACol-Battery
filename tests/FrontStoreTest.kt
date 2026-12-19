@@ -80,10 +80,51 @@ object FrontStoreTest {
                 check(month.usage.apps.single().ms==480000L&&month.complete==listOf(0,1))
                 val yesterday=d.plusDays(1)
                 check(db.collect(zone,yesterday) {
-                    row().put("dayStart",end).put("dayEnd",today.wall(zone)).put("from",end).put("through",today.wall(zone)).put("hours",hours(500L))
+                    row().put("dayStart",end).put("dayEnd",today.wall(zone)).put("from",end).put("through",today.wall(zone)).put("hours",hours(500L)).put("startupScreenRecovered",false)
                 })
                 check(!db.collect(zone,yesterday){error("reread")})
                 check(db.usage(zone,yesterday,1).apps.single().ms==500L)
+                // An old checkpoint with full coverage can still have frozen screen time.
+                val partial=d.minusDays(3)
+                val midnight=partial.wall(zone)
+                val until=midnight+4*3600000L
+                fun segment(from:Long,to:Long,ms:Long,state:String):JSONObject {
+                    val entries=hours(ms)
+                    repeat(24){ h->
+                        val left=midnight+h*3600000L
+                        entries.getJSONObject(h).put("coveredMs",(minOf(to,left+3600000L)-maxOf(left,from)).coerceAtLeast(0))
+                    }
+                    return row().put("dayStart",midnight).put("dayEnd",partial.plusDays(1).wall(zone))
+                        .put("hours",entries).put("state",state).put("from",from).put("through",to).put("startupScreenRecovered",false)
+                }
+                db.importRow("days",segment(midnight,until,100,"old"))
+                val repaired=segment(midnight,until,500,"awake").put("startupScreenRecovered",true)
+                check(runCatching {
+                    db.collect(zone,partial){cmd->
+                        if(cmd=="daily_usage $midnight $until 0")repaired else error("interrupted")
+                    }
+                }.isFailure)
+                check(db.usage(zone,partial,1).bars.sum()==100L)
+                val finish=partial.plusDays(1).wall(zone)
+                check(db.collect(zone,partial){cmd->
+                    when(cmd){
+                        "daily_usage $midnight $until 0" -> repaired
+                        "daily_usage $until $finish awake" -> segment(until,finish,0,"next")
+                        else -> error(cmd)
+                    }
+                })
+                check(db.usage(zone,partial,1).bars.sum()==500L&&db.usage(zone,partial,1).apps.single().ms==500L)
+                check(!db.collect(zone,partial){error("already repaired")})
+                check(!db.collect(zone,d.minusDays(1)){
+                    row().put("dayStart",d.minusDays(1).wall(zone)).put("dayEnd",start).put("from",d.minusDays(1).wall(zone))
+                        .put("through",start).put("hours",hours(40000)).put("startupScreenRecovered",true)
+                })
+                check(db.usage(zone,d.minusDays(1),1).bars.sum()==60000L)
+                check(!db.collect(zone,d.minusDays(1)){error("repeated incomplete replay")})
+                check(!db.collect(zone,d){
+                    row().put("dayEnd",end).put("from",start).put("hours",hours(1200000)).put("startupScreenRecovered",false)
+                })
+                check(db.usage(zone,d,1).bars.sum()==900000L)
                 db.delete(zone,d,yesterday)
                 check(db.usage(zone,d,1).deleted&&db.usage(zone,d,1).apps.isEmpty())
                 check(!db.collect(zone,d){error("deleted day resurrected")})

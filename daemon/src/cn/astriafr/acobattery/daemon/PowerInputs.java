@@ -41,6 +41,15 @@ final class PowerInputs {
         if("0".equals(value))return false;
         return "1".equals(value)||"2".equals(value)?Boolean.TRUE:null;
     }
+    // Fast path before acquiring the suspend blocker. Never use a cached
+    // Android fallback, and require every external supply to agree.
+    synchronized boolean allOffline(){
+        if(nextScan==0||System.nanoTime()>=nextScan)discover();
+        for(File supply:supplies){
+            if(!"0".equals(value(new File(supply,"online"),null)))return false;
+        }
+        return !supplies.isEmpty();
+    }
     synchronized Result online(Supplier<Boolean> fallback){
         return resolve(()->{Boolean value=fallback==null?null:fallback.get();return value==null?Result.unknown("系统回退未返回有效连接状态"):new Result(value,true);});
     }

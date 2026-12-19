@@ -63,17 +63,23 @@ public final class SamplingTest {
         AtomicBoolean denied=new AtomicBoolean();AtomicInteger displayReads=new AtomicInteger(),failures=new AtomicInteger();
         ScreenState state=new ScreenState(sampling,()->{if(denied.get())throw new SecurityException();return power.get();},()->{displayReads.incrementAndGet();return display.get();},error->failures.incrementAndGet());
         check(!state.refresh(100,true)&&state.known&&!sampling.interactive&&displayReads.get()==0&&!sampling.takeScreenSample());
+        check(state.quietAt(false)==0&&state.quietAt(true)==Long.MAX_VALUE);
+        check(!state.needsPoll(100,state.quietAt(false)));
         check(sampling.interval(0)==900000&&!state.refresh(5100,false)&&state.changedAt==100);
         denied.set(true);check(state.refresh(10100,false)&&sampling.interactive&&sampling.takeScreenSample());
+        check(state.quietAt(false)==Long.MAX_VALUE);
         check(sampling.next==10100&&sampling.interval(0)==180000&&state.source.equals("display")&&failures.get()==1);
         check(state.accept(false,15100,false,"broadcast")&&!sampling.interactive);sampling.takeScreenSample();
         long offAt=state.changedAt;
         check(!state.accept(false,20100,false,"broadcast")&&state.changedAt==offAt);
+        check(state.quietAt(false)==75100&&state.quietAt(true)==Long.MAX_VALUE&&state.quietAt(false)==75100);
         display.set(null);check(!state.refresh(25100,false)&&!state.available&&state.known&&!sampling.interactive&&state.changedAt==offAt&&!sampling.takeScreenSample());
         denied.set(false);power.set(false);check(!state.refresh(30100,false)&&state.available&&state.changedAt==offAt);
         sampling.fastMs=10000;
-        for(long time=35100;time<offAt+600000;time+=5000){check(!state.refresh(time,false)&&state.changedAt==offAt&&sampling.interval(0)==10000);}
+        check(state.needsPoll(35100,state.quietAt(false)));
+        check(!state.needsPoll(offAt+600000,state.quietAt(false))&&state.needsPoll(offAt+600000,state.quietAt(true)));
         check(state.accept(true,offAt+600000,false,"broadcast")&&sampling.interactive&&sampling.next==offAt+600000);
+        check(state.needsPoll(offAt+600000,state.quietAt(false)));
         Core.Sampling unknownSampling=new Core.Sampling();ScreenState unknown=new ScreenState(unknownSampling,()->null,()->null,error->{});
         check(!unknown.refresh(0,true)&&!unknown.known&&unknown.accept(true,5000,false,"broadcast")&&unknownSampling.takeScreenSample()&&unknownSampling.next==5000);
     }
@@ -202,15 +208,19 @@ public final class SamplingTest {
             Files.write(node,"1".getBytes(StandardCharsets.UTF_8));normal=inputs.online(()->{calls.incrementAndGet();return false;});
             check(normal.online&&!normal.systemFallback&&calls.get()==0);
             Files.write(node,"unknown".getBytes(StandardCharsets.UTF_8));
+            check(!inputs.allOffline());
             PowerInputs.Result fallback=inputs.online(()->{calls.incrementAndGet();return true;});check(fallback.online&&fallback.systemFallback);
             fallback=inputs.online(()->false);check(!fallback.online&&fallback.systemFallback);
             check(!inputs.online(()->null).known);
             Files.write(node,"2".getBytes(StandardCharsets.UTF_8));normal=inputs.online(()->{throw new AssertionError("PPS fell back");});check(normal.known&&normal.online&&!normal.systemFallback);
+            check(!inputs.allOffline());
             Files.write(node,"3".getBytes(StandardCharsets.UTF_8));check(!inputs.online(()->null).known);
             PowerInputs.Result unknown=inputs.resolve(()->{throw new SecurityException("denied");});check(!unknown.known&&unknown.diagnostics.contains("denied"));
             Path wireless=Files.createDirectory(root.resolve("wireless"));Files.write(wireless.resolve("scope"),"Device".getBytes(StandardCharsets.UTF_8));Files.write(wireless.resolve("online"),"1".getBytes(StandardCharsets.UTF_8));inputs.invalidate();
             Files.write(node,"0".getBytes(StandardCharsets.UTF_8));check(!inputs.online(()->true).online);
+            check(inputs.allOffline());
             Files.delete(node);fallback=inputs.online(()->true);check(fallback.online&&fallback.systemFallback);
+            check(!inputs.allOffline());
         }finally{try(java.util.stream.Stream<Path> files=Files.walk(root)){for(Path file:(Iterable<Path>)files.sorted(java.util.Comparator.reverseOrder())::iterator)Files.delete(file);}}
     }
 
@@ -250,6 +260,12 @@ public final class SamplingTest {
         schedule.screen(true,430*minute);check(schedule.deadline==450*minute);
         schedule.screen(false,450*minute);schedule.schedule(460*minute,0);check(schedule.deadline==Long.MAX_VALUE);
         schedule.screen(true,470*minute);check(schedule.deadline==470*minute);
+        for(int i=0;i<=5;i++)schedule.failed((470+i)*minute);
+        schedule.screen(false,476*minute);
+        check(!schedule.due(536*minute));
+        schedule.screen(true,500*minute);
+        schedule.schedule(501*minute,0);
+        check(!schedule.due(534*minute)&&schedule.due(535*minute));
     }
 
     static void chargingHandshake()throws Exception{
@@ -484,16 +500,6 @@ public final class SamplingTest {
         check(Double.isNaN(GameMetrics.selected(restored.battery,GameMetrics.WATTS,9)));
         try{new GameMetrics(128,0);throw new AssertionError("Unknown battery metric accepted");}catch(IllegalArgumentException expected){}
 
-        long awake=Core.Sampling.powerRetryDelay(true,0),asleep=Core.Sampling.powerRetryDelay(false,0);
-        check(awake==asleep);
-        for(int failure=1;failure<=30;failure++){
-            long delay=Core.Sampling.powerRetryDelay(false,failure);
-            check(delay>=asleep&&Core.Sampling.powerRetryDelay(true,failure)==awake);
-            if(failure==1)check(delay>asleep);
-            asleep=delay;
-        }
-        check(asleep==Core.Sampling.powerRetryDelay(false,31));
-
         check(PerformanceCollector.temperatureCelsius("-12000\n",true)==-12&&PerformanceCollector.temperatureCelsius("900",true)==0.9);
         check(PerformanceCollector.temperatureCelsius("-8",false)==-8&&PerformanceCollector.temperatureCelsius("48000",false)==48);
         check(Double.isNaN(PerformanceCollector.temperatureCelsius("unavailable",true)));
@@ -548,7 +554,39 @@ public final class SamplingTest {
         }
     }
 
+    static void powerRetries(){
+        for(boolean interactive:new boolean[]{false,true}){
+            RetryGate power=new RetryGate();
+            long now=0;
+            for(long delay:new long[]{5000,10000,20000,40000,80000}){
+                long next=power.powerFailed(now,interactive,5000);
+                check(next-now==(interactive?5000:delay)&&!power.hourly());
+                now=next;
+            }
+            for(int i=0;i<3;i++){
+                long next=power.powerFailed(now,interactive,5000);
+                check(next-now==3600000L&&power.deadline(false)==Long.MAX_VALUE);
+                check(!power.ready(next-1,true)&&!power.ready(next+1,false)&&power.ready(next,true));
+                now=next;
+            }
+            power.reset();
+            check(power.powerFailed(now,false,1000)==now+5000);
+        }
+    }
+
     static void chargingStandby(){
+        check(ChargingThermal.connection(null,null,null,false)==null);
+        check(Boolean.TRUE.equals(ChargingThermal.connection(false,true,null,false)));
+        check(Boolean.TRUE.equals(ChargingThermal.connection(false,false,true,true)));
+        check(Boolean.FALSE.equals(ChargingThermal.connection(false,false,null,false)));
+        check(ChargingThermal.connection(false,null,null,true)==null);
+        check(Boolean.FALSE.equals(ChargingThermal.connection(false,null,false,true)));
+        check(!ChargingThermal.fastCheck(false,false,true,0));
+        check(ChargingThermal.fastCheck(true,false,true,2));
+        check(!ChargingThermal.fastCheck(true,false,true,3));
+        check(ChargingThermal.fastCheck(true,false,false,3));
+        check(ChargingThermal.fastCheck(false,true,true,3));
+        check(ChargingThermal.fastCheck(true,true,true,3));
         check(ChargingThermal.readingDelay(1000,true,true)==0); // completed sample
         check(ChargingThermal.readingDelay(300,true,true)==0); // event between samples
         check(ChargingThermal.readingDelay(25,true,true)==75); // burst
@@ -584,7 +622,7 @@ public final class SamplingTest {
     }
 
     public static void main(String[] args)throws Exception{
-        chargingStandby();
+        powerRetries();chargingStandby();
         monitorSize();monitorTint();
         reuseGameCharge();chargeTail();electricalTail();resumeAfterTail();optionalChargingLog();
         screenFallback();powerInputFallback();systemPowerFallback();usageCaptureCadence();

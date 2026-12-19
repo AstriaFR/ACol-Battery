@@ -26,7 +26,6 @@ final class RecordNotification {
     private static final long MIN_INTERVAL_MS=30_000, RECENT_MS=30*60_000;
     private static final long CANCEL_RETRY_MS=2_000;
     private static final long RESTORE_DELAY_MS=350;
-    private static final int CANCEL_ATTEMPTS=3;
     private static final int INVALID_READING=4;
     private static final int INVALID_INTERVAL=1|2|INVALID_READING|8|Core.REBOOT_GAP|Core.DISCHARGE_REBASE;
     private static final String SCREEN_SAMPLE=
@@ -53,6 +52,8 @@ final class RecordNotification {
     private final Handler events=new Handler(Looper.getMainLooper());
     private final Runnable restoreTask=this::restoreIfMissing;
     private final NotificationProviderClient provider=new NotificationProviderClient();
+    private final RetryGate publishRetry=new RetryGate();
+    private long publishSession=-1;
     private final ScheduledThreadPoolExecutor worker=new ScheduledThreadPoolExecutor(1,work->{
         Thread thread=new Thread(work,"aco-record-notice");thread.setDaemon(true);return thread;
     });
@@ -79,13 +80,23 @@ final class RecordNotification {
     }
 
     private final class Cancellation implements Runnable {
-        private int attempts;
+        private final RetryGate failures=new RetryGate();
+        private boolean running;
         private ScheduledFuture<?> retry;
+
+        // Called under the notice lock. No timer survives screen-off in hourly mode.
+        void schedule(){
+            if(running||worker.isShutdown())return;
+            if(retry!=null)retry.cancel(false);
+            long at=failures.deadline(interactive);
+            retry=at==Long.MAX_VALUE?null:worker.schedule(this,Math.max(0,at-SystemClock.elapsedRealtime()),TimeUnit.MILLISECONDS);
+        }
 
         @Override public void run(){
             synchronized(RecordNotification.this){
                 if(cancellation!=this)return;
-                attempts++;
+                if(!failures.ready(SystemClock.elapsedRealtime(),interactive)){schedule();return;}
+                running=true;
             }
             boolean withdrawn=false;
             try{withdrawn=!noticeMayExist||deliver("--ez","visible","false");}
@@ -98,9 +109,12 @@ final class RecordNotification {
             }
             synchronized(RecordNotification.this){
                 if(cancellation!=this)return;
+                running=false;
                 if(withdrawn)cancellation=null;
-                else if(attempts<CANCEL_ATTEMPTS&&!worker.isShutdown())
-                    retry=worker.schedule(this,CANCEL_RETRY_MS*attempts,TimeUnit.MILLISECONDS);
+                else{
+                    failures.failed(SystemClock.elapsedRealtime(),CANCEL_RETRY_MS*(failures.failures()+1));
+                    schedule();
+                }
             }
         }
     }
@@ -116,10 +130,7 @@ final class RecordNotification {
         this.interactive=interactive;
         events.removeCallbacks(restoreTask);
         if(interactive&&restorePending)events.postDelayed(restoreTask,RESTORE_DELAY_MS);
-        if(interactive&&cancellation!=null&&cancellation.attempts>=CANCEL_ATTEMPTS){
-            discardCancellation();
-            scheduleCancellation(requested);
-        }
+        if(cancellation!=null&&cancellation.failures.hourly())cancellation.schedule();
     }
     synchronized void sample(RecordTrack track,long x,boolean highCapacity){
         long session=track.session;
@@ -205,6 +216,8 @@ final class RecordNotification {
 
     private void publish(Request request,boolean restore){
         if(requested!=request||!interactive)return;
+        if(publishSession!=request.session){publishRetry.reset();publishSession=request.session;}
+        if(!publishRetry.ready(SystemClock.elapsedRealtime(),interactive))return;
         try{
             if(request.charging){publishCharge(request,restore);return;}
             long x,wall;
@@ -232,6 +245,7 @@ final class RecordNotification {
                 "--el","elapsed",Long.toString(x)))return;
             shownSession=request.session;shownX=x;
         }catch(Exception failure){
+            publishRetry.failed(SystemClock.elapsedRealtime(),2000);
             android.util.Log.w("AColBattery","Record notification update failed",failure);
         }
     }
@@ -282,6 +296,11 @@ final class RecordNotification {
     }
     private boolean deliver(String... extras)throws Exception{
         boolean withdrawing="false".equals(extras[2]);
+        boolean result=sendNotice(withdrawing,extras);
+        if(!withdrawing)publishRetry.reset();
+        return result;
+    }
+    private boolean sendNotice(boolean withdrawing,String[] extras)throws Exception{
         int user=Integer.parseInt(Owner.read(ownerFile));
         if(user<0)throw new IOException("Invalid notification user");
         long sequence=SystemClock.elapsedRealtimeNanos();
@@ -295,7 +314,7 @@ final class RecordNotification {
                 default:snapshot.putString(key,value);break;
             }
         }
-        Boolean direct=provider.deliver(user,snapshot);
+        Boolean direct=provider.deliver(user,snapshot,interactive);
         if(direct!=null)return direct;
         List<String> command=new ArrayList<>(Arrays.asList("/system/bin/content","call",
             "--uri","content://"+DischargeNotice.AUTHORITY,"--user",Integer.toString(user),"--method",DischargeNotice.ACTION,

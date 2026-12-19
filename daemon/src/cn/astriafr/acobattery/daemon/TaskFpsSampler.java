@@ -14,11 +14,11 @@ final class TaskFpsSampler {
     private static final long RETRY_MS=5000;
     private Api api;
     private Subscription subscription;
-    private long retryAt;
+    private final RetryGate retry=new RetryGate();
     private boolean failureLogged;
 
-    double read(long maxReportAgeMs){
-        if(SystemClock.elapsedRealtime()<retryAt)return Double.NaN;
+    double read(long maxReportAgeMs,boolean active){
+        if(!active||!retry.ready(SystemClock.elapsedRealtime(),active))return Double.NaN;
         try{
             if(api==null)api=new Api();
             FocusedTask focused=api.focus.read();
@@ -31,7 +31,7 @@ final class TaskFpsSampler {
                 api.register.invoke(next.manager,taskId,next.callback);
                 subscription=next;
             }
-            failureLogged=false;
+            retry.reset();failureLogged=false;
             Report report=subscription.latest;
             return report!=null&&SystemClock.elapsedRealtime()-report.receivedAt<=maxReportAgeMs
                 ?report.fps:Double.NaN;
@@ -54,7 +54,7 @@ final class TaskFpsSampler {
     }
 
     private void failed(Throwable failure){
-        retryAt=SystemClock.elapsedRealtime()+RETRY_MS;
+        retry.failed(SystemClock.elapsedRealtime(),RETRY_MS);
         if(!failureLogged){
             failureLogged=true;
             System.err.println("Task FPS callback unavailable: "+FrameworkWatch.cause(failure));

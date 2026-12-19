@@ -49,10 +49,12 @@ public final class Main {
     static final int CAP_WAKE_ALARM=1;
     private static final int WAIT_POWER=2,WAIT_SUPPLIES_CHANGED=16,WAIT_MODULE_LOST=128,WAIT_ALARM_LOST=256;
     private static final int WAIT_CHANNEL_LOST=32|64|WAIT_MODULE_LOST|WAIT_ALARM_LOST|512;
-    static native int initWait();
+    private static final int WAIT_POLL_FAILED=2048;
+    static native int initWait(boolean allowHold);
     static native int waitCapabilities();
     static native String waitDiagnostics();
-    static native int waitEvent(long due,long wakeDue,boolean watchPower);
+    static native int waitEvent(long due,long wakeDue,long quietAt,long dischargeDue,boolean watchPower,boolean probeOffline,boolean skipPoll);
+    static native void holdWait(long quietAt);
     static native void releaseWait();
     static native void interruptWait();
     static native boolean watchModule(String path);
@@ -74,6 +76,8 @@ public final class Main {
     Core.Reading candidate;
     volatile int capabilities;
     boolean stableOnline;
+    // Physical supply state changes before the recorder's three-second debounce.
+    private boolean externalPower;
     volatile boolean moduleWatch;
     boolean screenListenerReady;
     String screenError="";
@@ -91,16 +95,42 @@ public final class Main {
         if(display==null)return null;int value=display.getState();if(value==Display.STATE_UNKNOWN)return null;
         return value==Display.STATE_ON||value==Display.STATE_VR;
     },error->{if(framework!=null)framework.observe(error);});}
+    private boolean screenPollPending;
+    private long nextStatusScreenCheck;
+    private long screenQuietAt(){
+        boolean plugged=candidateAt>=0&&candidate!=null?candidate.online:externalPower;
+        return screenState.quietAt(plugged||chargingAcceleration.connectedForControl());
+    }
+    private void syncScreenPoll(long quietAt){
+        if(stopping||screenListenerReady||screenHandler==null)return;
+        boolean needed=screenState.needsPoll(SystemClock.elapsedRealtime(),quietAt);
+        if(needed==screenPollPending)return;
+        if(needed)screenPollPending=screenHandler.postDelayed(screenPoll,ScreenState.POLL_MS);
+        else{screenHandler.removeCallbacks(screenPoll);screenPollPending=false;}
+    }
+    // Use existing work to recover a missed screen-on event without a new timer.
+    void reconcileScreen(boolean statusRequest){
+        if(stopping||screenListenerReady||screenHandler==null)return;
+        long now=SystemClock.elapsedRealtime();
+        if(screenState.needsPoll(now,screenQuietAt())||statusRequest&&now<nextStatusScreenCheck)return;
+        nextStatusScreenCheck=now+60_000;
+        refreshScreen(false);
+        syncScreenPoll(screenQuietAt());
+    }
     final Runnable screenPoll=new Runnable(){public void run(){
         synchronized(mutex){
+            screenPollPending=false;
             if(stopping||screenListenerReady)return;
-            refreshScreen(false);screenHandler.postDelayed(this,ScreenState.POLL_MS);
+            if(!screenState.needsPoll(SystemClock.elapsedRealtime(),screenQuietAt()))return;
+            refreshScreen(false);
+            syncScreenPoll(screenQuietAt());
         }
     }};
     volatile String usageError="";
-    String runtimeError="";
+    volatile String runtimeError="";
+    final WaitRetry waitRetry=new WaitRetry();
     boolean powerReady;long powerRetryAt;
-    private int powerFailures;
+    final RetryGate powerRetry=new RetryGate();
     private long nextPowerFallback;
     String powerError="";
     long usageCheckedAt;
@@ -140,7 +170,8 @@ public final class Main {
             System.load(args[1]+"/bin/libcurvewait.so");
             JSONObject report=new JSONObject();
             report.put("androidSdk",Build.VERSION.SDK_INT).put("androidVersion",Build.VERSION.RELEASE);
-            report.put("nativeCapabilities",initWait()).put("nativeDiagnostics",waitDiagnostics());releaseWait();
+            try{report.put("nativeCapabilities",initWait(startupHold(ctx))).put("nativeDiagnostics",waitDiagnostics());}
+            finally{releaseWait();}
             int cells=BatteryService.detectCellCount();
             Core.Reading probeReading=readHardware(ctx,null,cells);
             report.put("cellCount",cells);
@@ -161,13 +192,34 @@ public final class Main {
         if(args.length!=2)throw new IllegalArgumentException("module and data directory required");
         System.err.println("BatteryCurves: opening database");
         Main app=new Main(ctx,new File(args[0]),new File(args[1]));
-        System.load(args[0]+"/bin/libcurvewait.so");app.capabilities=initWait();
+        System.load(args[0]+"/bin/libcurvewait.so");
+        try{
+            app.capabilities=initWait(startupHold(ctx));
+            startCollector(app,args[1],attempt);
+        }catch(Exception|Error failure){
+            releaseWait();
+            throw failure;
+        }
+        Looper.loop();
+    }
+
+    private static boolean startupHold(Context ctx){
+        try{
+            PowerManager manager=ctx.getSystemService(PowerManager.class);
+            if(manager!=null&&manager.isInteractive())return true;
+        }catch(RuntimeException ignored){}
+        PowerInputs.Result input=online(ctx);
+        return input.known&&input.online;
+    }
+
+    // Ownership of the startup hold passes to collect() only after start succeeds.
+    private static void startCollector(Main app,String directory,String attempt)throws Exception {
         app.framework=new FrameworkWatch(app::wakeCollector);app.framework.start();
         app.usageError=app.framework.usageError();
         if(!app.usageError.isEmpty()){app.usageErrorAt=System.currentTimeMillis();FallbackDiagnostics.record("应用使用统计服务",app.usageError);}
-        app.moduleWatch=watchModule(args[1]);app.monitorScreen();
+        app.moduleWatch=watchModule(directory);app.monitorScreen();
 
-        System.err.println("AColBattery App 3.2.1 Android="+Build.VERSION.RELEASE+" SDK="+Build.VERSION.SDK_INT+" capabilities="+app.capabilities);
+        System.err.println("AColBattery App 3.2.2 Android="+Build.VERSION.RELEASE+" SDK="+Build.VERSION.SDK_INT+" capabilities="+app.capabilities);
         Thread server=new Thread(app.server::serve,"curve-ipc");server.setDaemon(true);server.start();
         Thread collector=new Thread(()->{
             try {app.collect(attempt);System.exit("framework_restarted".equals(app.stopReason)?75:0);}
@@ -181,7 +233,6 @@ public final class Main {
                 StartupFailure.print(e,System.err);System.exit(1);
             }
         },"curve-sampler");collector.start();
-        Looper.loop();
     }
 
     Main(Context ctx,File module,File data) throws Exception {
@@ -259,18 +310,18 @@ public final class Main {
     Core.Reading settledReading(long id){return id==gameTrack.session?gameTrack.fastStatsPrevious:id==normalTrack.session?normalTrack.previous:null;}
     private static final String DISCHARGE_DELAY_KEY = "normal_discharge_start_v1";
     void restoreDischargeDelay(Core.Reading r) {
-        normalTrack.firstDischargeAt=-1;
+        normalTrack.scheduleFirstDischarge(-1);
         if(r.online)return;
         String value=runtimeValue(DISCHARGE_DELAY_KEY);
         String prefix=boot+":";
         if(boot.isEmpty()||!value.startsWith(prefix))return;
         try{
             long due=Long.parseLong(value.substring(prefix.length()));
-            if(due>=0&&due<=RecordTrack.dischargeDeadline(r.elapsed))normalTrack.firstDischargeAt=due;
+            if(due>=0&&due<=RecordTrack.dischargeDeadline(r.elapsed))normalTrack.scheduleFirstDischarge(due);
         }catch(NumberFormatException ignored){}
     }
     void saveDischargeDelay(boolean plugged,long unplugAt){
-        normalTrack.firstDischargeAt=plugged?-1:RecordTrack.dischargeDeadline(unplugAt);
+        normalTrack.scheduleFirstDischarge(plugged?-1:RecordTrack.dischargeDeadline(unplugAt));
         if(plugged)db.execSQL("DELETE FROM runtime WHERE key=?",new Object[]{DISCHARGE_DELAY_KEY});
         else db.execSQL("INSERT OR REPLACE INTO runtime(key,value) VALUES(?,?)",
             new Object[]{DISCHARGE_DELAY_KEY,boot+":"+normalTrack.firstDischargeAt});
@@ -296,11 +347,12 @@ public final class Main {
     }
     void recoverWhenReady(Core.Reading r)throws Exception {
         if(!r.onlineKnown){powerUnavailable(r.elapsed);return;}
+        externalPower=r.online;
         String problem=RecordingGate.problem(r.rm,r.pct);
         if(!problem.isEmpty()){
             readingRecoveryProblem=problem;retryPower(r.elapsed);return;
         }
-        powerReady=true;stableOnline=r.online;powerError="";readingRecoveryProblem="";powerRetryAt=0;powerFailures=0;
+        powerReady=true;stableOnline=r.online;powerError="";readingRecoveryProblem="";powerRetryAt=0;powerRetry.reset();
         recoverTracks(r);
     }
     void collectGame(Core.Reading reading,boolean screenBoundary,long now)throws Exception {
@@ -343,7 +395,7 @@ public final class Main {
             collectGame(reading,screenBoundary,now);
             if(candidateAt>=0)return;
         }
-        if(recordingEnabled&&normalTrack.sampleDue(screenBoundary,now)){
+        if(recordingEnabled&&normalTrack.sampleDue(screenBoundary,now)&&normalTrack.retryAllowed(screenStateAvailable())){
             Core.Reading game=gameTrack.previous;
             if(reading==null&&gameFirst&&Core.canReuseGameCharge(game,normalTrack.previous,Math.max(now,SystemClock.elapsedRealtime())))reading=game;
             Core.Reading r=reading!=null?reading:hardwareReading(header);latest=r;reading=r;
@@ -356,8 +408,8 @@ public final class Main {
                 // Hold the old charging end time. The new record starts with a fresh, valid unplugged sample.
                 if(r.elapsed>=normalTrack.firstDischargeAt&&r.valid()){
                     recorder.begin(normalTrack,r);
-                    normalTrack.firstDischargeAt=-1;
-                }else normalTrack.firstDischargeAt=Math.max(normalTrack.firstDischargeAt,now+1000);
+                    normalTrack.scheduleFirstDischarge(-1);
+                }else normalTrack.retryFirstDischarge(now);
             }else if(normalTrack.state==2){
                 if(normalTrack.fullGate.resumedCharging(r)){normalTrack.state=1;recorder.begin(normalTrack,r);}
             }else{
@@ -438,9 +490,11 @@ public final class Main {
         powerError="充电连接状态暂不可用，采样已暂停，后台正在重试。";retryPower(now);normalTrack.powerGap=true;
         candidate=null;candidateAt=-1;normalTrack.fullGate.interrupt();normalTrack.recoveryBoundary=true;gameTrack.powerGap=true;gameTrack.recoveryBoundary=true;
     }
+    private void retryInconsistentPower(long now){
+        powerRetryAt=powerRetry.powerFailed(Math.max(now,SystemClock.elapsedRealtime()),normalTrack.sampling.interactive,1000);
+    }
     private void retryPower(long now){
-        powerRetryAt=Math.max(now,SystemClock.elapsedRealtime())+Core.Sampling.powerRetryDelay(normalTrack.sampling.interactive,powerFailures);
-        if(!normalTrack.sampling.interactive&&powerFailures<5)powerFailures++;
+        powerRetryAt=powerRetry.powerFailed(Math.max(now,SystemClock.elapsedRealtime()),normalTrack.sampling.interactive,5000);
     }
     Core.Reading hardwareReading(String[] knownHeader){
         Core.Reading r=readHardware(ctx,knownHeader,cellProfile.count,updated->header=updated);
@@ -461,7 +515,37 @@ public final class Main {
         cellProfile.applyDisplayMode(reading);
         return reading;
     }
+    // Last resort when neither native wait can deliver the timer or eventfd.
+    // A signal between calculating deadlines and entering wait must not be lost.
+    static final class WaitRetry {
+        private long generation;
+        final RetryGate poll=new RetryGate(),both=new RetryGate();
+        private long lastDue=Long.MIN_VALUE;
+        synchronized long ticket(){return generation;}
+        synchronized void signal(){generation++;notifyAll();}
+        private void failed(RetryGate gate,long now){
+            gate.failed(now,1000L<<gate.failures());
+        }
+        void result(long now,boolean skipped,int event){
+            if(!skipped){
+                if(event<0||(event&WAIT_POLL_FAILED)!=0)failed(poll,now);
+                else poll.reset();
+            }
+            if(event<0)failed(both,now);
+            else{both.reset();lastDue=Long.MIN_VALUE;}
+        }
+        long delay(long now,long due,boolean interactive){
+            long retry=both.deadline(interactive);
+            if(due==lastDue&&due<=now)return Math.max(0,retry-now);
+            lastDue=due<=now?due:Long.MIN_VALUE;
+            return Math.max(0,Math.min(retry,due)-now);
+        }
+        synchronized void pause(long ticket,long millis)throws InterruptedException{
+            if(ticket==generation&&millis>0)wait(millis);
+        }
+    }
     void wakeCollector(){
+        waitRetry.signal();
         if((capabilities&16)!=0)interruptWait();
         else if(moduleWatch)try{Owner.write(new File(data,"screen.event"),Long.toString(SystemClock.elapsedRealtime()));}
         catch(IOException e){screenError="采样事件通知不可用，屏幕切换可能延迟";}
@@ -473,9 +557,13 @@ public final class Main {
         boolean monitorChanged=powerIndicator.screen(normalTrack.sampling.interactive);
         boolean interactive=screenStateAvailable()&&normalTrack.sampling.interactive;
         recordNotification.screen(interactive);
+        if(appMetadata!=null)appMetadata.screen(interactive);
         boolean advancedChanged=advancedRestore.screen(interactive);
         if((first&&screenState.known)||changed)fastScreenOffAt=fastEnabled&&!normalTrack.sampling.interactive?now:-1;
-        if(changed&&normalTrack.sampling.interactive){powerFailures=0;if(powerRetryAt>0)powerRetryAt=now;}
+        if(changed&&normalTrack.sampling.interactive){
+            if(powerRetryAt>0&&!powerRetry.hourly())powerRetryAt=now;
+            normalTrack.retryOnScreenOn(now);
+        }
         boolean captureChanged=deferred.captureSchedule.screen(interactive,now);
         if(changed||advancedChanged||!first&&(captureChanged||monitorChanged))wakeCollector();
     }
@@ -488,6 +576,7 @@ public final class Main {
     boolean screenStateAvailable(){return screenState.available||screenReceiver!=null&&screenState.known;}
     void stopScreenFallback(){
         if(screenHandler!=null)screenHandler.removeCallbacks(screenPoll);
+        screenPollPending=false;
         if(screenReceiver!=null){try{ctx.unregisterReceiver(screenReceiver);}catch(Throwable ignored){}screenReceiver=null;}
     }
     void screenFallback(){
@@ -500,6 +589,7 @@ public final class Main {
                     long now=SystemClock.elapsedRealtime();boolean first=!screenState.known;
                     boolean changed=screenState.accept(Intent.ACTION_SCREEN_ON.equals(action),now,false,"broadcast");
                     screenChanged(now,first,changed);
+                    syncScreenPoll(screenQuietAt());
                 }
             }};
             try{
@@ -508,7 +598,7 @@ public final class Main {
             }catch(Throwable e){if(framework!=null)framework.observe(e);}
         }
         screenEventApi=screenReceiver!=null?"screen_broadcast":"state_poll";
-        screenHandler.removeCallbacks(screenPoll);screenHandler.postDelayed(screenPoll,ScreenState.POLL_MS);
+        syncScreenPoll(screenQuietAt());
     }
     void monitorScreen() {
         screenHandler=new Handler(Looper.getMainLooper());refreshScreen(true);
@@ -534,11 +624,29 @@ public final class Main {
             if(framework!=null)framework.observe(e);screenFallback();
         }
     }
+    // Only defer the suspend blocker in stable, screen-off discharge. Check
+    // again after poll: settings, display or recording may have changed.
+    private boolean canProbeOffline(){
+        return !stopping&&!externalPower&&screenState.known&&screenStateAvailable()&&!normalTrack.sampling.interactive
+            &&!normalTrack.sampling.screenSample&&!fastEnabled&&(!recordingEnabled||powerReady&&!stableOnline)
+            &&candidateAt<0&&powerRetryAt==0&&pd20w.deadline()==Long.MAX_VALUE
+            &&advancedRestore.idleOffline()&&chargingAcceleration.idleOffline();
+    }
+    private boolean duplicateOfflineEvent(long due){
+        if(!canProbeOffline()||SystemClock.elapsedRealtime()>=due)return false;
+        // No binder/dumpsys fallback without a hold. Unknown requires normal handling.
+        return POWER_INPUTS.allOffline()&&chargingAcceleration.duplicateOfflineEvent()
+            &&SystemClock.elapsedRealtime()<due;
+    }
     private long powerDeadline(boolean includeIdle){
         if(!recordingEnabled&&!fastEnabled)return Long.MAX_VALUE;
-        if(powerRetryAt>0)return normalTrack.state==2&&!fastEnabled&&!includeIdle?Long.MAX_VALUE:powerRetryAt;
+        if(powerRetryAt>0){
+            if(powerRetry.hourly())return powerRetry.deadline(includeIdle&&screenStateAvailable()&&normalTrack.sampling.interactive);
+            return normalTrack.state==2&&!fastEnabled&&!includeIdle?Long.MAX_VALUE:powerRetryAt;
+        }
         if(candidateAt>=0)return candidateAt+3000;
-        long due=recordingEnabled&&(normalTrack.state!=2||includeIdle)?normalTrack.sampleDeadline():Long.MAX_VALUE;
+        long due=recordingEnabled&&(normalTrack.state!=2||includeIdle)&&normalTrack.retryAllowed(screenStateAvailable())?
+            (includeIdle?normalTrack.sampleDeadline():normalTrack.wakeDeadline()):Long.MAX_VALUE;
         if(fastEnabled){
             if(gameTrack.session<0)return 0;
             if(gameMetrics.battery!=0)due=Math.min(due,gameTrack.sampling.next);
@@ -546,12 +654,19 @@ public final class Main {
         }
         return due;
     }
+    private long dischargeWakeDeadline(){
+        if(!recordingEnabled||!powerReady||powerRetryAt>0)return Long.MAX_VALUE;
+        // A pending unplug may settle while suspended. Keep the first sample,
+        // not the earlier debounce timer, as the next wakeup.
+        if(candidateAt>=0)return candidate!=null&&!candidate.online?RecordTrack.dischargeDeadline(candidateAt):Long.MAX_VALUE;
+        return stableOnline?Long.MAX_VALUE:normalTrack.dischargeWakeDeadline();
+    }
     long performanceDeadline(){
         if(!fastEnabled||gameMetrics.performance==0||powerRetryAt>0||candidateAt>=0||gameTrack.session<0)return Long.MAX_VALUE;
         return performanceSession==gameTrack.session?performanceCadence.next:0;
     }
     private long powerFallbackDeadline(){
-        boolean needed=advancedRestore.watchesPower()||(recordingEnabled||fastEnabled)&&powerRetryAt==0;
+        boolean needed=advancedRestore.watchesPower()||(recordingEnabled||fastEnabled?powerRetryAt==0:chargingAcceleration.watchesPower());
         return (capabilities&2)==0&&needed?nextPowerFallback:Long.MAX_VALUE;
     }
     private boolean powerCheckDue(long now,boolean powerEvent){
@@ -559,15 +674,16 @@ public final class Main {
     }
     private PowerInputs.Result pollPower(long now){
         PowerInputs.Result input=online(ctx);
+        if(input.known)externalPower=input.online;
         if((capabilities&2)==0)nextPowerFallback=now+60_000L;
         if(input.known&&advancedRestore.watchesPower())advancedRestore.observePower(input.online,now);
         return input;
     }
-    void collect(String attempt) throws Exception {
+    private void prepareCollector(String attempt) throws Exception {
         synchronized(mutex) {
             gaugeUpdate.recoverPending();
             Core.Reading r=hardwareReading(header);latest=r;
-            if(r.onlineKnown)advancedRestore.observePower(r.online,r.elapsed);
+            if(r.onlineKnown){externalPower=r.online;advancedRestore.observePower(r.online,r.elapsed);}
             String problem=RecordingGate.problem(r.rm,r.pct);
             if(!problem.isEmpty()&&!fastEnabled){
                 boolean resumable=false;
@@ -587,12 +703,21 @@ public final class Main {
             recorderReady=true;
             syncRecordNotification();
         }
-        releaseWait();
-        while(!stopping) {
-            long due,wakeDue;
-            boolean collecting;
+    }
+    void collect(String attempt) throws Exception {
+        try{prepareCollector(attempt);}finally{releaseWait();}
+        for(;;) {
+            long ticket=waitRetry.ticket();
+            if(stopping)break;
+            long due,wakeDue,quietAt,dischargeDue;
+            boolean collecting,probeOffline,interactive;
             synchronized(mutex) {
+                interactive=screenStateAvailable()&&normalTrack.sampling.interactive;
                 collecting=recordingEnabled||fastEnabled;
+                quietAt=screenQuietAt();
+                if(!screenListenerReady)syncScreenPoll(quietAt);
+                dischargeDue=dischargeWakeDeadline();
+                probeOffline=canProbeOffline();
                 long performanceDue=performanceDeadline(),autoOff=gameMode.autoDeadline();
                 due=Math.min(Math.min(powerDeadline(true),performanceDue),autoOff);
                 // Keep ordinary monitor and maintenance checks non-waking.
@@ -611,37 +736,80 @@ public final class Main {
                 if(collecting)due=Math.min(due,deferred.captureSchedule.deadline);
                 if(!moduleWatch&&(capabilities&16)==0)due=Math.min(due,SystemClock.elapsedRealtime()+60000);
             }
-            int event=waitEvent(due,wakeDue,collecting||chargingAcceleration.watchesPower()||advancedRestore.watchesPower()||pd20w.deadline()!=Long.MAX_VALUE);
-            if(event<0){Thread.sleep(1000);runtimeError="定时唤醒失败";event=0;}
-            if((event&WAIT_CHANNEL_LOST)!=0){capabilities=waitCapabilities();if((event&WAIT_MODULE_LOST)!=0)moduleWatch=false;}
-            boolean suppliesChanged=(event&WAIT_SUPPLIES_CHANGED)!=0;
-            if(suppliesChanged)POWER_INPUTS.invalidate();
-            boolean powerEvent=(event&WAIT_POWER)!=0;
-            if(powerEvent)SYSTEM_POWER.invalidate();
+            boolean watchPower=collecting||chargingAcceleration.watchesPower()||advancedRestore.watchesPower()||pd20w.deadline()!=Long.MAX_VALUE;
+            boolean dispatch=false;
             try {
+                long started=SystemClock.elapsedRealtime();
+                int event=-1;
+                boolean attempted=waitRetry.both.ready(started,interactive);
+                if(attempted){
+                    boolean skipPoll=!waitRetry.poll.ready(started,interactive);
+                    event=waitEvent(due,wakeDue,quietAt,dischargeDue,watchPower,probeOffline,skipPoll);
+                    waitRetry.result(SystemClock.elapsedRealtime(),skipPoll,event);
+                    if(event>=0)event&=~WAIT_POLL_FAILED;
+                }
+                boolean failed=event<0;
+                if(failed){
+                    releaseWait();
+                    runtimeError="定时唤醒失败";
+                    waitRetry.pause(ticket,waitRetry.delay(SystemClock.elapsedRealtime(),Math.min(due,wakeDue),interactive));
+                    if(stopping)break;
+                    // A scheduled task or signal can be served during the cooldown
+                    // without retrying either failed native wait.
+                    event=attempted&&watchPower?WAIT_POWER:0;
+                }else{
+                    runtimeError="";
+                }
+                if((event&WAIT_CHANNEL_LOST)!=0){capabilities=waitCapabilities();if((event&WAIT_MODULE_LOST)!=0)moduleWatch=false;}
+                boolean suppliesChanged=(event&WAIT_SUPPLIES_CHANGED)!=0;
+                if(suppliesChanged)POWER_INPUTS.invalidate();
+                boolean powerEvent=(event&WAIT_POWER)!=0;
+                if(powerEvent)SYSTEM_POWER.invalidate();
+                if(!failed&&probeOffline&&event==WAIT_POWER){
+                    synchronized(mutex){
+                        if(duplicateOfflineEvent(due))continue;
+                    }
+                    holdWait(quietAt);
+                }
+                dispatch=true;
                 synchronized(mutex) {
                     if(!framework.healthy()){
                         System.err.println("Framework services disconnected; restarting recorder.");
                         stopReason="framework_restarted";stopping=true;screenListenerReady=false;break;
                     }
-                    if(SystemClock.elapsedRealtime()>=ownerNext)checkOwner();
+                    long dispatchedAt=SystemClock.elapsedRealtime();
+                    if(dispatchedAt>=ownerNext||dispatchedAt>=dischargeDue)reconcileScreen(false);
+                    if(dispatchedAt>=ownerNext)checkOwner();
                     if(stopping)break;
                     long now=SystemClock.elapsedRealtime();
                     boolean checkPower=powerCheckDue(now,powerEvent);
                     PowerInputs.Result input=null;
-                    if(advancedRestore.watchesPower()&&(powerEvent||advancedRestore.needsPowerState(now)||now>=powerFallbackDeadline()))
+                    boolean recordPower=recordingEnabled||fastEnabled;
+                    boolean fallbackDue=now>=powerFallbackDeadline();
+                    boolean restorePower=advancedRestore.watchesPower()&&(powerEvent||advancedRestore.needsPowerState(now)||fallbackDue);
+                    boolean checkSupply=!recordPower&&(powerEvent||fallbackDue)
+                        ||powerEvent&&now>=quietAt&&!powerRetry.hourly();
+                    if(restorePower||checkSupply)
                         input=pollPower(now);
+                    if(!failed&&now>=quietAt&&input!=null&&input.known&&input.online)holdWait(Long.MAX_VALUE);
                     advancedRestore.checkIfDue(now);
                     boolean screenOffWithEvents=(capabilities&2)!=0&&screenState.known&&screenStateAvailable()
                         &&!normalTrack.sampling.interactive;
                     chargingAcceleration.checkIfDue(powerEvent,suppliesChanged||(event&WAIT_ALARM_LOST)!=0,screenOffWithEvents);
                     if(pd20w.deadline()!=Long.MAX_VALUE&&(powerEvent||suppliesChanged||now>=pd20w.deadline())){
                         PowerInputs.Result power=input==null?online(ctx):input;
+                        if(power.known)externalPower=power.online;
                         advancedRestore.observePd20w(now,power.known?power.online:null,power.known&&power.online?readPd20WLevel():Double.NaN);
                     }
                     if(!recordingEnabled&&!fastEnabled){normalTrack.sampling.takeScreenSample();continue;}
                     if(now>=gameMode.autoDeadline()){gameMode.setFast(false,"fast_idle_timeout");continue;}
-                    if(powerRetryAt>now&&!suppliesChanged)continue;
+                    if(powerRetryAt>0&&powerRetry.hourly()&&!powerRetry.ready(now,screenStateAvailable()&&normalTrack.sampling.interactive))continue;
+                    if(powerRetryAt>now&&!suppliesChanged){
+                        // Backoff must not hide an actual plug/unplug edge.
+                        if(!powerEvent||!powerReady)continue;
+                        if(input==null)input=pollPower(now);
+                        if(!input.known||input.online==stableOnline)continue;
+                    }
                     if(!checkPower){
                         if(now>=performanceDeadline())samplePerformance(now);
                         continue;
@@ -653,14 +821,14 @@ public final class Main {
                         Core.Reading first=hardwareReading(header);latest=first;
                         recoverWhenReady(first);continue;
                     }
-                    powerError="";powerRetryAt=0;powerFailures=0;
+                    powerError="";powerRetryAt=0;
                     boolean plugged=input.online;
                     boolean screenSample=normalTrack.sampling.takeScreenSample();
                     Core.Reading screenReading=screenSample?hardwareReading(header):null;
-                    if(screenReading!=null){latest=screenReading;if(!screenReading.onlineKnown){powerUnavailable(now);continue;}if(screenReading.online!=plugged){candidateAt=-1;candidate=null;powerRetryAt=now+1000;continue;}}
+                    if(screenReading!=null){latest=screenReading;if(!screenReading.onlineKnown){powerUnavailable(now);continue;}if(screenReading.online!=plugged){candidateAt=-1;candidate=null;retryInconsistentPower(now);continue;}}
                     if(plugged!=stableOnline) {
                         if(normalTrack.state==2)normalTrack.fullGate.interrupt();
-                        if(candidateAt<0){candidate=screenReading!=null?screenReading:hardwareReading(header);if(!candidate.onlineKnown){powerUnavailable(now);continue;}if(candidate.online!=plugged){candidate=null;powerRetryAt=now+1000;continue;}candidateAt=now;}
+                        if(candidateAt<0){candidate=screenReading!=null?screenReading:hardwareReading(header);if(!candidate.onlineKnown){powerUnavailable(now);continue;}if(candidate.online!=plugged){candidate=null;retryInconsistentPower(now);continue;}candidateAt=now;}
                         if(now-candidateAt>=3000) {
                             Core.Reading boundary=candidate;
                             if(recordingEnabled){
@@ -680,15 +848,18 @@ public final class Main {
                         candidateAt=-1;candidate=null;
                         collectStable(screenReading,screenSample,now);
                     }
+                    powerRetry.reset();
                 }
             } catch(PowerUnavailable unavailable){
                 synchronized(mutex){powerUnavailable(SystemClock.elapsedRealtime());}
             } finally {
-                try{synchronized(mutex){
-                    syncRecordNotification();
-                    deferred.captureAsync(false,0);
-                    monitorSampler.update(SystemClock.elapsedRealtime());
-                }}finally{releaseWait();}
+                try{
+                    if(dispatch)synchronized(mutex){
+                        syncRecordNotification();
+                        deferred.captureAsync(false,0);
+                        monitorSampler.update(SystemClock.elapsedRealtime());
+                    }
+                }finally{releaseWait();}
             }
         }
         stopScreenFallback();
@@ -732,7 +903,7 @@ public final class Main {
             stopGame(r,"recording_stopped");recorder.finish(normalTrack,"recording_stopped");
             db.execSQL("UPDATE sessions SET active=0,reason='recording_stopped' WHERE active=1 AND fast_seconds=0");
             recordingEnabled=false;if(fastEnabled)gameMode.rememberFast(false);
-            readingRecoveryProblem="";powerRetryAt=0;powerReady=r.onlineKnown;stableOnline=r.online;
+            readingRecoveryProblem="";powerRetryAt=0;powerRetry.reset();powerReady=r.onlineKnown;stableOnline=r.online;
         }else{
             requirePower(r);
             recordingProblem=RecordingGate.problem(r.rm,r.pct);
@@ -740,14 +911,15 @@ public final class Main {
             recordingEnabled=true;
             if(!powerReady)recoverWhenReady(r);
             else{
-                powerError="";powerRetryAt=0;normalTrack.state=r.online?1:0;stableOnline=r.online;
+                powerError="";powerRetryAt=0;powerRetry.reset();normalTrack.state=r.online?1:0;stableOnline=r.online;
                 restoreDischargeDelay(r);
                 if(!normalTrack.awaitingFirstDischarge()||r.elapsed>=normalTrack.firstDischargeAt){
-                    recorder.begin(normalTrack,r);normalTrack.firstDischargeAt=-1;
+                    recorder.begin(normalTrack,r);normalTrack.scheduleFirstDischarge(-1);
                 }
                 normalTrack.sampling.sampled(normalTrack.state,r.elapsed);
             }
         }
+        if(r.onlineKnown)externalPower=r.online;
         candidate=null;candidateAt=-1;normalTrack.sampling.takeScreenSample();settingsVersion++;syncRecordNotification();wakeCollector();
         return recordingResult();
     }

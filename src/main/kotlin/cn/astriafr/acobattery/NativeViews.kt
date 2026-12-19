@@ -80,6 +80,9 @@ internal open class Design(val app:MainActivity) {
     val ink get()=color(if(dark)"E8F1EA" else "182638")
     val muted get()=color(if(dark)"9AAC9F" else "607185")
     val mint get()=color(if(dark)"75DFA4" else "078267")
+    val homeBlue get()=mint
+    val homeBlueWash get()=color(if(dark)"102329" else "EAF5F5")
+    val homeBlueBorder get()=color(if(dark)"264049" else "D1E7E7")
     val tint get()=color(if(dark)"0D2016" else "EAF7F2")
     val danger get()=color(if(dark)"FF817A" else "C4443F")
     val hair get()=color(if(dark)"1B2920" else "E1E7EF")

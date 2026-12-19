@@ -81,6 +81,15 @@ final class ChargingFloatVoltage {
             return (int)result;
         }
 
+        // Compare the regions immediately below and at the third-highest boundary.
+        int[] fullChargeSummary(int dec)throws IOException{
+            if(thresholds.length<3)return null;
+            int lower=thresholds.length-3;
+            int normalMv=hardwareMv(lower,dec);
+            int higherMv=hardwareMv(lower+1,dec);
+            return higherMv<normalMv?new int[]{normalMv,thresholds[lower],normalMv-higherMv}:null;
+        }
+
         Integer target(int region,int dec,int spec)throws IOException{
             if(spec<3500||spec>4800)throw new IOException("Invalid FV spec");
             int measured=hardwareMv(region,dec);
@@ -139,6 +148,59 @@ final class ChargingFloatVoltage {
     private static Path deviceNode()throws IOException{
         return findNode(Paths.get("/sys/bus/platform/drivers/oplus_chg_comm"),
             Paths.get("/sys/firmware/devicetree/base"));
+    }
+
+    // Informational only. Reading the warm boundary does not require the two FV tables.
+    static Integer warmBoundary(Path node,String type){
+        try{
+            Path directory=type==null||type.isEmpty()?node:Table.directory(node,type);
+            int[] values=Table.cells(directory,"batt-them-thr");
+            int highest=Integer.MIN_VALUE,second=Integer.MIN_VALUE;
+            for(int value:values){
+                if(value < -400||value > 1250)return null;
+                if(value>highest){second=highest;highest=value;}
+                else if(value<highest&&value>second)second=value;
+            }
+            return second==Integer.MIN_VALUE?null:second;
+        }catch(IOException|SecurityException unavailable){return null;}
+    }
+
+    static Integer warmBoundary(String batteryType){
+        try{return warmBoundary(deviceNode(),batteryType);}
+        catch(IOException|SecurityException unavailable){return null;}
+    }
+
+    static int[] fullChargeSummary(String batteryType,int dec){
+        if(batteryType==null||batteryType.isEmpty()||dec<0)return null;
+        try{return new Table(deviceNode(),batteryType).fullChargeSummary(dec);}
+        catch(IOException|SecurityException unavailable){return null;}
+    }
+
+    // Display only. Compare against the raw CC table target for this battery.
+    // dec_step controls convergence to the target, not the target itself.
+    static Integer factoryDecMv(Path node,String type,Integer cycles)throws IOException{
+        if(type==null||type.isEmpty()||cycles==null||cycles<0||cycles>5000)return null;
+        Path dir=Table.directory(node,type);
+        // Lite takes precedence when configured. Unknown access must not be treated as absence.
+        if(!Files.notExists(dir.resolve("oplus_spec,dec-vol-cc-thr"))&&
+            !Files.notExists(dir.resolve("oplus_spec,dec-vol-fv-mv")))return null;
+        int[] cc=Table.cells(dir,"dec-vol-cc-full-thr"),mv=Table.cells(dir,"dec-vol-fv-full-mv");
+        if(cc.length!=mv.length||cc.length>6||cc[0]>cycles)return null;
+        int stage=0;
+        for(int i=0;i<cc.length;i++){
+            if(cc[i]<0||mv[i]<0||(i>0&&cc[i]<=cc[i-1]))return null;
+            if(cycles>=cc[i])stage=i;
+        }
+        return Math.min(mv[stage],150); // DEC_VOL_UPDATE_MAX
+    }
+
+    static Integer factoryDecMv(String batteryType){
+        // QCOM FG uses the same counter for get_dec_cv_soh and get_batt_cc.
+        // Do not substitute UI cycles, Android's cycle_count, dbg_cc or delta.
+        Integer cc=BatteryService.integer(BatteryService.read(BatteryService.BAT+"battery_cc"));
+        if(cc==null)return null;
+        try{return factoryDecMv(deviceNode(),batteryType,cc);}
+        catch(IOException|SecurityException unavailable){return null;}
     }
 
     static Integer recommendation(String batteryType){
@@ -223,9 +285,15 @@ final class ChargingFloatVoltage {
             restore();
             return;
         }
-        if(owned()&&before.active&&applied==target)return;
+        // The region is a ceiling on the user's active force, never a request
+        // to enable one. Compare against the saved setting, not our last clamp.
         ForceState saved=owned()?original:before;
-        if(saved.value<0||saved.value>4800||saved.active&&saved.value<3500)throw new IOException("Invalid prior FV");
+        if(saved.active&&(saved.value<3500||saved.value>4800))throw new IOException("Invalid prior FV");
+        if(!saved.active||saved.value<=target){
+            restore();
+            return;
+        }
+        if(owned()&&before.active&&applied==target)return;
         driver.journal(saved,applied,target);
         original=saved;
         pending=target;
