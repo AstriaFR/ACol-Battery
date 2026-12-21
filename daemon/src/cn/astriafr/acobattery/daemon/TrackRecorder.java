@@ -492,6 +492,11 @@ final class TrackRecorder {
         if (gap || b.wall <= a.wall || Math.abs((b.wall - a.wall) - dt) > 2000) {
             split = Collections.singletonMap(Core.UNATTRIBUTED, dt);
             t.timelineReady = false;
+        } else if (host.requestsPaused()) {
+            // Old sessions without deferred attribution must not query UsageStats during sleep.
+            boolean off = host.screenState.changedAt <= a.elapsed && !t.sampling.interactive;
+            split = Collections.singletonMap(off ? Core.OFF : Core.UNATTRIBUTED, dt);
+            t.timelineReady = false;
         } else {
             try {
                 host.usageCheckedAt = System.currentTimeMillis();

@@ -7,13 +7,13 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.Map;
-import java.util.regex.Matcher;
+import cn.astriafr.acobattery.daemon.ChargingCurrentControl.Handoff;
 import static cn.astriafr.acobattery.daemon.OplusVotes.ForceState;
 import static cn.astriafr.acobattery.daemon.OplusVotes.Node.FV_MAX;
 
 /** Temporary FV_MAX ownership follows charging, independently of protocol current ownership. */
 final class ChargingFloatVoltage {
-    static final long INTERVAL=10_000;
+    static final long INTERVAL=ChargingTemperatureRegion.INTERVAL;
 
     static final class Table {
         final int[] thresholds,fv,increase;
@@ -44,10 +44,23 @@ final class ChargingFloatVoltage {
             }
         }
 
-        int region(int temperature){
-            int index=0;
-            while(index<thresholds.length&&temperature>=thresholds[index])index++;
-            return index;
+        // These are compact device-tree columns, not the live MMS enum values.
+        // Newer kernels can expand an older table by aliasing several enum entries.
+        static int normalColumn(int columns){
+            switch(columns){
+                case 8:case 9:return 5;
+                case 10:case 11:return 6;
+                default:return -1;
+            }
+        }
+
+        static int offset(Path node,String type,ChargingTemperatureRegion.Layout layout)throws IOException{
+            int[] values=cells(directory(node,type),"fv-mv");
+            int normal=layout!=null&&values.length==layout.count?layout.normal:normalColumn(values.length);
+            if(normal<0||normal+1>=values.length)throw new IOException("Unknown FV layout");
+            int base=values[normal],higher=values[normal+1];
+            if(base<3500||base>4800||higher<3500||higher>4800)throw new IOException("Invalid factory FV");
+            return Math.max(0,base-higher);
         }
 
         // The driver maps NORMAL to index 5 before V3P7.1 and 6 after adding LITTLE_COLD_HIGH.
@@ -55,12 +68,8 @@ final class ChargingFloatVoltage {
         static Integer normalRecommendation(Path node,String type)throws IOException{
             Path directory=directory(node,type);
             int[] fv=cells(directory,"fv-mv");
-            int normal;
-            switch(fv.length){
-                case 8:case 9:normal=5;break;
-                case 10:normal=6;break;
-                default:return null;
-            }
+            int normal=normalColumn(fv.length);
+            if(normal<0)return null;
             int base=fv[normal];
             if(base<3500||base>4800)return null;
             try{
@@ -81,38 +90,18 @@ final class ChargingFloatVoltage {
             return (int)result;
         }
 
-        // Compare the regions immediately below and at the third-highest boundary.
         int[] fullChargeSummary(int dec)throws IOException{
-            if(thresholds.length<3)return null;
-            int lower=thresholds.length-3;
+            int lower=normalColumn(fv.length);
+            if(lower<0)return null;
             int normalMv=hardwareMv(lower,dec);
             int higherMv=hardwareMv(lower+1,dec);
             return higherMv<normalMv?new int[]{normalMv,thresholds[lower],normalMv-higherMv}:null;
         }
 
-        Integer target(int region,int dec,int spec)throws IOException{
-            if(spec<3500||spec>4800)throw new IOException("Invalid FV spec");
-            int measured=hardwareMv(region,dec);
-            long votedBase=(long)spec+dec;
-            if(fv[region]==votedBase)return measured;
-
-            // The driver's compensated temperature and hysteresis can cross a boundary
-            // before or after batt_temp. Never infer a higher FV from a stale vote.
-            Integer adjacent=null;
-            for(int i=region-1;i<=region+1;i+=2){
-                if(i<0||i>=fv.length||fv[i]!=votedBase)continue;
-                int candidate=hardwareMv(i,dec);
-                if(candidate>measured||adjacent!=null&&candidate!=adjacent)return null;
-                adjacent=candidate;
-            }
-            return adjacent;
-        }
     }
 
     interface Driver {
-        Table table()throws IOException;
-        int decrement()throws IOException;
-        int spec()throws IOException;
+        int offset()throws IOException;
         ForceState read(boolean preflight)throws IOException;
         void write(ForceState expected,ForceState state)throws IOException;
         void journal(ForceState original,int applied,int pending)throws IOException;
@@ -208,18 +197,10 @@ final class ChargingFloatVoltage {
         catch(IOException|SecurityException unavailable){return null;}
     }
 
-    ChargingFloatVoltage(ChargingForceLease lease){
+    ChargingFloatVoltage(ChargingForceLease lease,ChargingTemperatureRegion regions){
         this(new Driver(){
-            public Table table()throws IOException{
-                return new Table(deviceNode(),BatteryService.readBatteryType());
-            }
-            public int decrement()throws IOException{return OplusVotes.floatDecrement();}
-            public int spec()throws IOException{
-                Matcher voter=OplusVotes.CURRENT_CLIENT.matcher(OplusVotes.read(FV_MAX.directory.resolve("status")));
-                while(voter.find()){
-                    if("SPEC_VOTER".equals(voter.group(1))&&"1".equals(voter.group(2)))return Integer.parseInt(voter.group(3));
-                }
-                throw new IOException("No active FV spec");
+            public int offset()throws IOException{
+                return Table.offset(deviceNode(),BatteryService.readBatteryType(),regions.layout());
             }
             public ForceState read(boolean preflight)throws IOException{return OplusVotes.forceState(FV_MAX,preflight);}
             public void write(ForceState expected,ForceState state)throws IOException{OplusVotes.writeForceState(FV_MAX,state,expected);}
@@ -230,7 +211,7 @@ final class ChargingFloatVoltage {
     }
 
     private final Driver driver;
-    private Table table;
+    private Integer offset;
     private ForceState original;
     private int applied,pending,failures;
     private long next;
@@ -239,7 +220,7 @@ final class ChargingFloatVoltage {
     ChargingFloatVoltage(Driver driver){this.driver=driver;}
     boolean owned(){return original!=null;}
 
-    void observe(long now,Map<String,String> log){
+    void observe(long now,Map<String,String> log,Handoff policy){
         String status=log.get("prop_status");
         if(!"1".equals(status)&&!"2".equals(status)&&!"3".equals(status)&&!"4".equals(status)){
             String supply=BatteryService.read(BatteryService.PS+"battery/status");
@@ -251,23 +232,15 @@ final class ChargingFloatVoltage {
         boolean ended="1".equals(log.get("batt_full"))||"4".equals(status)||"2".equals(status)||"3".equals(status);
         if(ended){reset();return;}
         if(stopped||restoring){if(owned())restore();return;}
-        if(now<next||!"1".equals(status)&&!owned())return;
-        sample(now,"1".equals(status)?BatteryService.readChargingBatteryTemperature(log):null);
-    }
-
-    private void sample(long now,Integer temperature){
+        if(!"1".equals(status)||policy!=Handoff.WARM){
+            next=0;
+            restore();
+            return;
+        }
+        if(now<next)return;
         next=now+INTERVAL;
         try{
-            if(temperature==null)throw new IOException("No battery temperature");
-            if(table==null)table=driver.table();
-            int region=table.region(temperature);
-            // Read both live values on each low-rate poll. FV_DEC may change at
-            // the same time as the region while SPEC_VOTER stays unchanged.
-            Integer target=table.target(region,driver.decrement(),driver.spec());
-            if(target==null){
-                // Valid reads, but no confirmed target yet. Keep polling this session.
-                restore();
-            }else apply(target);
+            applyOffset();
             failures=0;
         }catch(IOException|RuntimeException failure){
             // Do not leave a previous region's voltage in force while a reading is uncertain.
@@ -276,7 +249,7 @@ final class ChargingFloatVoltage {
         }
     }
 
-    private void apply(int target)throws IOException{
+    private void applyOffset()throws IOException{
         ForceState before=driver.read(true);
         // Check the effective vote even in a stable region. A cleared force can
         // be reasserted, but another active value belongs to an external writer.
@@ -285,14 +258,14 @@ final class ChargingFloatVoltage {
             restore();
             return;
         }
-        // The region is a ceiling on the user's active force, never a request
-        // to enable one. Compare against the saved setting, not our last clamp.
+        // Subtract exactly one factory step from the original manual value,
+        // even when the live region is several steps above NORMAL.
         ForceState saved=owned()?original:before;
-        if(saved.active&&(saved.value<3500||saved.value>4800))throw new IOException("Invalid prior FV");
-        if(!saved.active||saved.value<=target){
-            restore();
-            return;
-        }
+        if(!saved.active)return;
+        if(offset==null)offset=driver.offset();
+        if(offset==0)return;
+        int target=saved.value-offset;
+        if(saved.value>4800||target<3500||target>=saved.value)throw new IOException("Invalid adjusted FV");
         if(owned()&&before.active&&applied==target)return;
         driver.journal(saved,applied,target);
         original=saved;
@@ -306,7 +279,7 @@ final class ChargingFloatVoltage {
 
     void reset(){
         restore();
-        table=null;failures=0;next=0;stopped=false;
+        offset=null;failures=0;next=0;stopped=false;
     }
 
     private void restore(){

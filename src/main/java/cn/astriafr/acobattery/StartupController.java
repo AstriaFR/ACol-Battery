@@ -34,7 +34,6 @@ import java.security.MessageDigest;
 import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.Locale;
-import java.util.List;
 
 /** Initialization, root deployment, recovery and startup reports. */
 final class StartupController {
@@ -60,9 +59,11 @@ final class StartupController {
     boolean canRebuild,rebuilding,showingFallbackReport;
     private boolean awaitingDatabaseBackup;
     LinearLayout errorActions,initializationContent;ProgressBar progress;
-    String errorReport="",downgradeReport="",openedReport="";JSONObject probeReport;
-    List<StartupFeedback.Notice> pendingNotices=java.util.Collections.emptyList();
-    AlertDialog startupNotice;View reportHome;
+    String errorReport="",openedReport="";JSONObject probeReport;
+    private java.util.List<StartupFeedback.Notice> pendingNotices=java.util.Collections.emptyList();
+    private String downgradeReport="";
+    private AlertDialog startupNotice;
+    View reportHome;
     StartupController(MainActivity app,Bundle state){
         this.app=app;
         if(state!=null&&state.containsKey(DATABASE_BACKUP_REPORT)){
@@ -93,7 +94,12 @@ final class StartupController {
         if(previous!=null)previous.close();
     }
     void close(){
-        initialized=false;disconnect();pendingNotices=java.util.Collections.emptyList();
+        initialized=false;disconnect();
+        clearStartupNotice();
+    }
+    private void clearStartupNotice(){
+        pendingNotices=java.util.Collections.emptyList();
+        downgradeReport="";
         if(startupNotice!=null){startupNotice.dismiss();startupNotice=null;}
     }
     JSONObject connectRoot(java.util.function.Consumer<String> phase,boolean commit)throws Exception{
@@ -210,8 +216,7 @@ final class StartupController {
         errorPage.bringToFront();if(entering)PageMotion.enter(errorPage);
     }
     void closeErrorPage(){PageMotion.hide(errorPage);showingFallbackReport=false;}
-    String prepareDowngradeReport(JSONObject probe,JSONObject status,List<StartupFeedback.Notice> notices){
-        if(notices.isEmpty())return "";
+    private String archiveDowngrade(JSONObject probe,JSONObject status){
         String report="时间："+new SimpleDateFormat("yyyy-MM-dd HH:mm:ss Z",Locale.US).format(new Date())+"\n版本："+appVersion()+"\n设备："+Build.MANUFACTURER+" "+Build.MODEL+" / Android "+Build.VERSION.RELEASE+"\n"+StartupFeedback.downgradeReport(probe,status);
         archiveError("fallback","初始化降级",report);
         return report;
@@ -385,8 +390,8 @@ final class StartupController {
         if(app.getSharedPreferences("maintenance",Context.MODE_PRIVATE).getBoolean("clearPending",false)){if(authorized!=null)authorized.close();app.clearAllData();return;}
         synchronized(channelLock){rootReady=false;initialStatus="";}
         canRebuild=false;if(rebuild!=null)rebuild.setVisibility(View.GONE);
-        probeReport=null;downgradeReport="";pendingNotices=java.util.Collections.emptyList();
-        if(startupNotice!=null){startupNotice.dismiss();startupNotice=null;}
+        probeReport=null;
+        clearStartupNotice();
         retry.setVisibility(View.GONE);progress.setVisibility(View.VISIBLE);
         if(errorActions!=null)errorActions.setVisibility(View.GONE);
         if(errorText!=null)errorText.setText("");
@@ -435,11 +440,16 @@ final class StartupController {
                 RootSession session=root;
                 if(session!=null&&!app.destroyed)session.installBootEntry(startupStatus);
                 java.util.List<StartupFeedback.Notice> notices=StartupFeedback.notices(probeReport,startupStatus);
-                String report=prepareDowngradeReport(probeReport,startupStatus,notices);
+                String report=notices.isEmpty()?"":archiveDowngrade(probeReport,startupStatus);
                 app.getSharedPreferences("startup",Context.MODE_PRIVATE).edit().putBoolean("initialized",true).putInt("androidSdk",Build.VERSION.SDK_INT).commit();
                 archive.delete();
                 phase("初始化完成","正在打开电池记录");
-                app.runOnUiThread(()->{if(!app.destroyed){pendingNotices=notices;downgradeReport=report;app.browser.showNative();}});
+                app.runOnUiThread(()->{
+                    if(app.destroyed)return;
+                    pendingNotices=notices;
+                    downgradeReport=report;
+                    app.browser.showNative();
+                });
             }catch(Exception e){
                 disconnect();
                 if(app.clearingData||app.transferringData)return;
@@ -483,11 +493,8 @@ final class StartupController {
                 }
                 if(!state.equals("READY"))throw new IOException("无法确认后台运行环境，请重试连接。");
                 // Reuse a healthy recorder, or restart it without re-probing.
-                JSONObject startupStatus=connectRoot(text->{},false);
+                connectRoot(text->{},false);
                 discardOldReports();
-                java.util.List<StartupFeedback.Notice> notices=StartupFeedback.notices(null,startupStatus);
-                String report=prepareDowngradeReport(null,startupStatus,notices);
-                app.runOnUiThread(()->{if(!app.destroyed){pendingNotices=notices;downgradeReport=report;showStartupNotice();}});
             }catch(Exception e){
                 disconnect();
                 if(app.clearingData||app.transferringData)return;

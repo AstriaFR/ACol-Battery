@@ -26,6 +26,8 @@ final class DaemonServer {
     private static final long LIVE_READING_REFRESH_MS = 1000;
 
     private final Main host;
+    // Separate observer: opening Settings must not change the controller's sampling cadence.
+    private final ChargingTemperatureRegion displayRegion=new ChargingTemperatureRegion();
     private volatile DailyUsage dailyUsage;
     private final Semaphore rpcSlots = new Semaphore(8);
     private final Semaphore watchSlots = new Semaphore(8);
@@ -122,9 +124,9 @@ final class DaemonServer {
                                 answer = host.store.chargeIntegral(args.getLong(0), args.getLong(1), args.getLong(2));
                             } else if (action.equals("detail_curve") || action.equals("performance") || action.equals("battery_history_detail") ||
                                 action.equals("battery_history_trend") || action.equals("oplus_votes") || action.equals("cool_down_details")) answer = dispatch(req);
-                            else if (action.equals("set_oplus_vote") || action.equals("reset_oplus_votes")
+                            else if (action.equals(ReserveSoc.ACTION) || action.equals("set_oplus_vote") || action.equals("reset_oplus_votes")
                                 || action.equals("set_charging_mode") || action.equals("set_advanced_auto_restore")
-                                || action.equals(ChargingThermal.ACTION) || action.equals(AdvancedRestore.UPGRADE_ACTION)) {
+                                || action.equals(ChargingThermal.ACTION) || action.equals(Pd20W.SET) || action.equals(AdvancedRestore.UPGRADE_ACTION)) {
                                 synchronized (host.advancedRestore) {
                                     answer = dispatch(req);
                                 }
@@ -152,6 +154,11 @@ final class DaemonServer {
     }
 
     void watchFrontend(LocalSocket socket, JSONArray args) throws Exception {
+        // The activity opens a live stream on resume. Verify stale screen-off
+        // state before the pause guard can close that stream immediately.
+        synchronized (host.mutex) {
+            host.recoverScreenOn();
+        }
         int mode = args == null ? 0 : args.optInt(2, 0);
         if (mode == ACCELERATION_WATCH_MODE) {
             watchAcceleration(socket);
@@ -174,7 +181,7 @@ final class DaemonServer {
         Map<Long, Long> sentUsage = new LinkedHashMap<>();
         ChargingHandshake.Live adapter = mode == HOME_WATCH_MODE ? ChargingHandshake.SYSTEM.new Live() : null;
         // A bounded lease also closes an orphaned stream if a renderer dies before receiving its PID.
-        while (SystemClock.elapsedRealtime() - began < 300000) {
+        while (!host.requestsPaused() && SystemClock.elapsedRealtime() - began < 300000) {
             long started = SystemClock.elapsedRealtime();
             JSONObject packet;
             Core.Reading homeReading = null;
@@ -251,8 +258,8 @@ final class DaemonServer {
 
     private void watchAcceleration(LocalSocket socket) throws Exception {
         long began = SystemClock.elapsedRealtime(), revision = -1, sentAt = 0;
-        while (SystemClock.elapsedRealtime() - began < 300000) {
-            JSONObject readings = host.chargingAcceleration.awaitReadings(revision, sentAt);
+        while (!host.requestsPaused() && SystemClock.elapsedRealtime() - began < 300000) {
+            JSONObject readings = host.chargingAcceleration.awaitReadings(revision, sentAt, host::requestsPaused);
             if (readings == null) return;
             sentAt = SystemClock.elapsedRealtime();
             revision = readings.getLong("controlRevision");
@@ -263,7 +270,7 @@ final class DaemonServer {
 
     private void watchSettings(LocalSocket socket) throws Exception {
         long began = SystemClock.elapsedRealtime();
-        while (SystemClock.elapsedRealtime() - began < 300000) {
+        while (!host.requestsPaused() && SystemClock.elapsedRealtime() - began < 300000) {
             JSONObject packet;
             synchronized (host.mutex) {
                 packet = new JSONObject().put("ok", true).put("status", status(false));
@@ -278,7 +285,7 @@ final class DaemonServer {
         String sentSnapshot = null;
         ChargingHandshake.Live adapter = ChargingHandshake.SYSTEM.new Live();
         boolean includeSnapshot = snapshot;
-        while (SystemClock.elapsedRealtime() - began < 300000) {
+        while (!host.requestsPaused() && SystemClock.elapsedRealtime() - began < 300000) {
             long started = SystemClock.elapsedRealtime();
             JSONObject packet, liveReading;
             boolean compensationFloor,doubleCellCurrent,halfChargeCurrent;
@@ -353,18 +360,19 @@ final class DaemonServer {
             return host.deferred.homeDischargeUsage(selected);
         }
         if (action.equals(Pd20W.STATUS)) {
-            if(p.length()!=0)throw new IOException("PD20W 参数无效。");
+            if(p.length()!=0)throw new IOException("普通充电加速参数无效。");
             return host.pd20w.snapshot(host.cellProfile.confirmedCount());
         }
         if (action.equals(Pd20W.SET)) {
-            if(host.stopping||p.length()!=1||!p.optString(0).matches("[01]"))throw new IOException("PD20W 参数无效。");
+            if(host.stopping||p.length()!=1||!p.optString(0).matches("[01]"))throw new IOException("普通充电加速参数无效。");
             try{
-                if(p.optString(0).equals("1")){
-                    PowerInputs.Result power=online(host.ctx);
-                    boolean connected=power.known&&power.online;
-                    host.pd20w.enable(host.cellProfile.confirmedCount(),connected,connected?host.readPd20WLevel():Double.NaN);
-                }else host.pd20w.disable();
+                host.advancedRestore.setOrdinaryAcceleration(host.cellProfile.confirmedCount(),p.optString(0).equals("1"));
             }finally{host.wakeCollector();}
+            return o;
+        }
+        if (action.equals(ReserveSoc.ACTION)) {
+            if(host.stopping||p.length()!=1)throw new IOException("预留电量设置无效");
+            host.advancedRestore.setReserveSoc(p.getString(0));
             return o;
         }
         if (action.equals("oplus_votes")) {
@@ -383,7 +391,10 @@ final class DaemonServer {
                 if(fullCharge!=null)o.put("fullChargeThreshold",new JSONObject()
                     .put("normalMv",fullCharge[0]).put("boundaryDeciC",fullCharge[1]).put("dropMv",fullCharge[2]));
                 o.put("fastDropSocMv",readFastDropSocVoltage(batteryType));
+                o.put("reserveSocStock",ReserveSoc.stock());
             }
+            o.put("reserveSoc",host.advancedRestore.reserveSnapshot());
+            o.put("currentTempRegion",displayRegion.currentLabel());
             o.put("nodes",nodes).put("highDesignCapacity", host.battery.usesLowVoltageProfile())
                 .put("batteryType", optionalText(batteryType))
                 .put("advancedAutoRestore", host.advancedRestore.enabled()).put("hasAdvancedTargets", host.advancedRestore.hasTargets())
@@ -415,7 +426,12 @@ final class DaemonServer {
                     count>=3?Integer.valueOf(originalMaxCurrent):null,count>=4?Integer.valueOf(thirdPartyMaxCurrent):null,
                     count>=5&&!keepOriginal?Integer.valueOf(originalVoltage):null,count==6?Integer.valueOf(thirdPartyVoltage):null);
             }finally{
-                if(wasEnabled&&!host.chargingAcceleration.enabled())host.advancedRestore.accelerationDisabled();
+                boolean enabledNow=host.chargingAcceleration.enabled();
+                if(wasEnabled!=enabledNow){
+                    host.advancedRestore.syncOrdinaryAcceleration(enabledNow?host.cellProfile.confirmedCount():0,false);
+                    if(!enabledNow)host.advancedRestore.accelerationDisabled();
+                    host.wakeCollector();
+                }
             }
             return o.put("chargeThermal",host.chargingAcceleration.snapshot(false));
         }
@@ -551,7 +567,7 @@ final class DaemonServer {
         if (action.equals("cache_records")) return host.store.cacheRecords(p);
         if (action.equals("live")) return live(p);
         if (action.equals("status")) return status();
-        if (action.equals("diagnostics")) return o.put("native", Main.waitDiagnostics()).put("entries", FallbackDiagnostics.snapshot());
+        if (action.equals("diagnostics")) return o.put("native", Main.waitDiagnostics()+host.wakeLock.diagnostics()).put("entries", FallbackDiagnostics.snapshot());
         if (action.equals("error_logs")) return new ErrorLogStore(new File(host.data, "error-logs")).list(p.optInt(0, 0), 40).put("ok", true);
         if (action.equals("clear_error_logs")) {
             new ErrorLogStore(new File(host.data, "error-logs")).clear();
@@ -683,13 +699,13 @@ final class DaemonServer {
     }
 
     private JSONObject status(boolean includeReading) throws Exception {
-        host.reconcileScreen(true);
         JSONObject o = new JSONObject().put("ok", true).put("recorderReady", host.recorderReady && !host.stopping).put("version", "3.2.2").put("resumeProtocol", 1).put("fastEnabled", host.fastEnabled)
             .put("androidSdk", Build.VERSION.SDK_INT).put("androidVersion", Build.VERSION.RELEASE).put("screenEventApi", host.screenEventApi)
             .put("highDesignCapacity", host.battery.usesLowVoltageProfile());
         o.put("powerDisplayEnabled", host.powerIndicator.state.enabled).put("powerDisplayError", host.powerIndicator.error());
         o.put("retentionThresholdPct", host.settings.optInt("deletePct", SettingsStore.DEFAULT_DELETE_PCT)).put("hideThresholdPct", host.settings.optInt("hidePct", SettingsStore.DEFAULT_HIDE_PCT)).put("settings", host.settings).put("recordingEnabled", host.recordingEnabled).put("recordingProblem", host.recordingProblem);
-        o.put("recordingEnabled", host.recordingEnabled).put("state", host.normalTrack.state).put("session", host.preferredSession()).put("normalSession", host.normalTrack.session).put("gameSession", host.gameTrack.session).put("capabilities", host.capabilities).put("cellCount", host.cellProfile.count).put("manualCellCount", host.cellProfile.manual).put("listVersion", host.settingsVersion);
+        host.wakeLock.report(o,"capabilities",host.capabilities);
+        o.put("recordingEnabled", host.recordingEnabled).put("state", host.normalTrack.state).put("session", host.preferredSession()).put("normalSession", host.normalTrack.session).put("gameSession", host.gameTrack.session).put("cellCount", host.cellProfile.count).put("manualCellCount", host.cellProfile.manual).put("listVersion", host.settingsVersion);
         o.put("tailProgress", host.normalTrack.fullGate.progress(SystemClock.elapsedRealtime()));
         o.put("interactive", host.screenState.known ? host.normalTrack.sampling.interactive : JSONObject.NULL).put("sampleIntervalMs", host.interval());
         o.put("gamePowerIntervalMs", host.powerIntervalMs());

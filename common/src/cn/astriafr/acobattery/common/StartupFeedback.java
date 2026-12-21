@@ -104,7 +104,7 @@ public final class StartupFeedback {
     }
     static void appendDiagnostics(StringBuilder out,String stage,JSONObject data){
         if(data==null)return;out.append("【").append(stage).append("】\n");
-        for(String key:new String[]{"androidSdk","nativeCapabilities","capabilities","cellCount","recordingProblem","readingRecoveryProblem","screenEventApi","screenListener","screenFallback","screenStateKnown","screenStateAvailable","screenStateSource","screenError","usageError","error","powerInputDiagnostics","diagnosticsError","bootEntryError"})
+        for(String key:new String[]{"androidSdk","nativeCapabilities","capabilities","wakeLockBackend","cellCount","recordingProblem","readingRecoveryProblem","screenEventApi","screenListener","screenFallback","screenStateKnown","screenStateAvailable","screenStateSource","screenError","usageError","error","powerInputDiagnostics","diagnosticsError","bootEntryError"})
             if(data.has(key))out.append(key).append("：").append(data.opt(key)).append('\n');
         JSONObject reading=data.optJSONObject("reading");
         if(reading!=null)for(String key:new String[]{"onlineKnown","online","onlineSource","rmSource","rm","pct","voltageSource","currentSource","fv","driverFull","enabled","source","error"})
@@ -129,7 +129,7 @@ public final class StartupFeedback {
         if(caps>=0){
             if((caps&1)==0)out.add(new Notice("休眠采样受限","已改用普通定时等待，不能保证深度休眠期间准时采样。"));
             if((caps&2)==0)out.add(new Notice("电源监听受限","已改用采样时检查，插拔充电器的识别可能延迟。"));
-            if((caps&4)==0)out.add(new Notice("唤醒锁不可用","将继续尝试采样，休眠期间的读取可能中断。"));
+            if((caps&4)==0&&!"pending".equals(data.optString("wakeLockBackend")))out.add(new Notice("唤醒锁不可用","将继续尝试采样，休眠期间的读取可能中断。"));
         }
         if(!data.optBoolean("screenStateAvailable",data.optBoolean("screenStateKnown",true)))
             out.add(new Notice("屏幕状态暂不可用","暂时无法确认亮息屏状态，将保留已知状态并继续尝试读取。"));

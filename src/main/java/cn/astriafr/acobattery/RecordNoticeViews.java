@@ -46,7 +46,7 @@ final class RecordNoticeViews {
             detail=ChargeProtocolText.format(sample.getString("protocol"),sample.getLong("handshakeMw",0));
         }else{
             double wh=number(sample,"wh");
-            electrical=metric(wh,wh<2?"%.2f":"%.1f","Wh");
+            electrical=metric(wh,"%.1f","Wh");
             detail=duration(minutes);
         }
         String capacity=metric(number(sample,"rm"),"%.0f","mAh");

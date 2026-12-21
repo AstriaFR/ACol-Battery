@@ -35,7 +35,7 @@ private fun Front.drainSummary(layout:LinearLayout,stats:List<JSONObject>){
             put(text("  $label",12,ink,true),-2,0,1f)
             put(text(ratio(value,total),11,tone,true),-2,-2)
         }
-        val wh=if(value>0)(value/1000).f(2) else "—"
+        val wh=if(value>0)(value/1000).f(1) else "—"
         val line=rows.put(box(true),20,gap=6)
         line.setPadding(dp(15),0,0,0)
         val power=a.num("avgPower",2)
@@ -66,7 +66,7 @@ private fun Front.drainSummary(layout:LinearLayout,stats:List<JSONObject>){
     }
     val center=box().apply{gravity=Gravity.CENTER}
     center.row{
-        put(text(if(total>0)(total/1000).f(2) else "—",18,ink,true),-2,-2)
+        put(text(if(total>0)(total/1000).f(1) else "—",18,ink,true),-2,-2)
         put(text(" Wh",10,muted),-2,-2)
         gravity=Gravity.CENTER
     }
@@ -162,7 +162,7 @@ internal fun Front.energyPanel(initial:JSONObject,chart:Curve):(JSONObject?)->Un
         val selected=++selection
         graph.picked=h;graph.invalidate()
         val amount=data.optJSONArray("hours")?.optDouble(h,0.0)?:0.0
-        val value=if(energy)amount.f(2)+" Wh" else rounded(amount.toLong())
+        val value=if(energy)amount.f(1)+" Wh" else rounded(amount.toLong())
         val title=h.toString().padStart(2,'0')+":00—"+(h+1).toString().padStart(2,'0')+":00   "+value
         hint.update(title)
         if(!details)return
@@ -178,7 +178,7 @@ internal fun Front.energyPanel(initial:JSONObject,chart:Curve):(JSONObject?)->Un
             val names=data.optJSONObject("labels")
             val entries=data.optJSONArray("apps")?.optJSONArray(h)?.rows().orEmpty()
             show(entries.sortedByDescending{it.optDouble(1)}.filter{it.optDouble(1)>=.015}.map{
-                val pkg=it.getString(0);HourLine(names?.optString(pkg,pkg)?:pkg,it.getDouble(1).f(2)+" Wh",pkg=pkg)
+                val pkg=it.getString(0);HourLine(names?.optString(pkg,pkg)?:pkg,it.getDouble(1).f(1)+" Wh",pkg=pkg)
             })
         }else{
             val a=max(start,date.atTime(h,0).atZone(zone).toInstant().toEpochMilli())
@@ -244,9 +244,9 @@ internal fun Front.energyPanel(initial:JSONObject,chart:Curve):(JSONObject?)->Un
         val raw=DoubleArray(24){values.optDouble(it,0.0)}
         val tone=if(key.power)energyTone else mint
         val maximum=page.maximum
-        val ticks=if(key.power)List(4){(maximum*(3-it)/3).f(2).trimEnd('0').trimEnd('.')} else null
+        val ticks=if(key.power)List(4){(maximum*(3-it)/3).f(1)} else null
         val bars=LongArray(24){if(key.power)(raw[it]*3600000/maximum).toLong() else raw[it].toLong()}
-        val amount=if(key.power)raw.sum().f(2)+" Wh" else rounded(raw.sum().toLong())
+        val amount=if(key.power)raw.sum().f(1)+" Wh" else rounded(raw.sum().toLong())
         val label=key.day.wall(zone).stamp("MM/dd")
         return BarPage(bars,color=tone,ticks=ticks){
             ++token;++selection;detailsByHour.clear()

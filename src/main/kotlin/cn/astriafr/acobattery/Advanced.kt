@@ -11,13 +11,12 @@ private val overrides=linkedMapOf(
     "DEC_DELTA" to Field("浮充降压修正"),"FV_MAX" to Field("浮充电压上限"),"FV_MIN" to Field("浮充电压设定"),
     "GAUGE_UPDATE" to Field("电流计采样间隔","s",20000),"COOL_DOWN" to Field("温控限流档位",""),
     "WIRED_FCC" to Field("普通有线电池电流","mA",6000),"WIRED_ICL" to Field("普通有线输入电流","mA",3000),
-    "PPS_CURR" to Field("PPS 电流","mA",7000),"UFCS_CURR" to Field("UFCS 电流","mA",12000),
-    "VOOC_CURR" to Field("VOOC 电流","mA",12000)
+    "PPS_CURR" to Field("PPS 电流","mA",7000),"UFCS_CURR" to Field("UFCS 电流","mA",12000)
 )
 internal fun Front.advanced(data:JSONObject){
     val nodes=data.getJSONObject("nodes")
     val thermal=data.getJSONObject("chargeThermal")
-    val fields=overrides+mapOf("TARGET_TERM_VOLTAGE" to Field("厂商截止"),"TARGET_SHUTDOWN_VOLTAGE" to Field("厂商关机"),"FV_DEC" to Field("FV_DEC"))
+    val fields=overrides+mapOf("TARGET_TERM_VOLTAGE" to Field("厂商截止"),"TARGET_SHUTDOWN_VOLTAGE" to Field("厂商关机"),"FV_DEC" to Field("FV_DEC"),"VOOC_CURR" to Field("VOOC_CURR","mA"))
     val modes=listOf("","CHG_DISABLE","WIRED_CHARGE_SUSPEND","PLC")
     val modeNames=listOf("无","暂停","禁止","旁路")
     fun modeIndex(n:JSONObject)=modes.indexOfFirst{n.optJSONObject(it)?.optBoolean("forced")==true}.coerceAtLeast(0)
@@ -43,10 +42,18 @@ internal fun Front.advanced(data:JSONObject){
         }
     }
     val fastDropMv=data.optInt("fastDropSocMv").takeIf{it>0}
-    val profile=mapOf("归零电压" to (fastDropMv?.let{"$it mV"}?:"-"),"电池类型" to data.str("batteryType"))
-    val voltageKeys=listOf("GAUGE_TERM_VOLTAGE","TARGET_TERM_VOLTAGE","GAUGE_SHUTDOWN_VOLTAGE","TARGET_SHUTDOWN_VOLTAGE")+
-        profile.keys+listOf("DEC_DELTA","FV_DEC","FV_MAX","FV_MIN")
-    val otherKeys=listOf("WIRED_FCC","WIRED_ICL","PPS_CURR","UFCS_CURR","VOOC_CURR","COOL_DOWN","mode","GAUGE_UPDATE")
+    val reserve=data.optJSONObject("reserveSoc")
+    val reserveStock=data.optInt("reserveSocStock",-1)
+    fun reserveColor(value:String,packet:JSONObject)=
+        if(reserveSocAdjusted(value,reserveStock,packet.optJSONObject("reserveSoc")?.optBoolean("zeroVerified")==true))mint else ink
+    fun reserveText(packet:JSONObject)=packet.optJSONObject("reserveSoc")?.optString("display")?.takeIf{it.isNotBlank()}?:"—"
+    fun regionText(packet:JSONObject)=if(packet.isNull("currentTempRegion"))"—" else packet.getString("currentTempRegion")
+    val profile=mapOf("预留电量" to reserveText(data),"欠压电压" to (fastDropMv?.let{"$it mV"}?:"—"),
+        "当前温区" to regionText(data),"电池类型" to data.str("batteryType"))
+    val profileViews=mutableMapOf<String,TextView>()
+    val voltageKeys=listOf("GAUGE_TERM_VOLTAGE","TARGET_TERM_VOLTAGE","GAUGE_SHUTDOWN_VOLTAGE","TARGET_SHUTDOWN_VOLTAGE",
+        "DEC_DELTA","FV_DEC","FV_MAX","FV_MIN","预留电量","欠压电压")
+    val otherKeys=listOf("WIRED_FCC","WIRED_ICL","PPS_CURR","UFCS_CURR","VOOC_CURR","COOL_DOWN","mode","GAUGE_UPDATE","当前温区","电池类型")
     body.card(12){
         setPadding(dp(12),dp(9),dp(12),dp(12))
         row{
@@ -69,7 +76,7 @@ internal fun Front.advanced(data:JSONObject){
                             effective[key]=values.put(text("",12,ink,true).apply{setSingleLine()},-1,-2)
                         }else{
                             values.put(text(name,11,muted),-1,-2)
-                            values.put(text(fixed,12,ink,true).apply{
+                            profileViews[key]=values.put(text(fixed,12,if(key=="预留电量")reserveColor(fixed,data) else ink,true).apply{
                                 gravity=Gravity.END or Gravity.CENTER_VERTICAL
                                 setPadding(dp(4),0,0,0)
                                 setSingleLine()
@@ -105,29 +112,39 @@ internal fun Front.advanced(data:JSONObject){
     val ufcs=ufcsDisabled(nodes)
     val enabled=thermal.optBoolean("enabled")
     val temperatureControl=thermal.optBoolean("temperatureControl",true)
+    val managesCoolDown=thermal.optBoolean("managesCoolDown",enabled&&temperatureControl)
     val available=thermal.optBoolean("available")
     val startIssue=thermal.optString("startIssue")
-    val lowProfile=data.optBoolean("highDesignCapacity")
+    val fieldPainters=mutableListOf<(JSONObject)->Unit>()
     fun LinearLayout.field(key:String){
         val field=overrides.getValue(key)
-        val node=nodes.optJSONObject(key)
         val interval=key=="GAUGE_UPDATE"
-        val min=if(interval)500 else node?.optInt("min",0)?:0
-        val limit=if(interval)20000 else node?.optInt("max",field.limit)?:field.limit
-        val forced=node?.optBoolean("forced")==true
-        val source=if(forced)"forceValue" else "effective"
-        val raw=node?.takeUnless{it.isNull(source)}?.optInt(source)
-        val missing=node==null||node.optBoolean("missing")||node.optBoolean("controlMissing")
-        val managed=key=="COOL_DOWN"&&enabled&&temperatureControl||key=="FV_MAX"&&thermal.optBoolean("floatVoltageOwned")
-        val canEdit=!missing&&!node.isNull("forced")&&(forced||limit>0)&&!managed
+        val managed=key=="COOL_DOWN"&&managesCoolDown||key=="FV_MAX"&&thermal.optBoolean("floatVoltageOwned")
+        fun state(n:JSONObject)=ParameterFieldState(n.optJSONObject(key),field.limit,interval,managed)
+        var latest=state(nodes)
         row{
             minimumHeight=dp(if(key=="COOL_DOWN")40 else 46)
             val name=put(box(),-2,0,1f)
             name.label(field.name,14,ink,true);name.label(key,10,muted)
-            val label=when{missing->"接口缺失";forced&&raw!=null->(show(key,raw)+" "+field.unit).trim();else->"厂商策略"}
-            val v=put(buttonText(label,14,if(forced||canEdit)mint else muted).apply{gravity=Gravity.CENTER;background=outline(surface,10,hair)},34,108)
-            if(managed)v.alpha=.4f
-            if(canEdit)v.press{
+            val v=put(buttonText("",14,ink).apply{gravity=Gravity.CENTER;background=outline(surface,10,hair)},34,108)
+            fun paint(n:JSONObject){
+                val s=state(n)
+                latest=s
+                v.update(when{
+                    s.missing->"接口缺失"
+                    s.forced&&s.raw!=null->(show(key,s.raw)+" "+field.unit).trim()
+                    else->"厂商策略"
+                })
+                v.setTextColor(if(s.forced||s.canEdit)mint else muted)
+                v.alpha=if(s.managed).4f else 1f
+                v.isClickable=s.canEdit
+                v.isFocusable=s.canEdit
+            }
+            fieldPainters+=::paint
+            v.press{
+                val s=latest
+                if(!s.canEdit)return@press
+                val (min,limit,raw)=Triple(s.min,s.limit,s.raw)
                 val range=if(limit>0)show(key,min)+"–"+show(key,limit)+" "+field.unit else ""
                 input(field.name,if(raw!=null)show(key,raw) else "",{
                     val restore={write("set_oplus_vote $key stock")}
@@ -135,39 +152,38 @@ internal fun Front.advanced(data:JSONObject){
                 },field.unit,range,if(interval)1 else 0,key=="DEC_DELTA"){s->
                     val value=if(interval)s.toBigDecimal().movePointRight(3).intValueExact() else s.toInt()
                     require(limit>0&&value in min..limit&&(!interval||value%100==0))
-                    val submit={write("set_oplus_vote $key $value")}
-                    if(field.dischargeVoltage&&value<2700&&!lowProfile){
-                        confirm("低电压风险确认",field.name+"   $s "+field.unit+
-                            "\n设置低于 2700 mV 的电压可能会对电池造成损伤。是否仍要应用？",submit)
-                    }else submit()
+                    write("set_oplus_vote $key $value")
                 }
             }
+            paint(nodes)
         }
     }
+    lateinit var reserveButton:TextView
+    lateinit var paintPreset:(JSONObject)->Unit
+    var reserveDisplay=reserveText(data)
     body.card(13){
         label("常规解容",16,mint,true)
-        val preset=CapacityPreset(data)
         row{
-            put(text("推荐  "+preset.summary,12,muted),30,0,1f)
+            val summary=put(text("",12,muted),30,0,1f)
             val slot=put(FrameLayout(app),30,108)
-            slot.addView(action("一键应用",size=11){
-                read({
-                    for((key,value) in preset.pending){
-                        if(key!="FV_MAX")api("set_oplus_vote $key $value")
-                    }
-                    // Check again in case charging acceleration took ownership before FV_MAX is written.
-                    if(preset.hasFloatVoltage){
-                        val fresh=CapacityPreset(api("oplus_votes 1"))
-                        fresh.pending["FV_MAX"]?.let{api("set_oplus_vote FV_MAX $it")}
-                    }
-                }){reload()}
+            lateinit var applyButton:TextView
+            applyButton=action("一键应用",size=11){
+                applyCapacityPreset()
+                if(applyingPreset)applyButton.apply{isEnabled=false;alpha=.45f}
             }.apply{
                 minHeight=0;setPadding(0,0,0,0)
-                if(preset.pending.isEmpty()){isEnabled=false;alpha=.45f}
-            },FrameLayout.LayoutParams(dp(68),dp(26),Gravity.CENTER))
+            }
+            slot.addView(applyButton,FrameLayout.LayoutParams(dp(68),dp(26),Gravity.CENTER))
+            paintPreset={packet->
+                val preset=CapacityPreset(packet,android.os.Build.MODEL,data)
+                summary.update("推荐  "+preset.summary)
+                applyButton.isEnabled=!applyingPreset&&preset.pending.isNotEmpty()
+                applyButton.alpha=if(applyButton.isEnabled)1f else .45f
+            }
+            paintPreset(data)
         }
         field("GAUGE_TERM_VOLTAGE");field("GAUGE_SHUTDOWN_VOLTAGE")
-        val note="进入超级省电取决于电量计截止电压"+(fastDropMv?.let{"\n关机实际还受到内核的快速归零电压限制：${it}mV"}?:"")
+        val note="进入超级省电取决于电量计截止电压\n若要追求极致可继续下调截止电压，但低电量可能突然关机"
         label(note,11,muted,gap=3).setLineSpacing(0f,1.35f)
         space(6);line();field("DEC_DELTA");line();field("FV_MAX")
         data.optJSONObject("fullChargeThreshold")?.let{threshold->
@@ -175,6 +191,22 @@ internal fun Front.advanced(data:JSONObject){
             val boundary=(threshold.getInt("boundaryDeciC")/10.0).f(1).removeSuffix(".0")
             val drop=threshold.getInt("dropMv")
             label("常规温区下的电压判满阈值:"+normal+"mV，"+boundary+"℃以上会低"+drop+"mV",11,muted,gap=3)
+            space(6)
+        }
+        line()
+        row{
+            minimumHeight=dp(46)
+            put(text("预留电量",14,ink,true),-2,0,1f)
+            val editable=reserve?.optBoolean("editable")==true
+            reserveButton=put(buttonText(reserveDisplay,14,if(editable)mint else muted).apply{
+                gravity=Gravity.CENTER;background=outline(surface,10,hair)
+            },34,108)
+            if(editable)reserveButton.press{
+                input("预留电量",reserveDisplay,reset={write("set_reserve_soc stock")},range="0–5",digits=0){s->
+                    require(s.length==1&&s[0] in '0'..'5')
+                    write("set_reserve_soc $s")
+                }
+            }
         }
     }
     val status=text("",11,mint)
@@ -230,11 +262,11 @@ internal fun Front.advanced(data:JSONObject){
                 label("还可能受到系统温控限制而降流，暖区界限：${warm}℃。",11,muted)
             }
         }
-        if(thermal.has("temperatureControl")){
+        if(enabled&&thermal.has("temperatureControl")){
             toggle("额外温度控制",temperatureControl){write("set_charge_thermal temperature "+it.bit)}
             if(!showTarget)warmNote()
         }
-        if(available){
+        if(enabled&&available){
             val params=listOf("target","originalMaxCurrent","thirdPartyMaxCurrent","originalVoltage","thirdPartyVoltage")
             val titles=listOf("目标温度","原厂适配器最大电流","第三方适配器最大电流","原厂适配器电压","第三方适配器电压")
             fun voltageRange(key:String)=4400..thermal.getInt(key+"Max")
@@ -297,20 +329,26 @@ internal fun Front.advanced(data:JSONObject){
             }
         }
         field("COOL_DOWN")
-        line()
-        toggle("PD20W",pd.first,enabled=pd.second){write("set_pd20w "+it.bit)}
-        label("启用临时9V2.2A快充，90%电量自动关闭",11,muted)
+        if(enabled){
+            line()
+            toggle("普通充电加速",pd.first,enabled=pd.second){write("set_pd20w "+it.bit)}
+            label("提高PD,QC等普通充电和浮充的速度",11,muted)
+            val wiredIssue=data.optJSONObject("pd20w")?.optString("reason").orEmpty()
+            if(wiredIssue.isNotBlank())label(wiredIssue,11,muted)
+        }
+        field("WIRED_FCC");field("WIRED_ICL")
     }
     if(enabled){
         mode=7
         live={packet->packet.optJSONObject("chargeThermal")?.let(::readings)}
         startWatch()
     }
+    lateinit var paintMode:(JSONObject)->Unit
     var pollId=0
     fun poll(){
         val check=++pollId
         request("oplus_votes"){fresh->
-            if(check!=pollId)return@request
+            if(check!=pollId||applyingPreset)return@request
             val t=fresh.getJSONObject("chargeThermal")
             val voltageChanged=listOf("originalVoltage","thirdPartyVoltage","originalVoltageMax","thirdPartyVoltageMax",
                 "originalVoltageDefault","thirdPartyVoltageDefault")
@@ -318,24 +356,49 @@ internal fun Front.advanced(data:JSONObject){
             val updatedNodes=fresh.getJSONObject("nodes")
             val floatChanged=t.optBoolean("floatVoltageOwned")!=thermal.optBoolean("floatVoltageOwned")||
                 updatedNodes.optJSONObject("FV_MAX")?.optInt("forceValue")!=nodes.optJSONObject("FV_MAX")?.optInt("forceValue")
-            if(t.optString("startIssue")!=startIssue||fresh.str("batteryType")!=data.str("batteryType")||floatChanged||voltageChanged||pdState(fresh)!=pd||ufcsDisabled(updatedNodes)!=ufcs||
+            reserveDisplay=reserveText(fresh)
+            reserveButton.update(reserveDisplay)
+            profileViews["预留电量"]?.apply{
+                setTextColor(reserveColor(reserveDisplay,fresh))
+                update(reserveDisplay)
+            }
+            profileViews["当前温区"]?.update(regionText(fresh))
+            val reserveEditable=fresh.optJSONObject("reserveSoc")?.optBoolean("editable")==true
+            val initialReserveEditable=reserve?.optBoolean("editable")==true
+            if(fresh.optBoolean("advancedAutoRestore")!=data.optBoolean("advancedAutoRestore")||
+                reserveEditable!=initialReserveEditable||t.optBoolean("managesCoolDown",enabled&&temperatureControl)!=managesCoolDown||
+                t.optString("startIssue")!=startIssue||fresh.str("batteryType")!=data.str("batteryType")||floatChanged||voltageChanged||pdState(fresh)!=pd||ufcsDisabled(updatedNodes)!=ufcs||
                 t.optBoolean("temperatureControl",true)!=temperatureControl||t.optBoolean("enabled")!=enabled||t.optBoolean("targetLocked")!=thermal.optBoolean("targetLocked")||t.optBoolean("voltageLocked")!=thermal.optBoolean("voltageLocked")||t.optBoolean("available")!=available)reload()
-            else {paintReadings(fresh.getJSONObject("nodes"));readings(t);later(2000){if(check==pollId)poll()}}
+            else {
+                paintPreset(fresh)
+                paintMode(updatedNodes)
+                paintReadings(updatedNodes)
+                fieldPainters.forEach{it(updatedNodes)}
+                readings(t)
+                later(2000){if(check==pollId)poll()}
+            }
         }
     }
     later(2000){if(pollId==0)poll()};refresh=::poll
     body.card(13){
         label("其他",16,mint,true)
         space(10)
-        if(modes.drop(1).any{nodes.optJSONObject(it)?.has("forced")==true}){
-            val selected=modeIndex(nodes)
-            // Selecting “无” also clears a saved mode after the driver has already released it.
-            options(this,"限制充电",selected,true,modeNames,allowReselect=selected==0){n->
-                if(n==0||nodes.optJSONObject(modes[n])?.opt("forced") is Boolean)
-                    write("set_charging_mode $n")
-                else message("接口缺失")
+        val modeHost=put(box())
+        var previous:List<Boolean?>?=null
+        paintMode={current->
+            val flags=modes.map{current.optJSONObject(it)?.opt("forced") as? Boolean}
+            if(flags!=previous){
+                previous=flags
+                modeHost.removeAllViews()
+                val selected=modeIndex(current)
+                if(flags.all{it==null})modeHost.item("限制充电","接口缺失")
+                else options(modeHost,"限制充电",selected,true,modeNames,allowReselect=selected==0){n->
+                    if(n==0||flags[n]!=null)write("set_charging_mode $n")
+                    else message("接口缺失")
+                }
             }
-        }else item("限制充电","接口缺失")
+        }
+        paintMode(nodes)
         label("均依然会显示为充电状态",11,muted,gap=5)
         space(7);line();field("GAUGE_UPDATE");line();space(4)
         toggle("自动恢复参数",data.optBoolean("advancedAutoRestore")){write("set_advanced_auto_restore "+it.bit)}
@@ -358,9 +421,7 @@ internal fun Front.advanced(data:JSONObject){
             value.setSpan(android.text.style.ForegroundColorSpan(danger),0,split,android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
             label("",11,muted).text=value
         }
-        field("WIRED_FCC");field("WIRED_ICL")
-        line()
-        field("PPS_CURR");field("UFCS_CURR");field("VOOC_CURR")
+        field("PPS_CURR");field("UFCS_CURR")
         warning("不建议直接修改，会因触发电压或温度保护而中断充电")
         space(7);line()
         field("FV_MIN");warning("不建议强行设定，可能导致无法充满")

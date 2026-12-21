@@ -11,7 +11,7 @@ internal data class Signal(val key:String,val index:Int,val name:String,val unit
 internal val batterySignals=listOf(
     Signal("pct",2,"系统电量","%",0),Signal("rm",1,"剩余容量","mAh",0),
     Signal("voltage",4,"电压","mV"),Signal("current",3,"电流","mA",0),Signal("power",5,"功率","W",2),
-    Signal("temp",10,"电池温度","℃"),Signal("energy",11,"剩余能量","Wh",2),Signal("ram",14,"内存","GB",2)
+    Signal("temp",10,"电池温度","℃"),Signal("energy",11,"剩余能量","Wh",1),Signal("ram",14,"内存","GB",2)
 )
 internal fun performanceSignals(meta:JSONObject?)=buildList {
     add(Signal("fps",1,"帧率","FPS"))
@@ -114,8 +114,7 @@ internal class Curve(val ui:Front,val signals:List<Signal>,val kind:String,val t
             "energy"->{
                 val configured=limits.optDouble("energyWh",0.0)
                 energyWh=maxOf(configured,max,0.0)
-                val digits=if(configured>0||energyWh<2)2 else 1
-                set(0.0,energyWh,if(energyWh>0)energyWh.f(digits)+" Wh" else "暂无数据")
+                set(0.0,energyWh,if(energyWh>0)energyWh.f(1)+" Wh" else "暂无数据")
             }
             "voltage","temp"->{
                 val volt=s.key=="voltage"

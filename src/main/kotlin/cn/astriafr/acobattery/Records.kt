@@ -2,6 +2,7 @@ package cn.astriafr.acobattery
 
 import android.view.View
 import android.widget.*
+import cn.astriafr.acobattery.common.AppMetadataRequest
 import org.json.JSONArray
 import org.json.JSONObject
 import java.time.*
@@ -271,7 +272,8 @@ internal fun Front.detail(){
                                 val pkg=if(row.isNull(1))"" else row.getString(1)
                                 names[row.getLong(0)]=when {
                                     row.optString(2)!="app"||pkg.isBlank()||pkg=="__screenoff__"->null
-                                    else->resolved[pkg]?:labels?.optString(pkg)?.takeUnless{it.isBlank()||it=="null"}?:pkg
+                                    else->AppMetadataRequest.displayName(pkg,
+                                        resolved[pkg]?:labels?.optString(pkg)?.takeUnless{it.isBlank()||it=="null"}?:pkg)
                                 }
                             }
                             retry=minOf(retry,page.optLong("retryCursor",Long.MAX_VALUE))

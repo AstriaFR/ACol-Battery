@@ -39,8 +39,8 @@ private fun Front.changeLimit(limit:Int,approved:Int=0){
 }
 private fun Front.general(data:JSONObject){
     val config=data.getJSONObject("settings")
-    val keys=listOf("deletePct","hidePct","capacityAh","","voltageMin","voltageMax","tempMin","tempMax","screenOnMinutes","screenOffMinutes","fastSeconds","fastAutoOff","chargeSeconds","performanceSeconds","energyWh","gaugeIntervalOverride")
-    val names=listOf("自动删除百分比","自动隐藏百分比","默认容量量程","","电压下限","电压上限","温度下限","温度上限","亮屏记录间隔","息屏记录间隔","功耗采样间隔","息屏 10 分钟后退出","充电记录间隔","性能采样间隔","默认能量量程","尝试覆盖电流计采样间隔")
+    val keys=listOf("deletePct","hidePct","capacityAh","","voltageMin","voltageMax","tempMin","tempMax","screenOnMinutes","screenOffMinutes","fastSeconds","","chargeSeconds","performanceSeconds","energyWh","gaugeIntervalOverride")
+    val names=listOf("自动删除百分比","自动隐藏百分比","默认容量量程","","电压下限","电压上限","温度下限","温度上限","亮屏记录间隔","息屏记录间隔","功耗采样间隔","","充电记录间隔","性能采样间隔","默认能量量程","尝试覆盖电流计采样间隔")
     val units=listOf("%","%","Ah","","V","V","℃","℃","分钟","分钟","秒","","秒","秒","Wh","")
     val border=if(dark)hair else color("D9E8E1")
     fun LinearLayout.group(padY:Int=11,block:LinearLayout.()->Unit)=card(0) {
@@ -53,7 +53,7 @@ private fun Front.general(data:JSONObject){
         val v=config.str(keys[i])
         val formatted=when(i) {
             10,13 -> config.num(keys[i],1)
-            14 -> if(config.isNull(keys[i]))"未设置" else v
+            14 -> if(config.isNull(keys[i]))"未设置" else config.num(keys[i],1)
             else -> v
         }
         val field=box(true).apply {
@@ -67,8 +67,8 @@ private fun Front.general(data:JSONObject){
             contentDescription=name+" "+formatted+units[i]
         }
         field.press {
-            val ranges=listOf("0–40","0–80","0.01–20.00","","0.00–5.00","0.00–5.00","-20–100","-20–100","1–10","1–120","0.5–20.0","","1.0–10.0","0.5–20.0","0.00–100.00")
-            val digits=when(i){10,12,13->1;2,4,5,14->2;else->0}
+            val ranges=listOf("0–40","0–80","0.01–20.00","","0.00–5.00","0.00–5.00","-20–100","-20–100","1–10","1–120","0.5–20.0","","1.0–10.0","0.5–20.0","0.0–100.0")
+            val digits=when(i){10,12,13,14->1;2,4,5->2;else->0}
             input(name,formatted.takeUnless{it=="—"||it=="未设置"}.orEmpty(),{confirm("恢复默认？",name){write("reset_setting $i")}},units[i],ranges[i]+" "+units[i]+if(digits==0)"\n整数" else "",digits,i==6||i==7,resetOnEmpty=i==14){value->
                 val raw=value.toBigDecimal()
                 val bounds=ranges[i].split("–")
@@ -134,8 +134,7 @@ private fun Front.general(data:JSONObject){
         }
         space(8);setting(10);space(6)
         toggle(names[15],config.optBoolean(keys[15]),info={help(names[15],"gauge")}){write("set_setting 15 ${it.bit} 0")}
-        space(7);setting(13);space(7)
-        toggle(names[11],config.optBoolean(keys[11])){write("set_setting 11 ${it.bit} 0")}
+        space(7);setting(13)
     }
     body.group(16) {
         pair("放电记录间隔",8,"亮屏","息屏")
@@ -229,7 +228,7 @@ private fun Front.general(data:JSONObject){
             }
         }
         pair("错误日志","恢复默认设置",{open(Page.LOGS)}){
-            confirm("恢复默认设置？","恢复默认设置和跟随系统主题。游戏性能统计与性能监视器将关闭，记录总开关将开启。已有记录和备份会保留"){
+            val reset:()->Unit={
                 homeCache.clearReading()
                 changeSettings({
                     api("reset_settings")
@@ -239,6 +238,8 @@ private fun Front.general(data:JSONObject){
                     saveHomeDischargeOnly(false)
                 }){theme(null)}
             }
+            prompt("恢复默认设置？","恢复默认设置和跟随系统主题。游戏性能统计与性能监视器将关闭，记录总开关将开启。已有记录和备份会保留",
+                listOf("取消" to {}, "确认" to reset),note="不会重置「参数设置」中的手动设置")
         }
         space(7);pair("备份","读取备份",{app.dataTransfer.backup()}){app.dataTransfer.restore()}
         space(7);pair("清除所有数据","GitHub 主页",{app.askClearAllData(1)}){

@@ -13,6 +13,7 @@ import org.json.*;
 import java.util.*;
 import java.util.concurrent.*;
 import cn.astriafr.acobattery.common.FallbackDiagnostics;
+import cn.astriafr.acobattery.common.AppMetadataRequest;
 
 /** Captures raw events and settles attribution on detail reads or before backup. */
 final class DeferredStats {
@@ -26,6 +27,7 @@ final class DeferredStats {
         boolean interactive();long screenSince();double credit(long id);
         void usageError(Throwable error);void observe(Throwable error);void statsChanged();
         default void eventsReady(){}
+        default boolean requestsPaused(){return false;}
         default void observedPackage(String pkg){}
     }
     final Context ctx;final RecordStore store;final SQLiteDatabase db;final Host host;
@@ -154,14 +156,17 @@ final class DeferredStats {
             android.app.KeyguardManager guard=ctx.getSystemService(android.app.KeyguardManager.class);
             if(guard==null||guard.isKeyguardLocked())return null;
             if(focusLookup==null)focusLookup=new FocusedTask.Lookup();
-            FocusedTask task=focusLookup.read(0);
-            return task==null?null:task.activity.getPackageName();
+            FocusedTask task=focusLookup.read();
+            if(task==null||task.userId!=0&&!CloneProfiles.users(ctx).contains(task.userId))return null;
+            return CloneProfiles.key(task.userId,task.activity.getPackageName());
         }catch(ReflectiveOperationException|RuntimeException unavailable){return null;}
     }
     void raw(long id,long start,Core.Reading r,int quality,long maxGap,boolean discharge){
         // Preserve the existing main-user attribution boundary without querying usage events.
-        try{if((Integer)Class.forName("android.app.ActivityManager").getMethod("getCurrentUser").invoke(null)!=0)quality|=ATTRIBUTION_UNAVAILABLE;}
-        catch(Throwable unavailable){quality|=ATTRIBUTION_UNAVAILABLE;}
+        if(!host.requestsPaused()){
+            try{if((Integer)Class.forName("android.app.ActivityManager").getMethod("getCurrentUser").invoke(null)!=0)quality|=ATTRIBUTION_UNAVAILABLE;}
+            catch(Throwable unavailable){quality|=ATTRIBUTION_UNAVAILABLE;}
+        }
         boolean on=host.interactive();
         long since=host.screenSince(),age=SystemClock.elapsedRealtime()-r.elapsed;
         // Never attach the current foreground app to a restored or delayed sample.
@@ -329,7 +334,12 @@ final class DeferredStats {
             }
         }
         Map<String,Long> split=timeline.split(a.wall,b.wall,events,spans);
-        if(sameFocus&&split.size()==1&&split.containsKey(Core.OTHER)){
+        // Some ROMs expose the clone task but only publish the base package in UsageStats.
+        // Correct just the stable interval, never a lock, screen edge or app switch.
+        if(sameFocus&&split.size()==1){
+            String owner=split.keySet().iterator().next();
+            if(!Core.OTHER.equals(owner)&&(owner.equals(a.focus)
+                ||!AppMetadataRequest.packageName(owner).equals(AppMetadataRequest.packageName(a.focus))))return split;
             spans.apps.clear();
             spans.acceptApp(a.wall,b.wall,a.focus);
             split=Collections.singletonMap(a.focus,b.wall-a.wall);
@@ -543,18 +553,39 @@ final class DeferredStats {
         if(manager==null)throw new IOException("应用使用统计服务暂不可用");
         UsageEvents events=manager.queryEvents(start,end+1);
         if(events==null)throw new IOException("UsageStats 未返回数据，可能尚未解锁");
-        List<Core.Event> list=new ArrayList<>();UsageEvents.Event e=new UsageEvents.Event();
+        List<Core.Event> list=new ArrayList<>();
+        appendEvents(list,events,0);
+        for(int user:CloneProfiles.users(ctx)){
+            try{
+                UsageEvents clone=CloneProfiles.events(ctx,manager,user,start,end+1);
+                if(clone==null)continue;
+                List<Core.Event> extra=new ArrayList<>();
+                appendEvents(extra,clone,user);
+                list.addAll(extra);
+            }catch(Exception|LinkageError unavailable){
+                // A locked or unsupported clone must not invalidate the owner's batch.
+            }
+        }
+        list.sort(Comparator.comparingLong(e2->e2.time));return list;
+    }
+    static boolean includeUsageEvent(int type,int user){
+        // Only the owner supplies device-wide screen, lock and boot edges.
+        return type==UsageEvents.Event.ACTIVITY_RESUMED||type==UsageEvents.Event.ACTIVITY_PAUSED
+            ||type==UsageEvents.Event.ACTIVITY_STOPPED||user==0&&(
+                type==UsageEvents.Event.SCREEN_INTERACTIVE||type==UsageEvents.Event.SCREEN_NON_INTERACTIVE
+                ||type==UsageEvents.Event.KEYGUARD_SHOWN||type==UsageEvents.Event.KEYGUARD_HIDDEN
+                ||type==UsageEvents.Event.DEVICE_SHUTDOWN||type==UsageEvents.Event.DEVICE_STARTUP);
+    }
+    private static void appendEvents(List<Core.Event> list,UsageEvents events,int user){
+        UsageEvents.Event e=new UsageEvents.Event();
         while(events.hasNextEvent()) {
             events.getNextEvent(e);
             int t=e.getEventType();
-            if(t==UsageEvents.Event.ACTIVITY_RESUMED||t==UsageEvents.Event.ACTIVITY_PAUSED
-                ||t==UsageEvents.Event.ACTIVITY_STOPPED||t==UsageEvents.Event.SCREEN_INTERACTIVE
-                ||t==UsageEvents.Event.SCREEN_NON_INTERACTIVE||t==UsageEvents.Event.KEYGUARD_SHOWN
-                ||t==UsageEvents.Event.KEYGUARD_HIDDEN||t==UsageEvents.Event.DEVICE_SHUTDOWN
-                ||t==UsageEvents.Event.DEVICE_STARTUP)
-                list.add(new Core.Event(e.getTimeStamp(),t,e.getPackageName(),e.getClassName(),usageInstance(e)));
+            if(!includeUsageEvent(t,user))continue;
+            String key=CloneProfiles.key(user,e.getPackageName());
+            if(user!=0&&key==null)continue;
+            list.add(new Core.Event(e.getTimeStamp(),t,key,e.getClassName(),usageInstance(e)));
         }
-        list.sort(Comparator.comparingLong(e2->e2.time));return list;
     }
     void saveScreenSpans(long id,List<ScreenUsage.Span> spans){
         if(spans.isEmpty())return;

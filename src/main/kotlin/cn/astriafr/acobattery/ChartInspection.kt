@@ -90,7 +90,7 @@ internal fun Curve.describe(row:DoubleArray):List<String> = buildList{
             "fcc"->add("满充容量  "+(if(row.getOrNull(7)?.let{it>0}==true)"＞" else "")+value(v,0)+" mAh")
             "tailRm"->add("尾充剩余电量  "+value(v,0)+" mAh")
             "rm"->add("剩余容量  "+value(v,0))
-            "energy"->add("剩余能量  "+value(v,if(v<2)2 else 1)+" Wh")
+            "energy"->add("剩余能量  "+value(v,1)+" Wh")
             else->add(s.name+"  "+value(v,s.digits)+" "+s.unit)
         }
     }

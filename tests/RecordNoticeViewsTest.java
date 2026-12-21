@@ -109,6 +109,7 @@ public final class RecordNoticeViewsTest {
                 sample.remove("percentChange");
                 sample.remove("pct");
             }
+            sample.putString("wh",step==0?"1.26":"17.0");
             RecordNoticeViews data=new RecordNoticeViews(context.getPackageName(),sample);
             RemoteViews update=expanded?data.expanded:data.compact;
             if(view==null)view=update.apply(context,new FrameLayout(context));
@@ -167,6 +168,7 @@ public final class RecordNoticeViewsTest {
                 check(bar.getVisibility()==View.VISIBLE&&bar.getProgress()==level
                     &&reading(view,R.id.notice_percent).equals(level+"%"),"Expanded level");
             }
+            if(step<2)check(electrical.equals(step==0?"1.3\u2009Wh":"17.0\u2009Wh"),"Discharge Wh precision");
             if(step==0)check(time.contains("-时-分")&&power.contains("--W"),"Initial estimate");
             if(step==1){
                 check(time.equals(expanded?"11时03分":"11时3分")&&power.contains("1.45"),"Discharge update");

@@ -27,6 +27,12 @@ final class AccelerationVotes {
             this.effectiveVoter=effectiveVoter;this.forced="DEBUG_FORCE_CLIENT".equals(effectiveVoter);
         }
 
+        boolean permitsControl(boolean previousOverride){
+            // An empty Min vote is valid for initial negotiation only. Never
+            // round a real driver restriction up to the controller's 1 A floor.
+            return effective>=ChargingCurrentControl.MIN_CURRENT||
+                !previousOverride&&effective==-22&&"none".equals(effectiveVoter);
+        }
     }
 
     static CurrentVotes readCurrentVotes(Node node)throws IOException {

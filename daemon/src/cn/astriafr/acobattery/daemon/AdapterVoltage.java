@@ -19,7 +19,6 @@ final class AdapterVoltage {
         if(chargeType==null)return Group.UNKNOWN;
         switch(chargeType){
             case 8:return Group.THIRD_PARTY;
-            case 14:return Group.ORIGINAL;
             case 15:return "4".equals(ppschgIng)?Group.ORIGINAL:Group.THIRD_PARTY;
             default:return Group.UNKNOWN;
         }

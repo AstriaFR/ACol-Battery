@@ -9,6 +9,7 @@ import java.util.HashMap;
 import java.util.Map;
 import static cn.astriafr.acobattery.daemon.OplusVotes.ForceState;
 import static cn.astriafr.acobattery.daemon.ChargingFloatVoltage.*;
+import static cn.astriafr.acobattery.daemon.ChargingCurrentControl.Handoff.*;
 
 public final class ChargingFloatVoltageTest {
     private static void check(boolean ok,String reason){
@@ -21,22 +22,16 @@ public final class ChargingFloatVoltageTest {
     }
     private static class Device implements Driver {
         final Path node;
-        int spec=4490,dec=20,tables,reads,writes;
+        int tables,reads,writes;
         ForceState state=new ForceState(true,4540),saved;
-        boolean badTable,badSpec,failWrite;
+        boolean badTable,failWrite;
         Device(Path node){this.node=node;}
-        public Table table()throws IOException{
+        public int offset()throws IOException{
             tables++;
             if(badTable)throw new IOException("missing");
-            return new Table(node,"test_cell");
+            return Table.offset(node,"test_cell",new ChargingTemperatureRegion.Layout(0,6,11));
         }
-        public int decrement(){return dec;}
-        public int spec()throws IOException{
-            reads++;
-            if(badSpec)throw new IOException("missing SPEC_VOTER");
-            return spec;
-        }
-        public ForceState read(boolean preflight){return state;}
+        public ForceState read(boolean preflight){reads++;return state;}
         public void journal(ForceState original,int applied,int pending){saved=original;}
         boolean failEnable;
         ForceState interleaved;
@@ -56,75 +51,6 @@ public final class ChargingFloatVoltageTest {
         log.put("charge_type","2");log.put("wired_online","1");
         return log;
     }
-    private static void checkRegionLag(Path node)throws Exception{
-        // Use the device's base table before creating the test_cell override.
-        Device device=new Device(node);
-        device.state=new ForceState(true,4528);
-        device.dec=0;device.spec=4510;
-        ChargingFloatVoltage control=new ChargingFloatVoltage(device);
-        control.observe(0,charge(344));
-        check(!control.owned()&&device.saved==null&&device.writes==0,"leave matching manual FV alone");
-        control.observe(10000,charge(351));
-        control.observe(20000,charge(354));
-        check(device.writes==0,"no new higher vote during delayed transition");
-        device.spec=4485;
-        control.observe(30000,charge(365));
-        check(control.owned()&&device.state.value==4503&&device.tables==1,"recover after 2 delayed polls");
-        control.observe(40000,charge(349));
-        control.observe(50000,charge(345));
-        check(control.owned()&&device.state.value==4503&&device.writes==1,"retain lower vote during cooling hysteresis");
-        device.spec=4510;
-        control.observe(60000,charge(334));
-        check(!control.owned()&&device.saved==null&&device.state.value==4528,"release clamp after cooling");
-        device.spec=4485;
-        control.observe(70000,charge(349));
-        check(control.owned()&&device.state.value==4503,"driver reaches lower target before battery threshold");
-        device.badSpec=true;
-        control.observe(80000,charge(365));
-        check(!control.owned()&&device.state.value==4528,"restore manual FV on read error");
-        control.observe(90000,charge(365));
-        device.badSpec=false;
-        int reads=device.reads;
-        control.observe(100000,charge(365));
-        check(!control.owned()&&device.reads==reads,"two actual read failures stop polling");
-        control.observe(100001,Collections.singletonMap("prop_status","2"));
-        control.observe(100002,charge(365));
-        check(device.tables==2&&control.owned()&&device.state.value==4503,"retry on next charge");
-        control.reset();
-        check(device.state.value==4528&&!control.owned(),"restore after new session");
-        control.observe(110000,charge(365));
-        device.state=new ForceState(true,4499);
-        device.spec=4510;
-        control.observe(120000,charge(365));
-        device.spec=4485;
-        control.observe(130000,charge(365));
-        check(!control.owned()&&device.state.value==4499,"preserve external change during region mismatch");
-        control.reset();
-    }
-    private static void checkManualCeiling(Path node){
-        Device device=new Device(node);
-        ChargingFloatVoltage control=new ChargingFloatVoltage(device);
-        device.state=new ForceState(false,4540);
-        control.observe(0,charge(300));
-        check(!control.owned()&&device.saved==null&&device.writes==0&&!device.state.active,
-            "inactive force with a high residual value must stay off");
-        device.state=new ForceState(true,4480);
-        control.observe(10000,charge(300)); // limit 4502
-        check(!control.owned()&&device.writes==0&&device.state.value==4480,"never raise a lower manual value");
-        device.spec=4440;
-        control.observe(20000,charge(330)); // limit 4447
-        check(control.owned()&&device.saved.value==4480&&device.state.value==4447,"clamp only above limit");
-        device.spec=4490;
-        control.observe(30000,charge(300));
-        check(!control.owned()&&device.saved==null&&device.state.value==4480&&device.writes==2,
-            "a relaxed limit must restore the original, not force the higher limit");
-        device.state=new ForceState(true,4550);
-        control.observe(40000,charge(300));
-        check(control.owned()&&device.state.value==4502,"recheck a new manual setting in the same session");
-        control.reset();
-        check(device.state.value==4550,"restore the latest saved setting");
-    }
-
     private static void run(Path root)throws Exception{
         Path driver=Files.createDirectories(root.resolve("driver"));
         Path node=Files.createDirectories(driver.resolve("other-soc-comm/of_node"));
@@ -176,13 +102,7 @@ public final class ChargingFloatVoltageTest {
             "third-highest boundary and both hardware thresholds");
         check(java.util.Arrays.equals(base.fullChargeSummary(10),new int[]{4518,350,25}),
             "use the same FV_DEC adjustment as charging acceleration");
-        check(base.region(-101)==0&&base.region(-100)==1,"signed temperature");
-        check(base.target(base.region(283),0,4510)==4528,"real device table");
-        check(base.target(base.region(450),0,4130)==4148,"warm threshold");
-        check(base.target(base.region(451),0,4485)==null,"stale spec cannot raise warm-region voltage");
-        check(base.target(base.region(365),0,4510)==null,"stale spec cannot raise high-region voltage");
-        check(base.target(base.region(283),0,4130)==null,"do not infer a distant region");
-        checkRegionLag(node);
+        check(Table.offset(node,"other",null)==25,"fallback uses factory targets only");
         check(Table.normalRecommendation(node,"other")==4528,"recommend factory FV plus hardware increment");
         Path alternate=Files.createDirectory(node.resolve("alternate"));
         cells(alternate,"fv-mv",4100,4100,4300,4400,4450,4475,4517,4480,4140,4140);
@@ -194,109 +114,98 @@ public final class ChargingFloatVoltageTest {
         cells(alternate,"fv-mv",4100,4100,4300,4400,4450,0,4140,4140);
         check(Table.normalRecommendation(node,"alternate")==null,"no valid normal FV");
         Path specific=Files.createDirectory(node.resolve("test_cell"));
-        cells(specific,"batt-them-thr",-20,320,430);
-        cells(specific,"fv-mv",4100,4510,4460,4140);
-        cells(specific,"hw-fv-inc-mv",0,12,7,0);
-        checkManualCeiling(node);
-        check(Table.normalRecommendation(node,"test_cell")==null,"unknown layout must not guess");
-        Device changingDec=new Device(node);
-        ChargingFloatVoltage changingControl=new ChargingFloatVoltage(changingDec);
-        changingDec.dec=0;changingDec.spec=4460;
-        changingControl.observe(0,charge(320));
-        check(changingDec.state.value==4467,"initial live decrement");
-        changingDec.dec=50;
-        changingControl.observe(10000,charge(319));
-        check(changingDec.state.value==4472,"unchanged vote with changed decrement and region");
-        changingControl.reset();
+        cells(specific,"batt-them-thr",-100,0,50,120,160,350,450,530);
+        cells(specific,"fv-mv",4100,4100,4400,4400,4490,4510,4485,4130,4130);
+        check(Table.offset(node,"test_cell",null)==25,"no dependency on hardware increment or decrement");
+        cells(alternate,"fv-mv",4000,4000,4100,4100,4300,4400,4530,4515,4480,4130,4130);
+        check(Table.offset(node,"alternate",null)==15,"one step with a distinct NORMAL_MID column");
+        check(Table.offset(node,"alternate",new ChargingTemperatureRegion.Layout(3,7,11))==35,
+            "when all columns are present follow the named NORMAL, not a fixed index");
+        cells(alternate,"fv-mv",4510,4510,4510,4510,4510,4510,4520,4130,4130);
+        check(Table.offset(node,"alternate",null)==0,"no increase from inverted table");
+        cells(alternate,"fv-mv",4510,4400);
+        try{Table.offset(node,"alternate",null);throw new AssertionError("unknown layout");}
+        catch(IOException expected){}
         Device device=new Device(node);
         ChargingFloatVoltage control=new ChargingFloatVoltage(device);
-        control.observe(0,Collections.singletonMap("prop_status","2"));
-        check(device.tables==0,"no reads before charging");
-        control.observe(1,charge(319));
-        check(device.state.value==4502&&device.saved.value==4540,"battery-specific table and decrement");
-        control.observe(5000,charge(320));
+        control.observe(0,Collections.singletonMap("prop_status","2"),WARM);
+        control.observe(1,charge(450),NORMAL);
+        check(device.writes==0&&device.tables==0&&device.state.value==4540,"normal ignores high raw temperature");
+        control.observe(10001,charge(315),WARM);
+        check(control.owned()&&device.state.value==4515&&device.saved.value==4540,"manual FV minus one factory drop");
+        control.observe(19999,charge(450),WARM);
         check(device.reads==1,"rate limited");
-        device.spec=4440;
-        control.observe(10001,charge(320));
-        check(device.state.value==4447&&device.tables==1&&device.saved.value==4540,"temperature transition");
-        control.observe(20001,charge(325));
-        check(device.writes==2,"no redundant write");
-        device.dec=30;device.spec=4430;
-        control.observe(30001,charge(325));
-        check(device.state.value==4437,"live decrement change");
+        control.observe(20001,charge(495),WARM);
+        check(device.writes==1&&device.state.value==4515&&device.tables==1,"no cumulative or second drop");
+        control.observe(30001,charge(400),NORMAL);
+        check(!control.owned()&&device.state.value==4540,"restore on NORMAL");
+        device.state=new ForceState(true,4480);
+        control.observe(40001,charge(350),WARM);
+        check(device.state.value==4455&&device.saved.value==4480,"offset even below previous ceiling");
         Map<String,String> full=charge(325);full.put("batt_full","1");
-        control.observe(30002,full);
-        check(!control.owned()&&device.state.matches(new ForceState(true,4540)),"restore manual setting at full");
-        device.state=new ForceState(false,4210);
-        control.observe(30003,charge(325));
-        check(device.tables==2&&!control.owned()&&device.saved==null,"new cycle leaves stock setting untouched");
+        control.observe(40002,full,WARM);
+        check(!control.owned()&&device.state.matches(new ForceState(true,4480)),"restore original when full");
+        device.state=new ForceState(false,4540);
+        control.observe(40003,charge(325),WARM);
+        check(!control.owned()&&device.saved==null&&!device.state.active,"leave stock control off");
         control.reset();
-        check(device.state.matches(new ForceState(false,4210)),"restore stock force flag and value");
         device.state=new ForceState(true,4540);
         device.badTable=true;
-        control.observe(40000,charge(325));control.observe(50000,charge(325));
+        control.observe(50000,charge(325),WARM);control.observe(60000,charge(325),WARM);
         device.badTable=false;
-        control.observe(60000,charge(325));
-        check(device.tables==4&&!control.owned(),"stop after two failures");
-        control.observe(60001,Collections.singletonMap("prop_status","3"));
-        control.observe(60002,charge(325));
+        control.observe(70000,charge(325),WARM);
+        check(device.tables==3&&!control.owned(),"stop after two failures");
+        control.observe(70001,Collections.singletonMap("prop_status","3"),WARM);
+        control.observe(70002,charge(325),WARM);
         check(control.owned(),"retry next charge");
-        device.spec=4440;
-        control.observe(70002,charge(325));
-        check(!control.owned()&&device.state.matches(new ForceState(true,4540)),"release unconfirmed voltage immediately");
-        control.observe(80002,charge(325));
-        check(!control.owned()&&device.state.matches(new ForceState(true,4540)),"inconsistent driver readings restore original");
-        device.spec=4430;
-        control.observe(90002,charge(325));
-        check(control.owned()&&device.state.value==4437,"readable but inconsistent votes must not disable the session");
         control.reset();
         device.failWrite=true;
-        control.observe(91000,charge(325));
+        control.observe(91000,charge(325),WARM);
         check(!control.owned()&&device.state.matches(new ForceState(true,4540))&&device.saved==null,"partial write rolled back");
         control.reset();
-        control.observe(100000,charge(325));
+        control.observe(100000,charge(325),WARM);
         device.state=new ForceState(true,4499);
         control.reset();
         check(device.state.value==4499,"do not overwrite other owners");
         device.state=new ForceState(true,4540);
-        control.observe(110000,charge(325));
+        control.observe(110000,charge(325),WARM);
         int writes=device.writes;
         device.state=new ForceState(false,0);
-        control.observe(119999,charge(325));
+        control.observe(119999,charge(325),WARM);
         check(device.writes==writes,"respect polling interval after driver reset");
-        control.observe(120000,charge(325));
-        check(device.state.matches(new ForceState(true,4437))&&device.writes==writes+1,"recover cleared force");
+        control.observe(120000,charge(325),WARM);
+        check(device.state.matches(new ForceState(true,4515))&&device.writes==writes+1,"recover cleared force");
         control.reset();
         check(device.state.matches(new ForceState(true,4540)),"retain original across driver reset");
-        control.observe(130000,charge(325));
+        control.observe(130000,charge(325),WARM);
         device.state=new ForceState(true,4499);
-        control.observe(140000,charge(325));
+        control.observe(140000,charge(325),WARM);
         check(!control.owned()&&device.saved==null,"release changed vote in stable region");
-        control.observe(150000,charge(325));
+        control.observe(150000,charge(325),WARM);
         check(!control.owned()&&device.state.value==4499,"leave external override until next session");
         control.reset();
         device.state=new ForceState(true,4540);
-        control.observe(150001,charge(325));
+        control.observe(150001,charge(325),WARM);
         device.state=new ForceState(false,0);
-        control.observe(150002,Collections.singletonMap("prop_status","2"));
+        control.observe(150002,Collections.singletonMap("prop_status","2"),WARM);
         check(!control.owned()&&device.state.matches(new ForceState(true,4540)),"unplug immediately after clear");
-        control.observe(150003,charge(325));
+        control.observe(150003,charge(325),WARM);
         device.state=new ForceState(false,0);
         device.failEnable=true;
         control.reset();
         check(control.owned()&&device.saved!=null,"partial manual restore must keep journal");
         control.reset();
         check(!control.owned()&&device.state.matches(new ForceState(true,4540)),"retry original manual restore");
-        control.observe(150004,charge(325));
+        control.observe(150004,charge(325),WARM);
         device.state=new ForceState(false,0);
         device.interleaved=new ForceState(true,4499);
         control.reset();control.reset();
         check(!control.owned()&&device.state.matches(new ForceState(true,4499)),"preserve interleaved external vote");
-        control.observe(150005,charge(325));
+        control.observe(150005,charge(325),WARM);
         device.state=new ForceState(false,4400);
         control.reset();
         check(!control.owned()&&device.state.matches(new ForceState(false,4400)),"preserve unrelated disabled value");
-        control.observe(150006,charge(325));
+        control.observe(150006,charge(325),WARM);
         device.state=new ForceState(false,0);
         control.reset();
         check(!control.owned()&&device.state.matches(new ForceState(false,0)),"never reactivate a stock setting");

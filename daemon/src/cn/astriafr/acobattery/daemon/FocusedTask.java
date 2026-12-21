@@ -8,12 +8,12 @@ import java.util.List;
 
 /** Resolves the visible leaf task with focus on the monitor's display. */
 final class FocusedTask {
-    final int id;
+    final int id,userId;
     final ComponentName activity;
     final int windowingMode;
 
-    private FocusedTask(int id,ComponentName activity,int windowingMode){
-        this.id=id;this.activity=activity;this.windowingMode=windowingMode;
+    private FocusedTask(int id,int userId,ComponentName activity,int windowingMode){
+        this.id=id;this.userId=userId;this.activity=activity;this.windowingMode=windowingMode;
     }
 
     static final class Lookup {
@@ -41,20 +41,19 @@ final class FocusedTask {
         }
 
         FocusedTask read()throws ReflectiveOperationException{
-            return read(-1);
-        }
-
-        FocusedTask read(int user)throws ReflectiveOperationException{
             Object manager=service.invoke(null);
             List<?> tasks=(List<?>)(legacyDisplayId==null
                 ?runningTasks.invoke(manager,16,false,false,Display.DEFAULT_DISPLAY)
                 :runningTasks.invoke(manager,16,false,false));
             for(Object task:tasks){
                 if(legacyDisplayId!=null&&legacyDisplayId.getInt(task)!=Display.DEFAULT_DISPLAY)continue;
-                if(user>=0&&task.getClass().getField("userId").getInt(task)!=user)continue;
                 ComponentName component=(ComponentName)activity.get(task);
-                if(component!=null&&focused.getBoolean(task)&&visible.getBoolean(task))
-                    return new FocusedTask(id.getInt(task),component,(int)windowingMode.invoke(task));
+                if(component!=null&&focused.getBoolean(task)&&visible.getBoolean(task)){
+                    int user=-1;
+                    try{user=task.getClass().getField("userId").getInt(task);}
+                    catch(ReflectiveOperationException|SecurityException ignored){}
+                    return new FocusedTask(id.getInt(task),user,component,(int)windowingMode.invoke(task));
+                }
             }
             return null;
         }

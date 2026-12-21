@@ -78,9 +78,12 @@ internal fun TextView.measurement(value:String,tone:Int,unit:String=""){
     }
 }
 
-internal fun Design.bindEstimates(energy:TextView,screen:TextView,estimate:DischargeEstimate){
+internal fun Design.bindEstimateEnergy(energy:TextView,wh:Double){
+    energy.measurement(if(wh.isFinite())wh.f(1)+" Wh" else "—",ink,"Wh")
+}
+
+internal fun Design.bindEstimateRuntime(screen:TextView,estimate:DischargeEstimate){
     val wh=estimate.wh
-    energy.measurement(if(wh.isFinite())wh.f(if(wh<2)2 else 1)+" Wh" else "—",ink,"Wh")
     val minutes=estimate.minutes
     screen.update(when{
         minutes<0->"—"

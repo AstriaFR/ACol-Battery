@@ -30,13 +30,8 @@ public final class SamplingTest {
             long step=seconds*1000L;
             sampling.chargeMs=step;check(sampling.interval(1)==step);
             sampling.sampled(1,500);check(sampling.next==500+step);
-            Core.FullGate gate=new Core.FullGate();boolean confirmed=false;
-            long confirmedAt=(180000+step-1)/step*step;
-            for(long elapsed=0;elapsed<=confirmedAt;elapsed+=step){
-                boolean full=gate.update(tail(elapsed),step);
-                if(elapsed<180000)check(!full);else{check(full);confirmed=true;}
-            }
-            check(confirmed);
+            Core.FullGate gate=new Core.FullGate();
+            for(long t=0;t<=180000;t+=step)check(gate.update(tail(t),step)==(t==180000));
         }
         Core.FullGate gate=new Core.FullGate();
         for(long t=0;t<=170000;t+=10000)check(!gate.update(tail(t),10000));
@@ -78,10 +73,49 @@ public final class SamplingTest {
         sampling.fastMs=10000;
         check(state.needsPoll(35100,state.quietAt(false)));
         check(!state.needsPoll(offAt+600000,state.quietAt(false))&&state.needsPoll(offAt+600000,state.quietAt(true)));
+        long quiet=state.quietAt(false),sample=offAt+1800000;
+        check(ScreenState.allowedDeadline(30000,20000,quiet,sample)==30000);
+        check(ScreenState.allowedDeadline(100000,30000,quiet,sample)==sample);
+        check(ScreenState.allowedDeadline(30000,100000,quiet,sample)==sample);
+        check(ScreenState.allowedDeadline(30000,100000,quiet,Long.MAX_VALUE)==Long.MAX_VALUE);
+        check(ScreenState.allowedDeadline(100000,100000,state.quietAt(true),sample)==100000);
         check(state.accept(true,offAt+600000,false,"broadcast")&&sampling.interactive&&sampling.next==offAt+600000);
         check(state.needsPoll(offAt+600000,state.quietAt(false)));
         Core.Sampling unknownSampling=new Core.Sampling();ScreenState unknown=new ScreenState(unknownSampling,()->null,()->null,error->{});
         check(!unknown.refresh(0,true)&&!unknown.known&&unknown.accept(true,5000,false,"broadcast")&&unknownSampling.takeScreenSample()&&unknownSampling.next==5000);
+    }
+
+    static void missedScreenOn(){
+        Core.Sampling sampling=new Core.Sampling();
+        AtomicReference<Boolean> power=new AtomicReference<>(true),display=new AtomicReference<>(true);
+        AtomicInteger reads=new AtomicInteger();
+        ScreenState state=new ScreenState(sampling,()->{reads.incrementAndGet();return power.get();},display::get,e->{});
+        state.refresh(0,true);
+        power.set(false);display.set(false);
+        check(state.refresh(1000,false)&&sampling.takeScreenSample());
+        sampling.sampled(0,1000);
+        long due=sampling.next;
+        check(!state.recoverWake(90000)&&!sampling.takeScreenSample());
+        check(state.changedAt==1000&&sampling.next==due&&!state.needsPoll(90000,state.quietAt(false)));
+
+        // The display event alone must resume sampling even after the quiet cutoff.
+        power.set(true);display.set(true);
+        check(state.recoverWake(100000)&&sampling.interactive&&sampling.next==100000);
+        check(state.quietAt(false)==Long.MAX_VALUE&&sampling.takeScreenSample());
+        check(!state.accept(true,101000,false,"broadcast")&&!sampling.takeScreenSample());
+        int before=reads.get();
+        check(!state.recoverWake(102000)&&reads.get()==before&&state.changedAt==100000);
+
+        // Neither listener delivered the wake. Recheck during an existing sample
+        // or foreground connection, including when only the display is available.
+        check(state.accept(false,110000,false,"broadcast")&&sampling.takeScreenSample());
+        power.set(null);display.set(null);
+        check(!state.recoverWake(200000)&&!sampling.interactive&&state.changedAt==110000);
+        display.set(false);
+        check(!state.recoverWake(210000)&&!sampling.takeScreenSample());
+        display.set(true);
+        check(state.recoverWake(220000)&&state.source.equals("display")&&sampling.takeScreenSample());
+        check(sampling.interactive&&sampling.next==220000&&state.changedAt==220000);
     }
 
     static Core.Reading electrical(long elapsed){
@@ -91,8 +125,8 @@ public final class SamplingTest {
 
     static void electricalTail(){
         for(int seconds:new int[]{1,10}){
-            Core.FullGate gate=new Core.FullGate();long step=seconds*1000L,finish=(300000+step-1)/step*step;
-            for(long t=0;t<=finish;t+=step)check(gate.update(electrical(t),step)==(t>=300000));
+            Core.FullGate gate=new Core.FullGate();long step=seconds*1000L;
+            for(long t=0;t<=300000;t+=step)check(gate.update(electrical(t),step)==(t==300000));
         }
         Core.Reading r=electrical(0);check(!r.valid()&&Core.FullGate.electricalCandidate(r));
         r.vmax=4408;check(!Core.FullGate.electricalCandidate(r));
@@ -196,6 +230,12 @@ public final class SamplingTest {
         }
     }
 
+    private static void removeFixture(Path root)throws java.io.IOException{
+        try(var files=Files.walk(root)){
+            for(Path file:files.sorted(java.util.Comparator.reverseOrder()).toArray(Path[]::new))Files.delete(file);
+        }
+    }
+
     static void powerInputFallback()throws Exception{
         Path root=Files.createTempDirectory("power-input-test-");
         try{
@@ -221,7 +261,7 @@ public final class SamplingTest {
             check(inputs.allOffline());
             Files.delete(node);fallback=inputs.online(()->true);check(fallback.online&&fallback.systemFallback);
             check(!inputs.allOffline());
-        }finally{try(java.util.stream.Stream<Path> files=Files.walk(root)){for(Path file:(Iterable<Path>)files.sorted(java.util.Comparator.reverseOrder())::iterator)Files.delete(file);}}
+        }finally{removeFixture(root);}
     }
 
     static void systemPowerFallback()throws Exception{
@@ -386,7 +426,7 @@ public final class SamplingTest {
             Files.writeString(usb.resolve("online"),"1");
             Files.writeString(cpa,"45000");
             check(probe.power(75500)==45000);
-        }finally{try(var files=Files.walk(root)){for(Path path:files.sorted(java.util.Comparator.reverseOrder()).toArray(Path[]::new))Files.delete(path);}}
+        }finally{removeFixture(root);}
     }
 
     static void alternateBatteryAndGaugeFallback()throws Exception{
@@ -420,7 +460,7 @@ public final class SamplingTest {
             check(first.toFile().equals(BatteryService.discoverAlternateBattery(root.toFile())));
             Path second=Files.createDirectory(root.resolve("pack_b"));Files.write(second.resolve("type"),"Battery".getBytes(StandardCharsets.UTF_8));
             check(BatteryService.discoverAlternateBattery(root.toFile())==null);
-        }finally{try(java.util.stream.Stream<Path> files=Files.walk(root)){for(Path file:(Iterable<Path>)files.sorted(java.util.Comparator.reverseOrder())::iterator)Files.delete(file);}}
+        }finally{removeFixture(root);}
 
         Core.Reading r=new Core.Reading();r.cellCount=1;
         BatteryService.applyGaugeFallback(r,2000,400000,115,true,node->node.equals("voltage_now")?"9990000":"-900",node->node.equals("voltage_now")?"4050000":"335");
@@ -574,6 +614,19 @@ public final class SamplingTest {
         }
     }
 
+    static void protocolVoteRecovery()throws Exception{
+        String prefix="UFCS_CURR: effective=";
+        AccelerationVotes.CurrentVotes empty=AccelerationVotes.parseCurrentVotes(prefix+"none type=Min v=-22");
+        check(!empty.forced&&empty.permitsControl(false)&&!empty.permitsControl(true));
+        for(int ma:new int[]{-22,0,900,1000,6000}){
+            AccelerationVotes.CurrentVotes driver=AccelerationVotes.parseCurrentVotes(prefix+"DRIVER type=Min v="+ma);
+            check(!driver.forced&&driver.permitsControl(true)==(ma>=1000)&&driver.permitsControl(false)==(ma>=1000));
+        }
+        check(AccelerationVotes.parseCurrentVotes(prefix+"DEBUG_FORCE_CLIENT type=Min v=6000").forced);
+        check(AccelerationVotes.hasUsbCoolDownVote("COOL_DOWN: USB_VOTER: en=1 v=2"));
+        check(!AccelerationVotes.hasUsbCoolDownVote("COOL_DOWN: USB_VOTER: en=0 v=2"));
+    }
+
     static void chargingStandby(){
         check(ChargingThermal.connection(null,null,null,false)==null);
         check(Boolean.TRUE.equals(ChargingThermal.connection(false,true,null,false)));
@@ -622,10 +675,11 @@ public final class SamplingTest {
     }
 
     public static void main(String[] args)throws Exception{
+        protocolVoteRecovery();
         powerRetries();chargingStandby();
         monitorSize();monitorTint();
         reuseGameCharge();chargeTail();electricalTail();resumeAfterTail();optionalChargingLog();
-        screenFallback();powerInputFallback();systemPowerFallback();usageCaptureCadence();
+        screenFallback();missedScreenOn();powerInputFallback();systemPowerFallback();usageCaptureCadence();
         chargingHandshake();alternateBatteryAndGaugeFallback();performanceAndMemoryMetrics();
         System.out.println("Sampling: charge reuse, tail rules, fallbacks, battery discovery and performance/memory metrics passed");
     }

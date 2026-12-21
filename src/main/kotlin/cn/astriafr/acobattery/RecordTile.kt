@@ -15,7 +15,7 @@ internal val JSONObject.stateLabel get()=if(active)"记录中" else when(optStri
 }
 
 /** Fixed 70 dp history row, with the same battery delta diagram as the v3 list. */
-internal class RecordTile(private val ui:Front):View(ui.app) {
+internal class RecordTile(private val ui:Front,private var loading:Boolean=false):View(ui.app) {
     private val p=Paint(Paint.ANTI_ALIAS_FLAG).apply {strokeCap=Paint.Cap.ROUND;strokeJoin=Paint.Join.ROUND}
     private var key=0L
     private var accent=ui.mint
@@ -58,6 +58,7 @@ internal class RecordTile(private val ui:Front):View(ui.app) {
         return super.onTouchEvent(e)
     }
     fun bind(r:JSONObject?,favorite:Boolean=false,recording:Boolean=true) {
+        loading=false
         record=r
         key=r?.optLong("id")?:0L
         star=favorite
@@ -102,6 +103,15 @@ internal class RecordTile(private val ui:Front):View(ui.app) {
         val w=width/ui.unit
         val middle=height/ui.unit/2
         val inset=12.86f
+        if(loading){
+            p.style=Paint.Style.FILL;p.color=ui.hair
+            c.drawRoundRect(inset,middle-20,inset+40,middle+20,13f,13f,p)
+            c.drawRoundRect(76f,middle-4,174f,middle+4,4f,4f,p)
+            c.drawRoundRect(202f,middle-14,w-30,middle-4,5f,5f,p)
+            c.drawRoundRect(202f,middle+5,w-49,middle+14,5f,5f,p)
+            c.restore()
+            return
+        }
         p.style=Paint.Style.FILL;p.color=wash
         c.drawRoundRect(inset,middle-20.4f,inset+40.8f,middle+20.4f,13.2f,13.2f,p)
         p.style=Paint.Style.STROKE;p.color=iconColor;p.strokeWidth=1.5f

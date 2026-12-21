@@ -99,7 +99,7 @@ final class CellProfile {
         if (args.length() != 1 || !value.matches("[12]")) throw new IOException("请选择单电芯或双电芯。");
         int nextCount = Integer.parseInt(value);
         if (count != nextCount) {
-            host.pd20w.disable();
+            host.advancedRestore.setOrdinaryAcceleration(confirmedCount(),false);
             if (host.gameTrack.session >= 0 && Core.effectiveCellCount(count) != nextCount) {
                 host.syncGameSampling();
                 if (!host.gameTrack.powerGap && host.gameTrack.previous != null) {

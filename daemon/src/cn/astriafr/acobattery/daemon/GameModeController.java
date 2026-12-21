@@ -7,6 +7,7 @@ import java.io.IOException;
 
 /** Game recording mode toggle, auto screen-off deadline, FPS source sync and game metrics config. */
 final class GameModeController {
+    private static final long SCREEN_OFF_TIMEOUT_MS = 5 * 60_000L;
     private final Main host;
 
     GameModeController(Main host) {
@@ -63,9 +64,14 @@ final class GameModeController {
         return metricsResult(out);
     }
 
+    void screenChanged(boolean interactive, long now) {
+        // A delayed wake event must not cancel an already expired timeout.
+        if (now < autoDeadline()) host.fastScreenOffAt = host.fastEnabled && !interactive ? now : -1;
+    }
+
     long autoDeadline() {
-        return host.fastEnabled && host.settings.optBoolean("fastAutoOff", true) && !host.normalTrack.sampling.interactive && host.fastScreenOffAt >= 0
-            ? host.fastScreenOffAt + 600000 : Long.MAX_VALUE;
+        return host.fastEnabled && host.fastScreenOffAt >= 0
+            ? host.fastScreenOffAt + SCREEN_OFF_TIMEOUT_MS : Long.MAX_VALUE;
     }
 
     JSONObject setFast(boolean enabled, String reason) throws Exception {

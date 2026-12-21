@@ -19,7 +19,22 @@ import org.json.JSONObject;
 final class AppMetadata {
     private AppMetadata(){}
 
-    static String label(Context context,String pkg){
+    private static Context cloneContext(Context context,int user)throws Exception{
+        if(!CloneProfiles.users(context).contains(user))throw new IOException("分身不可用");
+        return (Context)Context.class.getMethod("createContextAsUser",UserHandle.class,int.class)
+            .invoke(context,UserHandle.getUserHandleForUid(user*100000),0);
+    }
+
+    static String label(Context context,String key){
+        int user=AppMetadataRequest.cloneUser(key);
+        if(user==0)return plainLabel(context,key);
+        String pkg=AppMetadataRequest.packageName(key);
+        String name=plainLabel(context,pkg);
+        if(name.equals(pkg))try{name=plainLabel(cloneContext(context,user),pkg);}catch(Exception ignored){}
+        return name.equals(pkg)?key:AppMetadataRequest.displayName(key,name);
+    }
+
+    private static String plainLabel(Context context,String pkg){
         try{
             PackageManager pm=context.getPackageManager();
             String name=pm.getApplicationLabel(pm.getApplicationInfo(pkg,0)).toString().trim();
@@ -48,7 +63,17 @@ final class AppMetadata {
         return result.put("png",Base64.encodeToString(png(context,args.getString(0)),Base64.NO_WRAP));
     }
 
-    static byte[] png(Context context,String pkg)throws Exception{
+    static byte[] png(Context context,String key)throws Exception{
+        String pkg=AppMetadataRequest.packageName(key);
+        try{return plainPng(context,pkg);}
+        catch(PackageManager.NameNotFoundException missing){
+            int user=AppMetadataRequest.cloneUser(key);
+            if(user==0)throw missing;
+            return plainPng(cloneContext(context,user),pkg);
+        }
+    }
+
+    private static byte[] plainPng(Context context,String pkg)throws Exception{
         // In a standalone app_process, OPlus' themed icon loader can SIGSEGV in
         // SkPathGlue. Both usage capture and foreground RPCs need the raw resource.
         PackageManager pm=context.getPackageManager();

@@ -125,6 +125,7 @@ internal fun Front.summary(record:JSONObject,high:Boolean,samples:List<DoubleArr
 
     var average=Double.NaN
     val estimateRefresh=EstimateRefresh()
+    val whRefresh=LiveWhRefresh()
     fun update(r:JSONObject,pkt:JSONObject?){
         // The detail page is rebuilt with the final sample when recording stops.
         if(r.active!=record.active)return
@@ -133,7 +134,7 @@ internal fun Front.summary(record:JSONObject,high:Boolean,samples:List<DoubleArr
         val profile=status?.optBoolean("highDesignCapacity",high)?:high
         val values=RecordSummaryValues(r,live,samples,profile)
         val elapsed=if(r.active&&live!=null)maxOf(r.elapsed,live.optLong("elapsed")-r.getLong("start_elapsed")) else r.elapsed
-        bindOverview(values,elapsed,live!=null)
+        bindOverview(values,elapsed,live!=null,profile)
         protocol?.measurement(values.protocol,if(values.protocol=="—")muted else accent,"W")
         voltage?.let { (label,value) ->
             label.update(if(values.separateCells)"电芯 1 / 2 电压" else "电池电压")
@@ -150,8 +151,12 @@ internal fun Front.summary(record:JSONObject,high:Boolean,samples:List<DoubleArr
         average=pkt.optJSONArray("drainSummary")?.optJSONObject(0)?.optDouble("avgPower")?:average
         val canEstimate=values.cells>0&&live.optDouble("rm")>=0&&live.optDouble("voltage")>0&&
             (!game||(live.optBoolean("onlineKnown",true)&&!live.optBoolean("online",true)))
-        if(estimateRefresh.due(id,live.optLong("elapsed"),elapsed,canEstimate,profile)){
-            bindEstimates(energy,screen,DischargeEstimate(live,profile,average,canEstimate))
+        val updateWh=whRefresh.due(android.os.SystemClock.elapsedRealtime(),id,if(canEstimate)1 else 0,profile)
+        val updateRuntime=estimateRefresh.due(id,live.optLong("elapsed"),elapsed,canEstimate,profile)
+        if(updateWh||updateRuntime){
+            val estimate=DischargeEstimate(live,profile,average,canEstimate)
+            if(updateWh)bindEstimateEnergy(energy,estimate.wh)
+            if(updateRuntime)bindEstimateRuntime(screen,estimate)
         }
     }
     update(record,null)
@@ -161,7 +166,7 @@ internal fun Front.summary(record:JSONObject,high:Boolean,samples:List<DoubleArr
 private fun Design.signColor(value:Double)=when{value>0->mint;value<0->danger;else->ink}
 
 /** The three columns share the same reading order for percentage and capacity. */
-private fun Design.recordOverview(parent:LinearLayout,record:JSONObject,end:Long,wash:Int,accent:Int):(RecordSummaryValues,Long,Boolean)->Unit {
+private fun Design.recordOverview(parent:LinearLayout,record:JSONObject,end:Long,wash:Int,accent:Int):(RecordSummaryValues,Long,Boolean,Boolean)->Unit {
     val panel=parent.put(box()).apply{
         background=round(wash,16)
         setPadding(dp(8),dp(12),dp(8),dp(8))
@@ -227,17 +232,21 @@ private fun Design.recordOverview(parent:LinearLayout,record:JSONObject,end:Long
     val interval=time.put(summaryNumber(11),22,0,1f).apply{setTextColor(muted)}
     time.put(Space(app),1,5)
     val length=time.put(summaryNumber(12,Gravity.END),22,80)
-    return {values,elapsed,ready->
+    val whRefresh=LiveWhRefresh()
+    val recordId=record.optLong("id")
+    return {values,elapsed,ready,profile->
         val levels=values.levels
         val capacities=values.capacities
         val levelTone=signColor(levels.change?.toDouble()?:0.0)
         val capacityTone=signColor(capacities.change?.toDouble()?:0.0)
-        val energy=values.energyHundredths
+        val energy=values.energyTenths
         val energyTone=signColor(energy?.change?.toDouble()?:0.0)
+        val energyAvailability=(if(energy?.first!=null)1 else 0)+(if(energy?.last!=null)2 else 0)
+        val updateWh=energy!=null&&(!record.active||whRefresh.due(android.os.SystemClock.elapsedRealtime(),recordId,energyAvailability+(if(ready)4 else 0),profile))
         fields.forEachIndexed { i,(pct,mah,wh)->
             pct.measurement(levels.display(i,"%"),if(i==2)levelTone else ink,"%")
             mah.measurement(capacities.display(i," mAh"),if(i==2)capacityTone else muted,"mAh")
-            if(energy!=null)wh?.measurement(energy.display(i," Wh"),if(i==2)energyTone else muted,"Wh")
+            if(updateWh)wh?.measurement(energy.display(i," Wh"),if(i==2)energyTone else muted,"Wh")
         }
         alignOverviewNumbers()
         scale.bind(levels,if(levels.change==null||levels.change==0)accent else levelTone)

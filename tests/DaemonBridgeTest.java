@@ -1,6 +1,8 @@
 package cn.astriafr.acobattery.daemon;
 
+import java.io.EOFException;
 import java.io.IOException;
+import java.net.SocketTimeoutException;
 import java.lang.reflect.Field;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -83,78 +85,96 @@ public final class DaemonBridgeTest {
         check(Admin.ready(startup));
         check(!Admin.ready(startup.put("recorderReady",false)));
         check(Admin.ready(startup.put("recorderReady",true)));
-        Admin.requireShutdownReply(new JSONObject().put("ok",true));
-        try{
-            Admin.requireShutdownReply(new JSONObject().put("ok",false).put("error","stop failed"));
-            throw new AssertionError("Rejected shutdown accepted");
-        }catch(IOException expected){check("stop failed".equals(expected.getMessage()));}
-
         String client=AppBridge.ROOT+"bin/curve-client ";
-        check(Arrays.equals(AppBridge.parse(client+"app_labels android cn.example.a cn.example.b"),
-            new String[]{"api","app_labels","android","cn.example.a","cn.example.b"}));
-        rejected(client+"app_labels");
-        rejected(client+"app_labels cn.example.a ../b");
-        rejected(client+"app_labels "+String.join(" ",java.util.Collections.nCopies(17,"a")));
-        for(String pkg:new String[]{"android","com.example.app_2","com.Example.app"})
-            check(Arrays.equals(AppBridge.parse(client+"app_icon "+pkg),new String[]{"api","app_icon",pkg}));
-        for(String arg:new String[]{""," __other__"," com.app 10"," ../app"," app;id"," com..app"," app\nid"," "+new String(new char[256]).replace('\0','a')})
-            rejected(client+"app_icon"+arg);
-        check(Arrays.equals(AppBridge.parse(client+"set_charge_thermal temperature 0"),
-            new String[]{"api","set_charge_thermal","temperature","0"}));
-        rejected(client+"set_charge_thermal temperature 2");
-        check(Arrays.equals(AppBridge.parse(client+"default_settings"),new String[]{"api","default_settings"}));
-        check(AppBridge.parse(client+"reset_settings")[1].equals("reset_settings"));
-        rejected(client+"reset_settings 1");
-        check(AppBridge.parse(client+"set_settings 5 30 560 1 300 450 50 60 2 120 0.7 1 2 0.5 10001 0").length==18);
-        check(AppBridge.parse(client+"set_settings 5 30 560 1 300 450 50 60 2 120 0.7 1 2 0.5 10001 0 0").length==19);
-        rejected(client+"set_settings 5 30 560 1 300 450 50 60 2 120 0.75 1 2 0.5 10001 0");
-        rejected(client+"set_settings 5 30 560 1 300 450 50 60 2 120 10 1 2 0.55 10001 0");
-        check(AppBridge.parse(client+"set_setting 13 0.7 0")[3].equals("0.7"));
-        rejected(client+"set_setting 2 0.7 0");
-        rejected(client+"set_setting 13 0.75 0");
-        rejected(client+"set_recording 0.5");
-        for(String value:new String[]{"0","1"})
-            check(AppBridge.parse(client+"set_half_charge_current "+value)[2].equals(value));
-        for(String invalid:new String[]{""," 2"," 0.5"," 0 1"})
-            rejected(client+"set_half_charge_current"+invalid);
-        for(String count:new String[]{"1","2"})
-            check(Arrays.equals(AppBridge.parse(client+"set_cell_count "+count),new String[]{"api","set_cell_count",count}));
-        for(String invalid:new String[]{""," 0"," 3"," 1.0"," 1 2"})
-            rejected(client+"set_cell_count"+invalid);
-        check(Arrays.equals(AppBridge.parse(client+"set_game_metrics 73 1 1"),new String[]{"api","set_game_metrics","73","1","1"}));
-        check(AppBridge.parse(client+"set_oplus_vote GAUGE_TERM_VOLTAGE 3000")[2].equals("GAUGE_TERM_VOLTAGE"));
-        check(AppBridge.parse(client+"set_oplus_vote GAUGE_SHUTDOWN_VOLTAGE stock")[3].equals("stock"));
-        rejected(client+"set_oplus_vote TARGET_TERM_VOLTAGE 3000");
-        check(Arrays.equals(AppBridge.parse(client+"set_charge_thermal 1"),new String[]{"api","set_charge_thermal","1"}));
-        check(Arrays.equals(AppBridge.parse(client+"set_charge_thermal 0"),new String[]{"api","set_charge_thermal","0"}));
-        check(AppBridge.parse(client+"set_charge_thermal 1 420 8500").length==5);
-        check(AppBridge.parse(client+"oplus_votes").length==2);
-        check(AppBridge.parse(client+"oplus_votes 1")[2].equals("1"));
-        rejected(client+"oplus_votes 2");
-        check(AppBridge.parse(client+"set_charge_thermal 1 430 8000 5000 4570 4500").length==8);
-        check(AppBridge.parse(client+"set_charge_thermal 1 430 8000 5000 keep 4400")[6].equals("keep"));
-        rejected(client+"set_charge_thermal 1 430 8000 5000 keep");
-        rejected(client+"set_charge_thermal 1 430 8000 5000 4500 keep");
-        rejected(client+"set_charge_thermal");
-        rejected(client+"set_charge_thermal 2");
-        rejected(client+"set_charge_thermal 1 8500");
-        check(Arrays.equals(AppBridge.parse(client+"pd20w"),new String[]{"api","pd20w"}));
-        check(Arrays.equals(AppBridge.parse(client+"set_pd20w 1"),new String[]{"api","set_pd20w","1"}));
-        for(String invalid:new String[]{"pd20w 1","set_pd20w","set_pd20w 2","set_pd20w 1 2200"})rejected(client+invalid);
-        for(String unsafe:new String[]{
-            "/system/bin/sh "+AppBridge.ROOT+"cutoff.sh status",
-            client+"default_settings; id",
-            client+"set_game_metrics 73 1;id",
-            client+"unknown_action",
-            "/system/bin/id"
-        })rejected(unsafe);
+        String settings="set_settings 5 30 560 1 300 450 50 60 2 120 ";
+        String thermal="set_charge_thermal 1 430 8000 5000 ";
+        for(String command:new String[]{
+            "app_labels android cn.example.a cn.example.b",
+            "app_icon android","app_icon com.example.app_2","app_icon com.Example.app",
+            "default_settings","reset_settings",settings+"0.7 1 2 0.5 10001 0",settings+"0.7 1 2 0.5 10001 0 0",
+            "set_setting 13 0.7 0","set_half_charge_current 0","set_half_charge_current 1",
+            "set_cell_count 1","set_cell_count 2","set_game_metrics 73 1 1",
+            "set_oplus_vote GAUGE_TERM_VOLTAGE 3000","set_oplus_vote GAUGE_SHUTDOWN_VOLTAGE stock",
+            "set_oplus_vote WIRED_FCC 4400","set_oplus_vote WIRED_ICL 2200",
+            "set_charge_thermal temperature 0","set_charge_thermal 1","set_charge_thermal 0",
+            "set_charge_thermal 1 420 8500",thermal+"4570 4500",thermal+"keep 4400",
+            "oplus_votes","oplus_votes 1","set_reserve_soc 0","set_reserve_soc 1","set_reserve_soc 5","set_reserve_soc stock","pd20w","set_pd20w 1"
+        }){
+            String[] actual=AppBridge.parse(client+command);
+            if(!Arrays.equals(actual,("api "+command).split(" ")))
+                throw new AssertionError(command+" routed as "+Arrays.toString(actual));
+        }
+        for(String invalid:new String[]{
+            "app_labels","app_labels cn.example.a ../b","app_labels cn.example.a@999",
+            "app_labels "+String.join(" ",java.util.Collections.nCopies(17,"a")),
+            "app_icon","app_icon cn.example.a@999","app_icon __other__","app_icon com.app 10",
+            "app_icon ../app","app_icon app;id","app_icon com..app","app_icon app\nid","app_icon "+"a".repeat(256),
+            "reset_settings 1",settings+"0.75 1 2 0.5 10001 0",settings+"10 1 2 0.55 10001 0",
+            "set_setting 2 0.7 0","set_setting 13 0.75 0","set_recording 0.5",
+            "set_half_charge_current","set_half_charge_current 2","set_half_charge_current 0.5","set_half_charge_current 0 1",
+            "set_cell_count","set_cell_count 0","set_cell_count 3","set_cell_count 1.0","set_cell_count 1 2",
+            "set_reserve_soc","set_reserve_soc 6","set_reserve_soc 1,1","set_reserve_soc 1 1",
+            "set_oplus_vote TARGET_TERM_VOLTAGE 3000","oplus_votes 2",
+            "set_oplus_vote VOOC_CURR 5000","set_oplus_vote VOOC_CURR stock",
+            "set_charge_thermal temperature 2",thermal+"keep",thermal+"4500 keep",
+            "set_charge_thermal","set_charge_thermal 2","set_charge_thermal 1 8500",
+            "pd20w 1","set_pd20w","set_pd20w 2","set_pd20w 1 2200",
+            "default_settings; id","set_game_metrics 73 1;id","unknown_action"
+        })rejected(client+invalid);
+        rejected("/system/bin/sh "+AppBridge.ROOT+"cutoff.sh status");
+        rejected("/system/bin/id");
     }
 
-    static void parallelRecording()throws Exception{
+    static Main recordingHost()throws Exception{
         Class<?> type=Class.forName("sun.misc.Unsafe");Field field=type.getDeclaredField("theUnsafe");field.setAccessible(true);
         Main main=(Main)type.getMethod("allocateInstance",Class.class).invoke(field.get(null),Main.class);
         set(main,"normalTrack",new RecordTrack(false));set(main,"gameTrack",new RecordTrack(true));set(main,"recorder",new TrackRecorder(main));
         main.gameMetrics=GameMetrics.DEFAULT;
+        return main;
+    }
+
+    static void gameScreenOff()throws Exception{
+        Main main=recordingHost();
+        set(main,"gameMode",new GameModeController(main));
+        set(main,"performanceCadence",new Core.Cadence(1000));
+        set(main,"screenState",new ScreenState(main.normalTrack.sampling,()->false,()->false,e->{}));
+        main.screenState.refresh(10000,true);
+        main.candidateAt=-1;main.fastScreenOffAt=-1;
+        main.fastEnabled=main.recordingEnabled=main.powerReady=true;
+        main.normalTrack.session=1;main.normalTrack.state=0;
+        main.normalTrack.sampling.next=1800000;
+        main.gameTrack.session=main.performanceSession=2;
+        main.gameTrack.fastStatsNext=120000;
+        main.gameTrack.sampling.next=82000;
+        main.performanceCadence.next=81000;
+        for(int oldSwitch:new int[]{0,1}){
+            main.settings=SettingsStore.decode(new org.json.JSONArray("[5,30,560,1,300,450,50,60,2,15,1,"+oldSwitch+",2,3]"));
+            check(!main.settings.has("fastAutoOff")&&main.settings.getDouble("chargeSeconds")==2&&main.settings.getDouble("performanceSeconds")==3);
+            main.gameMode.screenChanged(false,10000);
+            check(main.gameMode.autoDeadline()==310000);
+            main.gameMode.screenChanged(true,80000);
+            check(main.gameMode.autoDeadline()==Long.MAX_VALUE);
+        }
+        main.gameMode.screenChanged(false,10000);
+        long due=main.quietRecordingDeadline(main.recordingDeadline(false));
+        check(due==81000&&ScreenState.allowedDeadline(75000,80000,70000,due)==81000);
+        main.performanceCadence.next=330000;
+        check(main.recordingDeadline(false)==82000);
+        main.gameTrack.sampling.next=340000;
+        check(main.recordingDeadline(false)==120000);
+        main.gameTrack.fastStatsNext=350000;
+        main.recordingEnabled=false;
+        check(main.quietRecordingDeadline(main.recordingDeadline(false))==310000);
+        main.gameMode.screenChanged(true,320000);
+        check(main.gameMode.autoDeadline()==310000);
+        main.fastEnabled=false;
+        check(main.quietRecordingDeadline(main.recordingDeadline(false))==Long.MAX_VALUE);
+        main.recordingEnabled=true;
+        check(main.quietRecordingDeadline(main.recordingDeadline(false))==1800000);
+    }
+
+    static void parallelRecording()throws Exception{
+        Main main=recordingHost();
         main.settings=new JSONObject().put("fastSeconds",3);
         RecordTrack normal=main.normalTrack,game=main.gameTrack;
         normal.sampling.next=120000;normal.sampling.expected=120000;
@@ -215,12 +235,29 @@ public final class DaemonBridgeTest {
         check(normal.session==10&&normal.previous==normalPrevious&&main.preferredSession()==10);
     }
 
+    static void retiredVoocSetting()throws Exception{
+        JSONObject votes=new JSONObject().put("VOOC_CURR",5000).put("WIRED_FCC",4400).put("WIRED_ICL",2200);
+        JSONObject state=new JSONObject().put("enabled",false).put("votes",votes);
+        for(boolean retry:new boolean[]{false,true}){
+            if(retry){
+                votes.remove("VOOC_CURR");
+                state.put("upgradePending",new org.json.JSONArray().put("VOOC_CURR"));
+            }
+            AdvancedRestore restore=new AdvancedRestore(null,"boot",null,null,null,state.toString(),()->{});
+            Field pending=AdvancedRestore.class.getDeclaredField("upgradePending");
+            Field targets=AdvancedRestore.class.getDeclaredField("targets");
+            pending.setAccessible(true);targets.setAccessible(true);
+            check(java.util.EnumSet.of(Node.VOOC_CURR).equals(pending.get(restore)));
+            check(((EnumMap<?,?>)targets.get(restore)).keySet().equals(java.util.EnumSet.of(Node.WIRED_FCC,Node.WIRED_ICL)));
+        }
+    }
+
     static void pd20w()throws Exception{
         Path path=Files.createTempDirectory("acol-pd20w-test-");
         ForceState input=new ForceState(false,0),battery=new ForceState(true,1600);
         class Driver implements Pd20W.Driver {
             final EnumMap<Node,ForceState> values=new EnumMap<>(Node.class);
-            boolean missing,failApply,failRestore,failDefault;
+            boolean missing,failApply,failRestore;
             int writes;
             Driver(){values.put(Node.WIRED_ICL,input);values.put(Node.WIRED_FCC,battery);}
             public ForceState read(Node node,boolean preflight)throws IOException{
@@ -230,57 +267,146 @@ public final class DaemonBridgeTest {
             public void write(Node node,ForceState value)throws IOException{
                 writes++;
                 if(failRestore&&node==Node.WIRED_FCC&&value.matches(battery))throw new IOException("restore failed");
-                if(failDefault&&node==Node.WIRED_FCC&&!value.active)throw new IOException("release failed");
                 values.put(node,value);
                 if(failApply&&node==Node.WIRED_FCC&&value.value==4400)throw new IOException("readback failed");
             }
         }
         Driver driver=new Driver();
         try{
-            Pd20W preset=new Pd20W(path.toFile(),"boot-a",driver);
+            boolean[] parent={false},off={false};
+            java.util.function.Supplier<Pd20W> load=()->new Pd20W(path.toFile(),"boot-a",driver,()->parent[0],value->off[0]=value);
+            Pd20W preset=load.get();
+            check(!preset.snapshot(1).getBoolean("available"));
+            try{preset.enable(1);throw new AssertionError("Independent enable accepted");}catch(IOException expected){}
+            parent[0]=true;
             driver.missing=true;
             check(!preset.snapshot(1).getBoolean("available"));
-            try{preset.enable(1,false,50);throw new AssertionError("Missing node accepted");}catch(IOException expected){}
+            try{preset.enable(1);throw new AssertionError("Missing node accepted");}catch(IOException expected){}
             check(driver.writes==0);
             driver.missing=false;
-            try{preset.enable(1,true,90);throw new AssertionError("Enabled at stop threshold");}catch(IOException expected){}
-            check(driver.writes==0);
             driver.failApply=true;driver.failRestore=true;
-            try{preset.enable(1,false,50);throw new AssertionError("Failed write accepted");}catch(IOException expected){}
+            try{preset.enable(1);throw new AssertionError("Failed write accepted");}catch(IOException expected){}
             check(!preset.snapshot(1).getBoolean("enabled")&&driver.values.get(Node.WIRED_ICL).matches(input));
-            Pd20W restarted=new Pd20W(path.toFile(),"boot-a",driver);
+            Pd20W restarted=load.get();
             check(restarted.ownsWiredVotes()&&!restarted.snapshot(1).getBoolean("available"));
             driver.failApply=false;driver.failRestore=false;
-            restarted.observe(1000,false,50,()->{throw new AssertionError("rollback cleared saved values");});
+            restarted.retry(1000,true);
             check(!restarted.ownsWiredVotes()&&driver.values.get(Node.WIRED_FCC).matches(battery));
-            restarted.enable(1,true,89);
+            restarted.sync(1,false);
             check(restarted.snapshot(1).getBoolean("enabled")&&driver.values.get(Node.WIRED_FCC).matches(new ForceState(true,4400)));
-            restarted.observe(2000,false,90,()->{throw new AssertionError("offline reset");});
-            check(restarted.snapshot(1).getBoolean("enabled"));
-            restarted.observe(3000,true,90,()->{throw new IOException("save failed");});
-            check(restarted.ownsWiredVotes()&&driver.values.get(Node.WIRED_FCC).active&&driver.values.get(Node.WIRED_ICL).active);
-            Pd20W finishing=new Pd20W(path.toFile(),"boot-a",driver);
-            int[] clears={0};
-            driver.failDefault=true;
-            finishing.observe(4000,true,90,()->clears[0]++);
-            check(clears[0]==1&&finishing.ownsWiredVotes()&&driver.values.get(Node.WIRED_FCC).active&&!driver.values.get(Node.WIRED_ICL).active);
-            driver.failDefault=false;
-            finishing.observe(5000,true,90,()->clears[0]++);
-            check(clears[0]==2&&finishing.ownsWiredVotes()&&!finishing.snapshot(1).getBoolean("enabled"));
-            check(!driver.values.get(Node.WIRED_ICL).active&&!driver.values.get(Node.WIRED_FCC).active);
-            finishing.close();
-            restarted=new Pd20W(path.toFile(),"boot-a",driver);
-            restarted.observe(6000,null,90,()->{throw new AssertionError("cleared twice");});
-            check(restarted.ownsWiredVotes()&&!driver.values.get(Node.WIRED_FCC).active);
-            restarted.observe(7000,false,90,()->{throw new AssertionError("cleared after unplug");});
-            check(!restarted.ownsWiredVotes()&&driver.values.get(Node.WIRED_ICL).matches(input)&&driver.values.get(Node.WIRED_FCC).matches(battery));
-            restarted.enable(2,true,89);
-            check(driver.values.get(Node.WIRED_ICL).matches(new ForceState(true,2200))&&driver.values.get(Node.WIRED_FCC).matches(new ForceState(true,2200)));
+            check(restarted.deadline(true)==Long.MAX_VALUE);
+            restarted.changeCurrent(Node.WIRED_ICL,1900);
+            restarted.changeCurrent(Node.WIRED_FCC,4100);
+            check(restarted.snapshot(1).getBoolean("enabled")&&driver.values.get(Node.WIRED_FCC).matches(new ForceState(true,4100)));
+            driver.failApply=true;
+            try{restarted.changeCurrent(Node.WIRED_FCC,4400);throw new AssertionError("Failed readback accepted");}catch(IOException expected){}
+            driver.failApply=false;
+            check(restarted.snapshot(1).getBoolean("enabled")&&driver.values.get(Node.WIRED_FCC).matches(new ForceState(true,4100)));
+            try{restarted.changeCurrent(Node.WIRED_FCC,6001);throw new AssertionError("Out-of-range current accepted");}catch(IOException expected){}
+            restarted=load.get();
+            restarted.sync(1,false);
+            AdvancedRestore restore=new AdvancedRestore(null,"boot-a",null,null,restarted,"",()->{});
+            try{restore.apply(Node.WIRED_FCC,null);}finally{restore.close();}
+            check(off[0]&&!restarted.ownsWiredVotes()&&!driver.values.get(Node.WIRED_FCC).active&&!driver.values.get(Node.WIRED_ICL).active);
+            driver.values.put(Node.WIRED_ICL,new ForceState(true,1700));
+            driver.values.put(Node.WIRED_FCC,new ForceState(true,1500));
+            restarted=load.get();
+            restarted.sync(1,off[0]);
+            check(!restarted.ownsWiredVotes()&&driver.values.get(Node.WIRED_FCC).value==1500);
+            restarted.enable(1);
+            check(driver.values.get(Node.WIRED_FCC).matches(new ForceState(true,4100))&&driver.values.get(Node.WIRED_ICL).matches(new ForceState(true,1900)));
             restarted.disable();
-            check(!restarted.ownsWiredVotes()&&driver.values.get(Node.WIRED_FCC).matches(battery));
+            restarted.sync(2,false);
+            check(!off[0]&&driver.values.get(Node.WIRED_ICL).matches(new ForceState(true,1900))&&driver.values.get(Node.WIRED_FCC).matches(new ForceState(true,2200)));
+            restarted=load.get();
+            restarted.sync(2,off[0]);
+            check(restarted.snapshot(2).getBoolean("enabled")&&restarted.deadline(true)==Long.MAX_VALUE);
+            // The status path is read-only, even if a driver drops an active vote.
+            int writes=driver.writes;
+            driver.values.put(Node.WIRED_ICL,new ForceState(false,1900));
+            check(!restarted.snapshot(2).getBoolean("enabled")&&!restarted.active()&&driver.writes==writes);
+            restarted=load.get();
+            restarted.sync(2,false);
+            check(restarted.active()&&driver.writes==writes+1&&driver.values.get(Node.WIRED_ICL).matches(new ForceState(true,1900)));
+            driver.values.put(Node.WIRED_ICL,input);
+            driver.values.put(Node.WIRED_FCC,input);
+            restarted=load.get();
+            restarted.sync(2,false);
+            check(restarted.active()&&driver.writes==writes+3&&restarted.deadline(true)==Long.MAX_VALUE);
+            // A competing vote on either side prevents automatic repair of the other.
+            ForceState external=new ForceState(true,1550);
+            driver.values.put(Node.WIRED_ICL,input);
+            driver.values.put(Node.WIRED_FCC,external);
+            restarted=load.get();
+            restarted.sync(2,false);
+            check(off[0]&&!restarted.ownsWiredVotes()&&!restarted.snapshot(2).getBoolean("enabled"));
+            check(driver.writes==writes+3&&driver.values.get(Node.WIRED_FCC).matches(external));
+            restarted.enable(2);
+            driver.values.put(Node.WIRED_ICL,external);
+            restarted=load.get();
+            restarted.sync(2,false);
+            check(!restarted.active()&&!driver.values.get(Node.WIRED_FCC).active&&driver.values.get(Node.WIRED_ICL).matches(external));
+            restarted.enable(2);
+            driver.missing=true;
+            check(!restarted.snapshot(2).getBoolean("enabled")&&!restarted.active());
+            driver.missing=false;
+            check(restarted.snapshot(2).getBoolean("enabled"));
+            // A readback failure on the second repair must release the entire partial pair.
+            restarted.disable();
+            restarted.enable(1);
+            restarted.changeCurrent(Node.WIRED_FCC,4400);
+            driver.values.put(Node.WIRED_ICL,input);
+            driver.values.put(Node.WIRED_FCC,input);
+            driver.failApply=true;
+            restarted=load.get();
+            restarted.sync(1,false);
+            // The mock also fails readback on release (same 4400 value, now inactive).
+            check(off[0]&&restarted.ownsWiredVotes()&&!restarted.snapshot(1).getBoolean("enabled"));
+            check(!driver.values.get(Node.WIRED_ICL).active&&!driver.values.get(Node.WIRED_FCC).active);
+            driver.failApply=false;
+            restarted.retry(1000,true);
+            check(!restarted.ownsWiredVotes()&&restarted.deadline(true)==Long.MAX_VALUE);
+            restarted.enable(2);
+            restarted.changeCurrent(Node.WIRED_FCC,1800);
+            restarted.changeCurrent(Node.WIRED_ICL,1750);
+            restarted.disable();
+            restarted.enable(1);
+            restarted.changeCurrent(Node.WIRED_FCC,3500);
+            AdvancedRestore reset=new AdvancedRestore(s->{},()->0L,path.resolve("reserve"),()->null,
+                "boot-a",null,null,restarted,"",()->{});
+            try{reset.reset();}finally{reset.close();}
+            check(!Files.exists(path.resolve("pd20w.currents"))&&!restarted.ownsWiredVotes());
+            restarted.enable(1);
+            check(driver.values.get(Node.WIRED_FCC).value==4400&&driver.values.get(Node.WIRED_ICL).value==2200);
+            restarted.disable();
+            restarted=load.get();
+            restarted.enable(2);
+            check(driver.values.get(Node.WIRED_FCC).value==2200&&driver.values.get(Node.WIRED_ICL).value==2200);
+            driver.missing=true;
+            try{restarted.disable();throw new AssertionError("missing vote released");}catch(IOException expected){}
+            for(int i=0;i<5;i++){
+                check(restarted.deadline(false)==i*30_000L);
+                restarted.retry(i*30_000L,false);
+            }
+            long due=120_000L+RetryGate.HOUR;
+            check(restarted.deadline(false)==Long.MAX_VALUE&&restarted.deadline(true)==due);
+            restarted.retry(due,true);
+            check(restarted.deadline(true)==due+RetryGate.HOUR);
+            driver.missing=false;
+            restarted.retry(due+RetryGate.HOUR-1,true);
+            restarted.retry(due+RetryGate.HOUR,false);
+            check(restarted.ownsWiredVotes());
+            restarted.retry(due+RetryGate.HOUR,true);
+            check(!restarted.ownsWiredVotes()&&restarted.deadline(true)==Long.MAX_VALUE);
+            restarted.enable(2);
+            parent[0]=false;
+            restarted.sync(0,false);
+            check(!restarted.ownsWiredVotes()&&!driver.values.get(Node.WIRED_FCC).active&&!driver.values.get(Node.WIRED_ICL).active);
         }finally{
             Files.deleteIfExists(path.resolve("pd20w.state"));
             Files.deleteIfExists(path.resolve("pd20w.state.next"));
+            Files.deleteIfExists(path.resolve("pd20w.currents"));
+            Files.deleteIfExists(path.resolve("pd20w.currents.next"));
             Files.delete(path);
         }
     }
@@ -379,7 +505,296 @@ public final class DaemonBridgeTest {
         }finally{Thread.interrupted();}
     }
 
+    static void samplerWakeLock()throws Exception{
+        long[] now={1000};
+        class Lock implements SamplerWakeLock.Backend{
+            int calls,releases;
+            long timeout,prepareMs;
+            boolean denied,broken;
+            public void prepare(){now[0]+=prepareMs;}
+            public void acquire(long ms){
+                calls++;timeout=ms;
+                if(denied)throw new SecurityException("denied");
+            }
+            public void release()throws IOException{
+                releases++;
+                if(broken)throw new IOException("release");
+            }
+        }
+        Lock kernel=new Lock(),system=new Lock();
+        SamplerWakeLock guard=new SamplerWakeLock(kernel,system,()->now[0]);
+        JSONObject report=new JSONObject();
+        guard.acquire(0,false);
+        guard.report(report,"capabilities",27);
+        check(kernel.calls==0&&system.calls==0&&report.getString("wakeLockBackend").equals("pending"));
+        guard.acquire(Long.MAX_VALUE,true);
+        guard.acquire(Long.MAX_VALUE,true);
+        guard.release();guard.release();
+        check(kernel.calls==1&&kernel.releases==1&&kernel.timeout==10000&&system.calls==0);
+
+        kernel.denied=true;
+        system.prepareMs=250;
+        guard.acquire(now[0]+2000,false);
+        guard.report(report,"capabilities",27);
+        check(system.timeout==1750&&report.getInt("capabilities")==31&&report.getString("wakeLockBackend").equals("android"));
+        guard.release();
+        guard.acquire(Long.MAX_VALUE,true);guard.release();
+        check(kernel.calls==2&&system.releases==2);
+        system.prepareMs=0;system.denied=true;
+        for(int i=0;i<6;i++){
+            guard.acquire(Long.MAX_VALUE,true);
+            int attempts=system.calls;
+            guard.acquire(Long.MAX_VALUE,true);
+            check(system.calls==attempts);
+            now[0]+=1000L<<i;
+        }
+        guard.report(report,"capabilities",31);
+        check(report.getInt("capabilities")==27&&report.getString("wakeLockBackend").equals("unavailable"));
+        kernel.denied=false;
+        now[0]+=RetryGate.HOUR;
+        guard.acquire(Long.MAX_VALUE,false);
+        check(kernel.calls==8);
+        guard.acquire(Long.MAX_VALUE,true);
+        kernel.broken=true;guard.release();
+        system.denied=false;
+        guard.acquire(Long.MAX_VALUE,true);guard.release();
+        check(kernel.calls==9&&system.releases==3);
+        system.denied=true;
+        guard.acquire(Long.MAX_VALUE,true);
+        check(kernel.calls==9);
+    }
+
+    private static void shutdown()throws Exception{
+        Admin.requireShutdownReply(new JSONObject().put("ok",true));
+        try{
+            Admin.requireShutdownReply(new JSONObject().put("ok",false).put("error","stop failed"));
+            throw new AssertionError("Rejected shutdown accepted");
+        }catch(IOException expected){check("stop failed".equals(expected.getMessage()));}
+
+        Admin.awaitShutdown(() -> {},new EOFException("shutdown reply missing"));
+        for(IOException reply:new IOException[]{null,new IOException("shutdown rejected")}){
+            IOException wait=reply==null?new IOException("wait failed"):new SocketTimeoutException("still running");
+            try{
+                Admin.awaitShutdown(() -> {throw wait;},reply);
+                throw new AssertionError("wait failure swallowed");
+            }catch(IOException failure){
+                Throwable[] expected=reply==null?new Throwable[0]:new Throwable[]{reply};
+                if(failure!=wait||!Arrays.equals(failure.getSuppressed(),expected))
+                    throw new AssertionError("shutdown failure chain changed",failure);
+            }
+        }
+    }
+
+    static void reserveSoc()throws Exception{
+        java.io.InputStream proc=new java.io.InputStream(){
+            int calls;
+            @Override public int read(){throw new AssertionError("single-byte proc read");}
+            @Override public int read(byte[] b,int off,int size){
+                if(++calls!=1||size<3)throw new AssertionError("segmented proc read");
+                b[off]='1';b[off+1]=',';b[off+2]='1';
+                return 3;
+            }
+        };
+        check("1,1".equals(ReserveSoc.readPair(proc)));
+        for(int count:new int[]{1,3}){
+            java.nio.channels.WritableByteChannel output=new java.nio.channels.WritableByteChannel(){
+                int calls;
+                @Override public int write(java.nio.ByteBuffer b){
+                    check(++calls==1&&b.remaining()==3);
+                    check(b.get(0)=='1'&&b.get(1)==','&&b.get(2)=='1');
+                    b.position(count);
+                    return count;
+                }
+                @Override public boolean isOpen(){return true;}
+                @Override public void close(){}
+            };
+            try{ReserveSoc.writePair(output,"1,1");check(count==3);}
+            catch(IOException shortWrite){check(count==1);}
+        }
+        for(byte[] bytes:new byte[][]{new byte[0],new byte[64],"111".getBytes(java.nio.charset.StandardCharsets.US_ASCII)}){
+            try{ReserveSoc.readPair(new java.io.ByteArrayInputStream(bytes));throw new AssertionError("invalid proc response");}
+            catch(IOException expected){}
+        }
+        Path node=Files.createTempFile("acol-reserve",".txt");
+        ReserveSoc controller=new ReserveSoc(node);
+        try{
+            Files.writeString(node,"3,3");
+            check(controller.snapshot().getString("display").equals("3")&&controller.snapshot().getBoolean("editable"));
+            controller.set("1");
+            check("1,1".equals(Files.readString(node))&&"1".equals(controller.snapshot().getString("display")));
+            for(String bad:new String[]{"6","1,1","1 1","01"}){
+                try{controller.set(bad);throw new AssertionError("invalid input");}catch(IOException expected){}
+                check(Files.readString(node).equals("1,1"));
+            }
+            controller.set("0");
+            check(Files.readString(node).equals("0,0")&&controller.snapshot().getBoolean("editable")
+                &&controller.snapshot().getBoolean("zeroVerified"));
+            check(!new ReserveSoc(node).snapshot().getBoolean("editable"));
+            controller.set("2");
+            check(Files.readString(node).equals("2,2")&&!controller.snapshot().getBoolean("zeroVerified"));
+            for(String other:new String[]{"3,0","0,0","2,3","bad","1,1,1"}){
+                Files.writeString(node,other);
+                JSONObject state=controller.snapshot();
+                check(!state.getBoolean("editable"));
+                if(other.equals("0,0"))check("0".equals(state.getString("display")));
+                else if(other.matches("[0-9],[0-9]"))check(other.equals(state.getString("display")));
+                else check(!state.has("display"));
+                try{controller.set("2");throw new AssertionError("unsupported format");}catch(IOException expected){}
+                check(Files.readString(node).equals(other));
+            }
+        }finally{Files.delete(node);}
+        check(!controller.snapshot().has("display"));
+    }
+
+    private static void reserveLifecycle()throws Exception{
+        Path node=Files.createTempFile("acol-reserve-lifecycle",".txt");
+        Path root=Files.createTempDirectory("acol-reserve-dt");
+        Path dt=root.resolve("oplus,reserve_chg_soc");
+        java.util.concurrent.atomic.AtomicReference<String> state=new java.util.concurrent.atomic.AtomicReference<>("");
+        java.util.concurrent.atomic.AtomicLong now=new java.util.concurrent.atomic.AtomicLong(100);
+        java.util.function.Supplier<Integer> stock=()->ReserveSoc.stock(null,root);
+        try{
+            Files.write(dt,new byte[]{0,0,0,3});
+            Files.writeString(node,"3,3");
+            check(stock.get()==3);
+            try(Closer a=new Closer(new AdvancedRestore(s->{throw new IllegalStateException("save failed");},
+                    now::get,node,stock,"first-boot",null,null,null,"",()->{}))){
+                try{a.restore.setReserveSoc("1");throw new AssertionError("wrote without rollback state");}
+                catch(IllegalStateException expected){check(!a.restore.hasTargets()&&Files.readString(node).equals("3,3"));}
+            }
+            try(Closer a=new Closer(new AdvancedRestore(state::set,now::get,node,stock,"old-boot",null,null,null,"",()->{}))){
+                AdvancedRestore r=a.restore;
+                r.setEnabled(false);
+                r.setReserveSoc("1");
+                check(Files.readString(node).equals("1,1")&&new JSONObject(state.get()).getInt("reserveSoc")==1);
+                check(r.hasTargets()&&!r.watchesPower()&&r.deadline()==Long.MAX_VALUE);
+                Files.writeString(node,"3,3");
+                r.screen(true);r.check(()->false);
+                check(Files.readString(node).equals("3,3"));
+            }
+            try(Closer a=new Closer(new AdvancedRestore(state::set,now::get,node,stock,"new-boot",null,null,null,state.get(),()->{}))){
+                check(a.restore.hasTargets()&&!a.restore.enabled()&&!a.restore.watchesPower()&&a.restore.deadline()==Long.MAX_VALUE);
+                a.restore.setEnabled(true);
+            }
+            try(Closer a=new Closer(new AdvancedRestore(state::set,now::get,node,stock,"newer-boot",null,null,null,state.get(),()->{}))){
+                AdvancedRestore r=a.restore;
+                check(r.enabled()&&r.hasTargets()&&r.watchesPower()&&r.wakeDeadline()==now.get()+20_000);
+                r.check(()->false);
+                check(Files.readString(node).equals("3,3"));
+                now.set(r.wakeDeadline());r.check(()->false);
+                check(Files.readString(node).equals("1,1"));
+                // Driver already matches: scheduled checks never rewrite it unnecessarily.
+                java.nio.file.attribute.FileTime unchanged=java.nio.file.attribute.FileTime.fromMillis(1_000);
+                Files.setLastModifiedTime(node,unchanged);
+                unchanged=Files.getLastModifiedTime(node);
+                r.observePower(false,now.get());r.observePower(true,now.get());
+                check(r.wakeDeadline()==now.get()+10_000);
+                now.set(r.wakeDeadline());r.check(()->false);
+                check(Files.getLastModifiedTime(node).equals(unchanged));
+                Files.writeString(node,"3,0");
+                r.observePower(false,now.get());now.set(r.wakeDeadline());r.check(()->false);
+                check(Files.readString(node).equals("3,0")&&r.hasTargets());
+                Files.writeString(node,"4,4");
+                r.screen(true);now.set(r.deadline());r.check(()->false);
+                check(Files.readString(node).equals("1,1"));
+                r.setReserveSoc("stock");
+                check(Files.readString(node).equals("3,3")&&!r.hasTargets()&&!new JSONObject(state.get()).has("reserveSoc"));
+                // Global reset does not change values the application never opted into restoring.
+                Files.writeString(node,"4,4");r.reset();
+                check(Files.readString(node).equals("4,4"));
+                r.setReserveSoc("2");
+                r.reset();
+                check(Files.readString(node).equals("3,3")&&!r.watchesPower()&&!new JSONObject(state.get()).has("reserveSoc"));
+                r.setReserveSoc("1");
+                Files.write(dt,new byte[]{0,0,0,0});check(stock.get()==null);
+                r.setReserveSoc("stock");
+                check(Files.readString(node).equals("3,3")&&!r.hasTargets()&&!new JSONObject(state.get()).has("reserveSocOriginal"));
+                Files.writeString(node,"5,5");
+                r.setReserveSoc("1");
+                r.setReserveSoc("2");
+                check(new JSONObject(state.get()).getInt("reserveSocOriginal")==5);
+            }
+            try(Closer a=new Closer(new AdvancedRestore(state::set,now::get,node,stock,"next-boot",null,null,null,state.get(),()->{}))){
+                AdvancedRestore r=a.restore;
+                Files.writeString(node,"3,0");
+                check(r.reset().contains("预留电量"));
+                check(Files.readString(node).equals("3,0")&&!r.hasTargets()&&!new JSONObject(state.get()).has("reserveSoc"));
+                check(new JSONObject(state.get()).getInt("reserveSocOriginal")==5);
+            }
+            try(Closer a=new Closer(new AdvancedRestore(state::set,now::get,node,stock,"next-boot",null,null,null,state.get(),()->{}))){
+                AdvancedRestore r=a.restore;
+                Files.writeString(node,"2,2");
+                check(!r.reset().contains("预留电量")&&Files.readString(node).equals("5,5"));
+                check(!new JSONObject(state.get()).has("reserveSocOriginal"));
+                // The factory value takes precedence over a different pre-edit value.
+                r.setReserveSoc("1");
+                Files.write(dt,new byte[]{0,0,0,3});
+                r.setReserveSoc("stock");
+                check(Files.readString(node).equals("3,3"));
+            }
+            Files.delete(dt);
+            Files.writeString(node,"1,1");
+            try(Closer a=new Closer(new AdvancedRestore(state::set,now::get,node,stock,"legacy",null,null,null,"{\"reserveSoc\":1}",()->{}))){
+                AdvancedRestore r=a.restore;
+                r.setReserveSoc("2");
+                check(r.reset().contains("预留电量")&&Files.readString(node).equals("2,2"));
+                check(r.reset().contains("预留电量")&&!r.hasTargets());
+                Files.write(dt,new byte[]{0,0,0,3});
+                check(!r.reset().contains("预留电量")&&Files.readString(node).equals("3,3"));
+            }
+            for(String old:new String[]{"{\"enabled\":true}","{\"enabled\":true,\"reserveSoc\":0}","{\"enabled\":true,\"reserveSoc\":1.5}"}){
+                try(Closer a=new Closer(new AdvancedRestore(state::set,now::get,node,stock,"last-boot",null,null,null,old,()->{}))){
+                    check(!a.restore.hasTargets()&&!a.restore.watchesPower());
+                }
+            }
+        }finally{Files.delete(node);Files.deleteIfExists(dt);Files.delete(root);}
+    }
+
+    private static void reserveZeroLifecycle()throws Exception{
+        Path node=Files.createTempFile("acol-reserve-zero",".txt");
+        java.util.concurrent.atomic.AtomicReference<String> state=new java.util.concurrent.atomic.AtomicReference<>("");
+        java.util.concurrent.atomic.AtomicLong now=new java.util.concurrent.atomic.AtomicLong(100);
+        try{
+            Files.writeString(node,"3,3");
+            try(Closer a=new Closer(new AdvancedRestore(state::set,now::get,node,()->3,"boot-a",null,null,null,"",()->{}))){
+                a.restore.setReserveSoc("0");
+                check(Files.readString(node).equals("0,0")&&new JSONObject(state.get()).getInt("reserveSoc")==0);
+            }
+            String saved=state.get();
+            try(Closer a=new Closer(new AdvancedRestore(state::set,now::get,node,()->3,"boot-a",null,null,null,saved,()->{}))){
+                check(a.restore.reserveSnapshot().getBoolean("editable"));
+                Files.writeString(node,"3,0");
+                check(!a.restore.reserveSnapshot().getBoolean("editable"));
+                Files.writeString(node,"0,0");
+                check(!a.restore.reserveSnapshot().getBoolean("editable"));
+            }
+            try(Closer a=new Closer(new AdvancedRestore(state::set,now::get,node,()->3,"boot-b",null,null,null,saved,()->{}))){
+                AdvancedRestore r=a.restore;
+                check(r.hasTargets()&&!r.reserveSnapshot().getBoolean("editable"));
+                try{r.setReserveSoc("2");throw new AssertionError("unverified 0 must stay read-only");}
+                catch(IOException expected){check(Files.readString(node).equals("0,0"));}
+                Files.writeString(node,"3,3");
+                now.set(r.wakeDeadline());r.check(()->false);
+                check(Files.readString(node).equals("0,0")&&r.reserveSnapshot().getBoolean("editable"));
+                r.setReserveSoc("stock");
+                check(Files.readString(node).equals("3,3")&&!r.hasTargets());
+            }
+        }finally{Files.delete(node);}
+    }
+
+    private static final class Closer implements AutoCloseable{
+        final AdvancedRestore restore;
+        Closer(AdvancedRestore restore){this.restore=restore;}
+        public void close(){restore.close();}
+    }
+
     public static void main(String[] args)throws Exception{
+        reserveSoc();
+        reserveLifecycle();
+        reserveZeroLifecycle();
+        shutdown();
+        gameScreenOff();
+        samplerWakeLock();
         waitFailures();
         firstDischargeDelay();
         persistentPowerDisplay();
@@ -387,7 +802,8 @@ public final class DaemonBridgeTest {
         accelerationConfiguration();
         bridgeRouting();
         parallelRecording();
+        retiredVoocSetting();
         pd20w();
-        System.out.println("DaemonBridge: command routing, record isolation and PD20W rollback passed");
+        System.out.println("DaemonBridge: shutdown, command routing, record isolation and ordinary acceleration passed");
     }
 }

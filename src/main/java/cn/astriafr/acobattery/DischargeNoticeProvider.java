@@ -23,7 +23,7 @@ public final class DischargeNoticeProvider extends ContentProvider {
             if(metadata){
                 String pkg=extras.getString("pkg");
                 byte[] png=extras.getByteArray("png");
-                if(!AppMetadataRequest.valid(pkg)||png!=null&&png.length>AppMetadataRequest.MAX_PNG_BYTES)
+                if(!AppMetadataRequest.validKey(pkg)||png!=null&&png.length>AppMetadataRequest.MAX_PNG_BYTES)
                     throw new IllegalArgumentException("Invalid app metadata");
                 try(FrontStore store=new FrontStore(getContext(),"acol-front.db")){
                     store.saveApp(pkg,extras.getString("label"),png);

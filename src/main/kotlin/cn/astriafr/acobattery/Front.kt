@@ -106,6 +106,8 @@ internal class Front(app:MainActivity):Design(app) {
     private var stream=""
     private var pid=0
     private var busy=false
+    var applyingPreset=false
+        private set
     val filter=Filter()
     fun usageTitle():String {
         val u=route.usage?:return "使用时间"
@@ -305,8 +307,17 @@ internal class Front(app:MainActivity):Design(app) {
             if(page in listOf(Page.HISTORY,Page.SNAPSHOT,Page.TREND))bar.put(app.homeIconButton{tab(0)},37,37)
             panel.put(bar,58)
         }
-        statusText=text("",13,danger).apply {setPadding(dp(20),dp(4),dp(20),dp(6));visibility=View.GONE}
-        panel.put(statusText)
+        statusText=if(page==Page.HOME)text("",10,danger).apply{
+            gravity=Gravity.CENTER
+            setPadding(dp(7),0,dp(7),0)
+            isSingleLine=true
+            ellipsize=android.text.TextUtils.TruncateAt.END
+            visibility=View.GONE
+        }else text("",13,danger).apply{
+            setPadding(dp(20),dp(4),dp(20),dp(6))
+            visibility=View.GONE
+            panel.put(this)
+        }
         scroll=if(page==Page.HOME)HomeScroll(app) else ScrollView(app).apply { isVerticalScrollBarEnabled=true;isScrollbarFadingEnabled=false;scrollBarSize=dp(3);verticalScrollbarThumbDrawable=round(if(dark)color("556558") else color("B4BFCA"),2);verticalScrollbarTrackDrawable=ColorDrawable(0);overScrollMode=View.OVER_SCROLL_IF_CONTENT_SCROLLS }
         body=box()
         val inset=gutter+dp(when(page){Page.HOME,Page.USAGE->14;Page.METRICS,Page.MONITOR,Page.COOL->20;Page.DETAIL,Page.TREND->0;else->16})
@@ -318,7 +329,7 @@ internal class Front(app:MainActivity):Design(app) {
         when(page){
             Page.LOGS->logList()
             Page.REPORT->logReport(requireNotNull(current.report))
-            Page.HOME->homePage()
+            Page.HOME->homePage(statusText)
             Page.RECORDS->records()
             Page.DETAIL->detail()
             Page.USAGE->usagePage()
@@ -366,9 +377,14 @@ internal class Front(app:MainActivity):Design(app) {
         }
         batch(0L)
     }
-    fun fail(error:Throwable){
+    fun fail(error:Throwable,liveFailure:Boolean=false){
         if(closed)return
-        statusText.text=error.message?:"操作未能完成，请重试。";statusText.visibility=View.VISIBLE
+        if(route.page==Page.HOME&&!liveFailure){
+            android.util.Log.w("ACol","首页辅助数据加载失败",error)
+            return
+        }
+        statusText.text=if(route.page==Page.HOME)"实时数据读取失败，点按重试" else error.message?:"操作未能完成，请重试。"
+        statusText.visibility=View.VISIBLE
         statusText.press { if(app.startup.rootReady)reload() else {app.browser.destroy();app.startup.showInitialization();app.startup.initialize()} }
     }
     var usagePopup:PopupWindow?=null
@@ -406,21 +422,24 @@ internal class Front(app:MainActivity):Design(app) {
     fun resolveNames(packages:Collection<String>):Map<String,String>{
         val result=mutableMapOf<String,String>()
         val missing=packages.distinct().filter{pkg->
-            if(!AppMetadataRequest.valid(pkg))return@filter false
+            if(!AppMetadataRequest.validKey(pkg))return@filter false
             val cached=appNames.get(pkg)
             if(cached!=null)result[pkg]=cached
             cached==null
         }
         for(batch in missing.chunked(AppMetadataRequest.LABEL_BATCH)){
             if(closed)break
-            val saved=cachedMetadata{store.savedNames(batch)}.orEmpty()
-            val unknown=batch.filterNot{it in saved}
+            val base=batch.associateWith{AppMetadataRequest.packageName(it)}
+            val saved=cachedMetadata{store.savedNames((batch+base.values).distinct())}.orEmpty()
+            val unknown=batch.filterNot{it in saved}.map{base.getValue(it)}.distinct().filterNot{it in saved}
             val root=if(unknown.isEmpty())null else runCatching{api("app_labels "+unknown.joinToString(" ")).getJSONObject("labels")}.getOrNull()
             for(pkg in batch){
-                val name=saved[pkg]?:root?.optString(pkg)?.realName(pkg)?:runCatching{
+                val plain=base.getValue(pkg)
+                val raw=saved[pkg]?:saved[plain]?:root?.optString(plain)?.realName(plain)?:runCatching{
                     val pm=app.packageManager
-                    pm.getApplicationLabel(pm.getApplicationInfo(pkg,0)).toString().realName(pkg)
+                    pm.getApplicationLabel(pm.getApplicationInfo(plain,0)).toString().realName(plain)
                 }.getOrNull()?:continue
+                val name=AppMetadataRequest.displayName(pkg,raw)
                 if(pkg !in saved)rememberApp(pkg,name)
                 appNames.put(pkg,name)
                 result[pkg]=name
@@ -431,11 +450,11 @@ internal class Front(app:MainActivity):Design(app) {
     fun bindAppName(target:TextView,pkg:String,label:String){
         target.tag=pkg
         pendingNames.remove(target)
-        if(!AppMetadataRequest.valid(pkg)){target.update(label);return}
-        val known=label.realName(pkg)
+        if(!AppMetadataRequest.validKey(pkg)){target.update(label);return}
+        val known=label.realName(pkg)?.let{AppMetadataRequest.displayName(pkg,it)}
         if(known!=null&&appNames.put(pkg,known)!=known)rememberApp(pkg,known)
         val display=known?:appNames.get(pkg)
-        target.update(display?:pkg)
+        target.update(display?:AppMetadataRequest.displayName(pkg,pkg))
         if(display!=null)return
         if(pendingNames.isEmpty())main.post{
             val rows=pendingNames.toMap()
@@ -467,13 +486,14 @@ internal class Front(app:MainActivity):Design(app) {
     }
     private fun loadIcon(pkg:String):Bitmap?{
         icons.get(pkg)?.let{return it}
-        val saved=cachedMetadata{store.savedIcon(pkg)}
+        val plain=AppMetadataRequest.packageName(pkg)
+        val saved=cachedMetadata{store.savedIcon(pkg)?:if(plain!=pkg)store.savedIcon(plain) else null}
         val disk=saved?.let{runCatching{decodeIcon(it)}.getOrNull()}
         val bitmap=disk?:runCatching{
-            val bytes=Base64.decode(api("app_icon $pkg").getString("png"),Base64.NO_WRAP)
+            val bytes=Base64.decode(api("app_icon $plain").getString("png"),Base64.NO_WRAP)
             decodeIcon(bytes).also{rememberApp(pkg,null,bytes)}
         }.recoverCatching{
-            localIcon(pkg).also{image->
+            localIcon(plain).also{image->
                 val out=java.io.ByteArrayOutputStream()
                 if(image.compress(Bitmap.CompressFormat.PNG,100,out))rememberApp(pkg,null,out.toByteArray())
             }
@@ -481,9 +501,10 @@ internal class Front(app:MainActivity):Design(app) {
         icons.put(pkg,bitmap)
         return bitmap
     }
-    fun appIcon(pkg:String,target:ImageView,label:String){
+    fun appIcon(pkg:String,target:UsageIcon,label:String){
+        target.cloneBadge=AppMetadataRequest.cloneUser(pkg)>0
         fun fallback(){target.setImageBitmap(iconFallback(pkg,label))}
-        if(!AppMetadataRequest.valid(pkg)){fallback();return}
+        if(!AppMetadataRequest.validKey(pkg)){fallback();return}
         icons.get(pkg)?.let{target.setImageBitmap(it);return}
         val stamp=generation
         task(iconWorker,{
@@ -514,8 +535,22 @@ internal class Front(app:MainActivity):Design(app) {
     }
     fun <T> read(work:()->T,done:(T)->Unit)=task(calls,work,done)
     fun request(command:String,done:(JSONObject)->Unit)=read({api(command)},done)
+    fun applyCapacityPreset(){
+        if(busy||applyingPreset)return
+        // The root calls can outlive a page render. Keep the guard until all writes finish.
+        applyingPreset=true
+        calls.execute {
+            val result=runCatching{submitPreset(android.os.Build.MODEL,::api)}
+            main.post {
+                applyingPreset=false
+                if(closed)return@post
+                if(route.page==Page.ADVANCED)reload()
+                result.getOrElse{it.message?:"无法读取推荐参数"}?.let{message(it)}
+            }
+        }
+    }
     fun write(command:String,done:(JSONObject)->Unit={reload()}){
-        if(busy)return
+        if(busy||applyingPreset&&route.page==Page.ADVANCED)return
         busy=true
         when(command.substringBefore(' ')){
             "set_recording","set_fast","set_cell_count","set_double_cell_current","set_half_charge_current"->homeCache.clearReading()
@@ -537,7 +572,7 @@ internal class Front(app:MainActivity):Design(app) {
         calls.execute {
             try {
                 session.request(JSONObject().put("id",id).put("stream",true).put("command","/data/adb/aco_battery_app/runtime/bin/curve-client watch $args"))
-            }catch(e:Exception){main.post {if(stream==id){stream="";fail(e)}}}
+            }catch(e:Exception){main.post {if(stream==id){stream="";fail(e,liveFailure=true)}}}
         }
     }
     private fun stopPid(value:Int){
@@ -563,7 +598,7 @@ internal class Front(app:MainActivity):Design(app) {
                     if(mode!=5)data.optJSONObject("status")?.let(homeCache::observeStatus)
                     live?.invoke(data)
                 }
-            }.onFailure {if(id==stream)fail(it)}
+            }.onFailure {if(id==stream)fail(it,liveFailure=true)}
             "exit","error" -> if(stream==id) {stopWatch();later(800){watch()}}
             "disconnected" -> {stream="";pid=0;homeCache.clearReading()}
         }
@@ -609,7 +644,7 @@ internal class Front(app:MainActivity):Design(app) {
                 if(index==0&&changed.isFailure&&route.page==Page.USAGE)fail(changed.exceptionOrNull()!!)
                 if(index<9)main.postDelayed({syncDate(index+1,ticket)},110)
                 else{
-                    for(pkg in missing)if(AppMetadataRequest.valid(pkg)&&attemptedIcons.add(pkg))iconBacklog.addLast(pkg)
+                    for(pkg in missing)if(AppMetadataRequest.validKey(pkg)&&attemptedIcons.add(pkg))iconBacklog.addLast(pkg)
                     warmNextIcon()
                     main.postDelayed(sync,30000)
                 }

@@ -51,10 +51,4 @@ public final class QuickTileState {
         return new QuickTileState(forced&&forceValue>0,true,"");
     }
     public static String ufcsDisableCommand(boolean enabled){return enabled?"set_oplus_vote UFCS_DISABLE 1":"set_oplus_vote UFCS_DISABLE stock";}
-    public static QuickTileState readPd20W(JSONObject status)throws IOException {
-        if(status==null||!status.optBoolean("ok"))throw new IOException("后台未连接，请先打开应用。");
-        if(!(status.opt("enabled") instanceof Boolean)||!(status.opt("available") instanceof Boolean))
-            return new QuickTileState(false,false,"状态不可用");
-        return new QuickTileState(status.optBoolean("enabled"),status.optBoolean("available"),status.optString("reason",""));
-    }
 }

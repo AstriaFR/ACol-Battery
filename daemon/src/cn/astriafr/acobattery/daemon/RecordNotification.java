@@ -58,6 +58,7 @@ final class RecordNotification {
         Thread thread=new Thread(work,"aco-record-notice");thread.setDaemon(true);return thread;
     });
     private volatile boolean interactive;
+    private final java.util.function.BooleanSupplier paused;
     private volatile Request requested;
     // The notification belongs to the app and can outlive this recorder process.
     private volatile boolean noticeMayExist=true;
@@ -86,7 +87,7 @@ final class RecordNotification {
 
         // Called under the notice lock. No timer survives screen-off in hourly mode.
         void schedule(){
-            if(running||worker.isShutdown())return;
+            if(running||worker.isShutdown()||paused.getAsBoolean())return;
             if(retry!=null)retry.cancel(false);
             long at=failures.deadline(interactive);
             retry=at==Long.MAX_VALUE?null:worker.schedule(this,Math.max(0,at-SystemClock.elapsedRealtime()),TimeUnit.MILLISECONDS);
@@ -94,7 +95,7 @@ final class RecordNotification {
 
         @Override public void run(){
             synchronized(RecordNotification.this){
-                if(cancellation!=this)return;
+                if(cancellation!=this||paused.getAsBoolean())return;
                 if(!failures.ready(SystemClock.elapsedRealtime(),interactive)){schedule();return;}
                 running=true;
             }
@@ -119,7 +120,8 @@ final class RecordNotification {
         }
     }
 
-    RecordNotification(Context context,SQLiteDatabase db,File data){
+    RecordNotification(Context context,SQLiteDatabase db,File data,java.util.function.BooleanSupplier paused){
+        this.paused=paused;
         this.context=context;this.db=db;ownerFile=new File(data,"owner.user");
         worker.setRemoveOnCancelPolicy(true);
     }
@@ -130,7 +132,7 @@ final class RecordNotification {
         this.interactive=interactive;
         events.removeCallbacks(restoreTask);
         if(interactive&&restorePending)events.postDelayed(restoreTask,RESTORE_DELAY_MS);
-        if(cancellation!=null&&cancellation.failures.hourly())cancellation.schedule();
+        if(cancellation!=null&&(interactive||cancellation.failures.hourly()))cancellation.schedule();
     }
     synchronized void sample(RecordTrack track,long x,boolean highCapacity){
         long session=track.session;

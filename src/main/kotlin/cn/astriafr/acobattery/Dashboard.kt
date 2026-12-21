@@ -63,7 +63,7 @@ private fun Front.homeLink(palette:HomePalette,label:String,click:()->Unit)=box(
     press(click)
 }
 
-internal fun Front.homePage(){
+internal fun Front.homePage(warning:TextView){
     mode=5
     val palette=HomePalette()
     palette.bind(::updateHomeNavPalette)
@@ -73,10 +73,9 @@ internal fun Front.homePage(){
     lateinit var powerValue:TextView
     lateinit var voltage:TextView
     lateinit var temperature:TextView
-    lateinit var warning:TextView
     lateinit var energy:TextView
     lateinit var screen:TextView
-    lateinit var showSummary:(Boolean,Boolean)->Unit
+    lateinit var showSummary:(Boolean?)->Unit
     lateinit var bindCharge:(LiveCharge)->Unit
     val flowIcons=ArrayList<SummaryIcon>(2)
     fun cardFill(charging:Boolean):GradientDrawable{
@@ -104,10 +103,24 @@ internal fun Front.homePage(){
         (scroll as HomeScroll).overview=overview
         overview.put(gauge,-1,0,.43f)
         overview.put(Space(app),1,14)
-        fun panel(fill:Int)=overview.put(box(),-1,0,.57f).apply{
-            visibility=View.GONE
+        // Keep the gauge and summary at their final widths from the first measure.
+        val summary=overview.put(FrameLayout(app),-1,0,.57f)
+        fun panel(fill:Int)=box().apply{
+            summary.addView(this,-1,-1)
+            visibility=View.INVISIBLE
             background=round(fill,14)
             setPadding(dp(13),0,dp(13),0)
+        }
+        val placeholder=panel(paper).apply{
+            visibility=View.VISIBLE
+            repeat(2){
+                if(it==1)line()
+                put(box(),0,-1,1f).apply{
+                    gravity=Gravity.CENTER_VERTICAL
+                    put(View(app),9,67).background=round(hair,5)
+                    put(View(app),14,88,gap=8).background=round(hair,6)
+                }
+            }
         }
         fun LinearLayout.summaryRow(mark:SummaryMark,name:String,tone:Int,size:Int=20):Pair<TextView,TextView>{
             val block=put(box(),0,-1,1f)
@@ -149,12 +162,23 @@ internal fun Front.homePage(){
                 }
             }
         }
-        val readouts=overview.put(box(),-1,0,.57f)
-        val blocks=ArrayList<LinearLayout>(4)
+        showSummary={plugged->
+            placeholder.visibility=if(plugged==null)View.VISIBLE else View.INVISIBLE
+            adapter.visibility=if(plugged==true)View.VISIBLE else View.INVISIBLE
+            estimates.visibility=if(plugged==false)View.VISIBLE else View.INVISIBLE
+        }
+        // Reserve the four readings below the gauge even before the first live packet.
+        // Use the existing 12 + 1 + 9 dp divider band. Neither state grows the card.
+        put(box(true),22).apply{
+            setPadding(0,dp(3),0,0)
+            put(View(app),1,0,1f).setBackgroundColor(hair)
+            put(warning,-1,-2)
+            put(View(app),1,0,1f).setBackgroundColor(hair)
+        }
+        val readouts=put(box(true),46)
         fun LinearLayout.metric(mark:SummaryMark,name:String):TextView{
             val block=put(box(),-1,0,1f)
-            blocks.add(block)
-            block.gravity=Gravity.CENTER_VERTICAL
+            block.gravity=Gravity.CENTER
             block.put(box(true),16,-2).apply {
                 val icon=put(SummaryIcon(this@homePage,mark,mint),13,13)
                 if(mark==SummaryMark.CURRENT||mark==SummaryMark.POWER)flowIcons.add(icon)
@@ -162,45 +186,17 @@ internal fun Front.homePage(){
                 val caption=put(text(name,11,muted),16,-2)
                 if(mark==SummaryMark.POWER)powerLabel=caption
             }
-            return block.put(summaryNumber(20),26,gap=3)
+            return block.put(summaryNumber(20,Gravity.CENTER),26,gap=3)
         }
-        val upper=readouts.put(box(true),0,-1,1f)
-        current=upper.metric(SummaryMark.CURRENT,"电流")
-        upper.put(Space(app),1,7)
-        powerValue=upper.metric(SummaryMark.POWER,"功耗")
-        val separator=readouts.line()
-        val lower=readouts.put(box(true),0,-1,1f)
-        voltage=lower.metric(SummaryMark.VOLTAGE,"电压")
-        lower.put(Space(app),1,7)
-        temperature=lower.metric(SummaryMark.TEMPERATURE,"电池温度")
-        // Both summaries share the same footer. Switching adapters never rebuilds the metrics.
-        val footer=put(box(),gap=12).apply{visibility=View.GONE}
-        footer.line()
-        showSummary={plugged,discharge->
-            val show=plugged||discharge
-            adapter.visibility=if(plugged)View.VISIBLE else View.GONE
-            estimates.visibility=if(!plugged&&discharge)View.VISIBLE else View.GONE
-            if(show!=(footer.visibility==View.VISIBLE)){
-                (readouts.parent as LinearLayout).removeView(readouts)
-                footer.visibility=if(show)View.VISIBLE else View.GONE
-                readouts.orientation=if(show)LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
-                for(group in listOf(upper,lower)){
-                    group.layoutParams.width=if(show)0 else -1
-                    group.layoutParams.height=if(show)-1 else 0
-                }
-                separator.layoutParams.width=if(show)dp(7) else -1
-                separator.visibility=if(show)View.INVISIBLE else View.VISIBLE
-                blocks.forEach{it.gravity=if(show)Gravity.CENTER else Gravity.START or Gravity.CENTER_VERTICAL}
-                for(field in listOf(current,powerValue,voltage,temperature)){
-                    field.gravity=if(show)Gravity.CENTER else Gravity.START or Gravity.CENTER_VERTICAL
-                }
-                if(show)footer.put(readouts,46,gap=9) else overview.put(readouts,-1,0,.57f)
-            }
-        }
-        warning=label("",12,if(dark)danger else color("915915"),gap=8)
-        warning.visibility=View.GONE
+        current=readouts.metric(SummaryMark.CURRENT,"电流")
+        readouts.put(Space(app),1,7)
+        powerValue=readouts.metric(SummaryMark.POWER,"功耗")
+        readouts.put(Space(app),1,7)
+        voltage=readouts.metric(SummaryMark.VOLTAGE,"电压")
+        readouts.put(Space(app),1,7)
+        temperature=readouts.metric(SummaryMark.TEMPERATURE,"电池温度")
     }
-    val active=RecordTile(this)
+    val active=RecordTile(this,loading=true)
     body.put(active,71,gap=10).layoutParams.height=px(70.7f)
     var latest:org.json.JSONObject?=null
     var stars:Set<Long>?=null
@@ -215,23 +211,34 @@ internal fun Front.homePage(){
     }
     val dischargeUsage=if(homeDischargeOnly)dischargeUsagePanel(palette) else null
     val estimateRefresh=EstimateRefresh()
+    val whRefresh=LiveWhRefresh()
     fun bindHome(packet:org.json.JSONObject){
         val s=packet.getJSONObject("status")
         val r=s.optJSONObject("reading")?:org.json.JSONObject()
         val connected=if(r.optBoolean("onlineKnown",true)&&!r.isNull("online"))r.optBoolean("online") else null
         val discharge=s.hasDischargeRecord
         dischargeUsage?.invoke(connected,s.optLong("normalSession"))
-        showSummary(connected==true,discharge)
+        showSummary(connected?:if(discharge)false else null)
         if(connected==true||!discharge){
             estimateRefresh.reset()
+            whRefresh.reset()
             if(connected==true)bindCharge(LiveCharge(r))
+            else{
+                energy.update("—")
+                screen.update("—")
+            }
         }else{
             val knownCells=r.optInt("cellCount",s.optInt("cellCount"))>0
             val high=s.optBoolean("highDesignCapacity")
             val snapshot=packet.optLong("estimateAt",-1).takeIf{it>=0}
             val valid=knownCells&&connected==false&&r.optDouble("rm")>=0&&r.optDouble("voltage")>0
-            if(estimateRefresh.due(s.optLong("normalSession"),r.optLong("elapsed"),0,valid,high,snapshot)){
-                bindEstimates(energy,screen,DischargeEstimate(r,high,packet.optDouble("screenOnAvgPower"),valid))
+            val id=s.optLong("normalSession")
+            val updateWh=whRefresh.due(android.os.SystemClock.elapsedRealtime(),id,if(valid)1 else 0,high)
+            val updateRuntime=estimateRefresh.due(id,r.optLong("elapsed"),0,valid,high,snapshot)
+            if(updateWh||updateRuntime){
+                val estimate=DischargeEstimate(r,high,packet.optDouble("screenOnAvgPower"),valid)
+                if(updateWh)bindEstimateEnergy(energy,estimate.wh)
+                if(updateRuntime)bindEstimateRuntime(screen,estimate)
             }
         }
         val two=r.optInt("cellCount",s.optInt("cellCount"))==2
@@ -260,25 +267,15 @@ internal fun Front.homePage(){
         powerValue.reading(watts,if(watts>=100.0)1 else 2,"W",numberTone)
         voltage.reading(v/1000,2,"V")
         temperature.reading(r.optDouble("temp"),1,"℃")
-        val issues=buildList {
-            if(!s.optBoolean("recordingEnabled",true))add(s.optString("recordingProblem"))
-            if(s.has("capabilities")){
-                val flags=s.getInt("capabilities")
-                if(flags and 1==0)add("休眠采样受限，不能保证深度休眠期间准时采样")
-                if(flags and 2==0)add("电源检测可能延迟")
-                if(flags and 4==0)add("唤醒锁不可用")
-            }
-            if(!s.optBoolean("frameworkHealthy",true))add("系统服务已断开，后台正在自动恢复")
-            if(!s.optBoolean("powerStateAvailable",true)||!r.optBoolean("onlineKnown",true))add("充电连接状态待确认，采样暂停并自动重试")
-            if(s.optString("error").isNotEmpty())add("采样异常")
-            if(r.optString("error").isNotEmpty())add("电池数据读取失败")
-            if(s.optString("usageError").isNotEmpty()&&s.optInt("state")==0)add("应用统计暂不可用")
-            if(!s.optBoolean("screenStateAvailable",true))add("屏幕状态暂不可用，等待状态恢复")
-            add(s.optString("readingRecoveryProblem"))
+        if(warning.isClickable){
+            warning.setOnClickListener(null)
+            warning.isClickable=false
+            warning.isFocusable=false
+            warning.stateListAnimator=null
         }
-        warning.update(issues.filter{it.isNotBlank()}.joinToString("\n"))
+        warning.update(s.homeWarning())
         warning.visibility=if(warning.text.isEmpty())View.GONE else View.VISIBLE
-        if(packet.has("activeRecord")||s.optLong("session")<=0){
+        if(packet.has("activeRecord")||s.has("session")&&s.optLong("session")<=0&&s.optBoolean("recorderReady",true)){
             latest=packet.optJSONObject("activeRecord")
             bindActive(latest,s.optBoolean("recordingEnabled",true))
         }

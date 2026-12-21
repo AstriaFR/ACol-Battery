@@ -1,6 +1,7 @@
 package cn.astriafr.acobattery.daemon;
 
 import java.util.*;
+import cn.astriafr.acobattery.common.AppMetadataRequest;
 
 /** Pure JDK usage attribution rules: timeline boundaries, hourly energy splitting and weighted game app FPS. */
 public final class UsageAccountingTest {
@@ -10,6 +11,49 @@ public final class UsageAccountingTest {
     static void duration(Map<String,Long> split,String owner,long expected){
         long actual=split.getOrDefault(owner,0L);
         if(actual!=expected)throw new AssertionError(owner+": "+actual+" != "+expected);
+    }
+
+    static void cloneUsage()throws Exception{
+        String pkg="com.example.chat",clone=CloneProfiles.key(999,pkg);
+        check(CloneProfiles.key(0,pkg).equals(pkg)&&clone.equals(pkg+"@999"),"stable identity");
+        check(CloneProfiles.isClone(12,"android.os.usertype.profile.CLONE","",0,false),"system clone");
+        check(CloneProfiles.isClone(999,"android.os.usertype.profile.MANAGED","Multi-App",0,true),"vendor clone");
+        check(!CloneProfiles.isClone(10,"android.os.usertype.profile.MANAGED","Work",0,true),"work profile");
+        check(!CloneProfiles.isClone(999,"android.os.usertype.profile.PRIVATE","Multi-App",0,true),"private profile");
+        check(!CloneProfiles.isClone(999,"android.os.usertype.profile.MANAGED","Work",0,true),"id alone");
+        check(AppMetadataRequest.validKey(clone)&&!AppMetadataRequest.valid(clone),"cache keys are not RPC packages");
+        for(String key:new String[]{"com.app@0","com.app@-1","com.app@99999","app@1@2","../app@999","app@007"})
+            check(!AppMetadataRequest.validKey(key),"invalid key "+key);
+        check(AppMetadataRequest.displayName(clone,"聊天（分身）").equals("聊天（分身）"),"duplicate suffix");
+        check(AppMetadataRequest.displayName(clone,clone).equals(pkg+"（分身）"),"package fallback");
+        for(int type:new int[]{15,16,17,18,26,27})
+            check(DeferredStats.includeUsageEvent(type,0)&&!DeferredStats.includeUsageEvent(type,999),"device event duplicated");
+        for(int type:new int[]{1,2,23})check(DeferredStats.includeUsageEvent(type,999),"missing clone edge");
+        // Same package, activity class and instance number, with delayed stops.
+        List<Core.Event> events=Arrays.asList(event(0,15,null),
+            new Core.Event(0,1,pkg,"Main",7),new Core.Event(80000,1,clone,"Main",7),
+            new Core.Event(81000,23,pkg,"Main",7),event(170000,16,null),event(200000,15,null),
+            new Core.Event(210000,1,pkg,"Main",7),new Core.Event(211000,2,clone,"Main",7));
+        ScreenUsage.Builder spans=new ScreenUsage.Builder();
+        Map<String,Long> split=new Core.Timeline().split(0,240000,events,spans);
+        duration(split,pkg,110000);duration(split,clone,100000);duration(split,Core.OFF,30000);
+        check(split.size()==3,"unexpected app");
+        long[] on=new long[24],covered=new long[24];
+        List<Map<String,Long>> apps=new ArrayList<>();
+        for(int i=0;i<24;i++)apps.add(new LinkedHashMap<>());
+        DailyUsage.replay(new Core.Timeline(),events,0,240000,TimeZone.getTimeZone("UTC"),on,covered,apps);
+        duration(apps.get(0),pkg,110000);duration(apps.get(0),clone,100000);
+        check(on[0]==210000&&covered[0]==240000,"double counted screen time");
+        GameAppFps fps=new GameAppFps();
+        fps.sample(40000,fpsRow(40000,"60",0,1000),0,spans.apps);
+        fps.sample(100000,fpsRow(100000,"90",0,1000),0,spans.apps);
+        close(fps.average(pkg),60);close(fps.average(clone),90);
+        Core.Timeline stale=new Core.Timeline();stale.seed(true,false);stale.apply(event(0,1,pkg));
+        DeferredStats.Sample a=sample(0,true,0,clone),b=sample(120000,true,0,clone);
+        duration(DeferredStats.attributeInterval(stale,a,b,Collections.emptyList(),new ScreenUsage.Builder()),clone,120000);
+        check(stale.currentOwner().equals(pkg),"sampled clone leaked into later intervals");
+        duration(DeferredStats.attributeInterval(stale,a,b,Arrays.asList(event(40000,16,null),event(70000,15,null)),
+            new ScreenUsage.Builder()),Core.OFF,30000);
     }
 
     static void timelineBoundaries()throws Exception{
@@ -196,6 +240,7 @@ public final class UsageAccountingTest {
             "exclusive midnight does not create an extra page");
     }
     public static void main(String[] args)throws Exception{
+        cloneUsage();
         homeDischargeCalendarDays();
         timelineBoundaries();
         startupScreen();

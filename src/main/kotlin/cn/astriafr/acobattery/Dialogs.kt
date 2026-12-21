@@ -49,13 +49,18 @@ internal fun Design.modal(card:LinearLayout,limit:Int=400):Dialog{
     return dialog
 }
 
-internal fun Design.prompt(title:String,description:String,actions:List<Pair<String,()->Unit>>,delaySeconds:Int=0){
+internal fun Design.prompt(title:String,description:String,actions:List<Pair<String,()->Unit>>,delaySeconds:Int=0,note:String=""){
     val card=box().apply{setPadding(dp(20),dp(20),dp(20),dp(20))}
     val dialog=modal(card)
     card.label(title,16,ink,true)
     if(description.isNotBlank()){
         val paragraph=text(description,13,muted).apply{setLineHeight(dp(23))}
-        card.put(ScrollView(app).apply{addView(paragraph)},-2,-1,1f,gap=12)
+        card.put(ScrollView(app).apply{
+            addView(if(note.isBlank())paragraph else box().apply{
+                put(paragraph)
+                label(note,13,mint,gap=6)
+            })
+        },-2,-1,1f,gap=12)
     }
     card.space(18)
     card.row{

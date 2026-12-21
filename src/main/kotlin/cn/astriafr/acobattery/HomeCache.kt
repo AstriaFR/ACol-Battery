@@ -49,3 +49,22 @@ internal class HomeCache {
         days.keys.removeAll{(z,date)->z==zone&&date>=start&&date<end}
     }
 }
+
+/** Keep diagnostics off the dashboard unless live battery data or recording is affected. */
+internal fun JSONObject.homeWarning():String {
+    if(!optBoolean("frameworkHealthy",true))return "系统服务已断开，正在恢复"
+    if(!optBoolean("recorderReady",true))return ""
+    val recording=optBoolean("recordingEnabled",true)
+    if(!recording&&optString("recordingProblem").isNotBlank())return "记录已暂停 · "+optString("recordingProblem")
+    val reading=optJSONObject("reading")
+    if(recording||optBoolean("fastEnabled")){
+        if(optString("readingRecoveryProblem").isNotBlank())return "采样暂停 · "+optString("readingRecoveryProblem")
+        if(!optBoolean("powerStateAvailable",true)||reading?.optBoolean("onlineKnown",true)==false)
+            return "充电连接状态待确认，采样暂停"
+    }
+    if(reading!=null&&reading.optString("error").isNotBlank()){
+        val rm=reading.optDouble("rm")
+        if(!rm.isFinite()||rm<0||reading.optDouble("pct") !in 0.0..100.0)return "电池数据读取失败"
+    }
+    return ""
+}

@@ -88,6 +88,10 @@ public final class StartupDiagnosticsTest {
 
         JSONObject probe=healthy().put("nativeCapabilities",0).put("screenListener",false).put("cutoffAvailable",false);
         check(StartupFeedback.notices(probe,healthy()).isEmpty(),"Real startup status overrides recovered probe failures");
+        JSONObject pending=healthy().put("capabilities",27).put("wakeLockBackend","pending");
+        check(StartupFeedback.notices(null,pending).isEmpty(),"A skipped wake lock probe is not a failure");
+        find(StartupFeedback.notices(null,pending.put("wakeLockBackend","unavailable")),"唤醒锁不可用");
+        check(StartupFeedback.notices(null,healthy().put("wakeLockBackend","android")).isEmpty(),"System wake lock is usable");
 
         JSONObject degraded=healthy().put("capabilities",0).put("screenListener",false).put("screenFallback",true).put("screenEventApi","state_poll").put("recordingEnabled",false).put("recordingProblem","未读到剩余容量");
         List<StartupFeedback.Notice> notices=StartupFeedback.notices(null,degraded);

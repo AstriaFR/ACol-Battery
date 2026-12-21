@@ -14,19 +14,35 @@ final class ScreenState {
         // Keep trying until we have actually observed a screen state.
         return !known||now<quietAt;
     }
+    // Apply before sleeping, including when a deadline crosses the grace period.
+    static long allowedDeadline(long due,long now,long quietAt,long dischargeDue){
+        if(quietAt==Long.MAX_VALUE)return due;
+        return now>=quietAt||due>=quietAt?dischargeDue:due;
+    }
     interface Source { Boolean read()throws Exception; }
     final Core.Sampling sampling;final Source power,display;final Consumer<Throwable> failure;
     boolean known,available;String source="unavailable",error="";long changedAt=-1;
     ScreenState(Core.Sampling sampling,Source power,Source display,Consumer<Throwable> failure){
         this.sampling=sampling;this.power=power;this.display=display;this.failure=failure;
     }
+    private Boolean read(Source reader){
+        try{return reader.read();}
+        catch(Throwable e){failure.accept(e);return null;}
+    }
     boolean refresh(long now,boolean initial){
-        Source[] readers={power,display};String[] names={"power","display"};
-        for(int i=0;i<readers.length;i++){
-            try{Boolean on=readers[i].read();if(on!=null)return accept(on,now,initial,names[i]);}
-            catch(Throwable e){failure.accept(e);}
-        }
+        Boolean on=read(power);
+        if(on!=null)return accept(on,now,initial,"power");
+        on=read(display);
+        if(on!=null)return accept(on,now,initial,"display");
         available=false;error="电源和显示状态暂不可用";return false;
+    }
+    // Passive wake checks must leave the previous off boundary and its deadline
+    // untouched when the screen is still off or the services are unavailable.
+    boolean recoverWake(long now){
+        if(!known||sampling.interactive)return false;
+        Boolean on=read(power);
+        if(on!=null)return on&&accept(true,now,false,"power");
+        return Boolean.TRUE.equals(read(display))&&accept(true,now,false,"display");
     }
     boolean accept(boolean on,long now,boolean initial,String from){
         boolean first=!known,changed=sampling.interactive!=on;

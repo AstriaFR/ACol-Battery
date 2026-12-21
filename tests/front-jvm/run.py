@@ -23,10 +23,15 @@ with tempfile.TemporaryDirectory(dir=deps) as folder:
     work = Path(folder)
     trace = work / "trace.json"
     subprocess.run(["node", root / "tests/frontend-import-test.cjs", "--fixture", trace], check=True)
-    (work / "cooling.json").write_bytes((root / "tests/front-jvm/cooling.json").read_bytes())
     cp = os.pathsep.join(map(str, jars))
     subprocess.run([java, "-cp", lib / "*", "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler",
                     "-no-stdlib", "-no-reflect", "-cp", cp, "-d", work, *files], check=True)
-    for main in ("ReadingRulesTestKt", "CurveTraceTestKt", "MigrationTestKt", "PagerTestKt", "CapacityPresetTestKt", "RetentionClientTestKt"):
+    def run(test, *args):
         subprocess.run([java, "-cp", cp + os.pathsep + folder,
-                        "cn.astriafr.acobattery." + main, work, trace], check=True)
+                        f"cn.astriafr.acobattery.{test}Kt", *args], check=True)
+
+    run("ReadingRulesTest")
+    run("ChartTest")
+    run("MigrationTest", work, trace)
+    run("ParameterTest", root / "tests/front-jvm/cooling.json")
+    run("RetentionClientTest", work)

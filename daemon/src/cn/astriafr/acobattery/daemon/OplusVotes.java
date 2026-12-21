@@ -57,6 +57,7 @@ final class OplusVotes {
         final int maximum;
         Node(){this(0);}
         Node(int maximum){this.maximum=maximum;}
+        boolean editable(){return maximum>0&&this!=VOOC_CURR;}
         boolean floatingVoltage(){return this==FV_MAX||this==FV_MIN;}
         boolean dischargeVoltage(){return this==GAUGE_TERM_VOLTAGE||this==GAUGE_SHUTDOWN_VOLTAGE;}
         boolean chargingMode(){return this==CHG_DISABLE||this==WIRED_CHARGE_SUSPEND||this==PLC;}
@@ -77,7 +78,7 @@ final class OplusVotes {
     private OplusVotes(){}
 
     static Node editable(String name){
-        for(Node node:Node.values())if(node.maximum>0&&node.name().equals(name))return node;
+        for(Node node:Node.values())if(node.editable()&&node.name().equals(name))return node;
         throw new IllegalArgumentException("投票节点无效。");
     }
 

@@ -35,6 +35,23 @@ internal class EstimateRefresh {
     }
 }
 
+/** Limit Wh text updates, not the underlying battery samples or the runtime estimate. */
+internal class LiveWhRefresh {
+    private data class Scope(val id:Long,val available:Int,val high:Boolean)
+    private var scope:Scope?=null
+    private var last=0L
+
+    fun reset(){scope=null}
+
+    fun due(now:Long,id:Long,available:Int,high:Boolean):Boolean{
+        val current=Scope(id,available,high)
+        if(current==scope&&now>=last&&now-last<15_000L)return false
+        scope=current
+        last=now
+        return true
+    }
+}
+
 /** Both screens use the ordinary screen-on average, never instantaneous power. */
 internal class DischargeEstimate(live:JSONObject,high:Boolean,average:Double,valid:Boolean){
     val wh=if(valid)ReadingRules.energy(live.optDouble("rm"),live.optDouble("voltage"),high) else Double.NaN
@@ -55,7 +72,7 @@ internal fun finalVoltageMv(cells:Int,last:DoubleArray?):Int? {
 }
 
 /** Use the same rounded endpoints for the two numbers, their difference and the scale. */
-internal class RecordRange(val first:Int?,val last:Int?,private val hundredths:Boolean=false) {
+internal class RecordRange(val first:Int?,val last:Int?,private val tenths:Boolean=false) {
     val change=if(first!=null&&last!=null)last-first else null
 
     // Read left to right like the time row. A game can gain charge while plugged in.
@@ -65,7 +82,7 @@ internal class RecordRange(val first:Int?,val last:Int?,private val hundredths:B
         val value=when(column){0->first;1->last;else->change}?:return "—"
         val sign=when{value<0->"−";column==2&&value>0->"+";else->""}
         val digits=when{
-            hundredths->String.format(Locale.US,"%.2f",abs(value)/100.0)
+            tenths->String.format(Locale.US,"%.1f",abs(value)/10.0)
             abs(value)<1000->abs(value).toString()
             else->String.format(Locale.US,"%,d",abs(value))
         }
@@ -135,18 +152,21 @@ internal class RecordSummaryValues(record:JSONObject,live:JSONObject?,samples:Li
     private val endRm=liveRm?:record.optDouble("rm_end")
     val capacities=RecordRange(capacity(startRm),capacity(endRm))
     val cells=reading?.optInt("cellCount",record.optInt("cell_count"))?:record.optInt("cell_count")
-    // Round each endpoint to hundredths of a Wh before subtraction so the three labels add up.
-    val energyHundredths=if(record.kind=="charge")null else run {
+    // Quantize both displayed endpoints before subtracting; all three use integer tenths of Wh.
+    val energyTenths=if(record.kind=="charge")null else run {
         fun storedVoltage(row:DoubleArray?)=if(row!=null&&record.optInt("cell_count")>0&&row[6].toInt() and 32==0)
             row[4] else Double.NaN
-        fun estimate(rm:Double,mv:Double)=ReadingRules.energy(rm,mv,high).takeIf{it.isFinite()}?.let{(it*100).roundToInt()}
+        fun estimate(rm:Double,mv:Double)=ReadingRules.energy(rm,mv,high).takeIf{it.isFinite()}?.let{
+            val hundredths=(it*100).roundToInt()
+            ((hundredths.toLong()+5)/10).toInt()
+        }
         val startMv=storedVoltage(ReadingRules.initialSample(samples))
         val endMv=when{
             liveRm==null->storedVoltage(lastSample)
             cells>0->reading?.optDouble("voltage")?:Double.NaN
             else->Double.NaN
         }
-        RecordRange(estimate(startRm,startMv),estimate(endRm,endMv),hundredths=true)
+        RecordRange(estimate(startRm,startMv),estimate(endRm,endMv),tenths=true)
     }
     val protocol=if(record.optString("kind")=="charge"&&!record.isNull("charging_protocol"))
         ChargeProtocolText.format(record.optString("charging_protocol"),record.optLong("charging_power_mw")) else "—"

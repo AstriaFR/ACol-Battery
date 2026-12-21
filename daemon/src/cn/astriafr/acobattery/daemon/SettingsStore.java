@@ -29,7 +29,8 @@ final class SettingsStore {
     static JSONObject decode(JSONArray p) throws Exception {
         if (p.length() != 8 && (p.length() < 12 || p.length() > 16)) throw new IOException("设置项数量无效");
         long[] v = new long[15];
-        for (int i = 0; i < v.length; i++) if (i != 10 && i != 12 && i != 13) v[i] = i < p.length() ? p.getLong(i) : SETTING_DEFAULTS[i].longValue();
+        // Slot 11 was the game auto-off switch. Keep later settings at their original indices.
+        for (int i = 0; i < v.length; i++) if (i < 10 || i > 13) v[i] = i < p.length() ? p.getLong(i) : SETTING_DEFAULTS[i].longValue();
         double powerSeconds = p.length() >= 12 ? p.getDouble(10) : DEFAULT_GAME_SECONDS;
         double chargeSeconds = p.length() >= 13 ? p.getDouble(12) : DEFAULT_CHARGE_SECONDS;
         // The old game interval controlled both charts. Keep it for both on upgrade.
@@ -38,7 +39,7 @@ final class SettingsStore {
         if (v[2] < 1 || v[2] > 2000 || v[3] < 0 || v[3] > 1) throw new IOException("容量范围 0.01–20.00 Ah");
         if (v[4] < 0 || v[5] > 500 || v[4] >= v[5]) throw new IOException("电压范围 0.00–5.00 V，下限须小于上限");
         if (v[6] < 0 || v[7] > 120 || v[6] >= v[7]) throw new IOException("温度范围 −20–100℃，下限须小于上限");
-        if (v[8] < 1 || v[8] > 10 || v[9] < 1 || v[9] > 120 || p.length() > 9 && !p.get(9).toString().matches("[0-9]+") || v[11] < 0 || v[11] > 1)
+        if (v[8] < 1 || v[8] > 10 || v[9] < 1 || v[9] > 120 || p.length() > 9 && !p.get(9).toString().matches("[0-9]+"))
             throw new IOException("亮屏间隔 1–10 分钟，息屏间隔 1–120 分钟，仅限整数");
         if (!Core.finite(chargeSeconds) || chargeSeconds < 1 || chargeSeconds > 10 || Math.abs(chargeSeconds * 10 - Math.round(chargeSeconds * 10)) > 1e-7)
             throw new IOException("充电间隔 1.0–10.0 秒，步进 0.1 秒");
@@ -49,7 +50,7 @@ final class SettingsStore {
         if (!gaugeOverride.equals("0") && !gaugeOverride.equals("1")) throw new IOException("电流计间隔覆盖设置无效");
         return new JSONObject().put("energyWh", v[14] == 10001 ? JSONObject.NULL : v[14] / 100.0).put("deletePct", v[0]).put("hidePct", v[1]).put("capacityAh", v[2] / 100.0)
             .put("capacityAuto", true).put("voltageMin", v[4] / 100.0).put("voltageMax", v[5] / 100.0)
-            .put("tempMin", v[6] - 20).put("tempMax", v[7] - 20).put("screenOnMinutes", v[8]).put("screenOffMinutes", v[9]).put("fastSeconds", powerSeconds).put("fastAutoOff", v[11] == 1).put("chargeSeconds", chargeSeconds).put("performanceSeconds", performanceSeconds)
+            .put("tempMin", v[6] - 20).put("tempMax", v[7] - 20).put("screenOnMinutes", v[8]).put("screenOffMinutes", v[9]).put("fastSeconds", powerSeconds).put("chargeSeconds", chargeSeconds).put("performanceSeconds", performanceSeconds)
             .put("gaugeIntervalOverride", gaugeOverride.equals("1"));
     }
 
@@ -161,7 +162,7 @@ final class SettingsStore {
         String slot = args.optString(0);
         if (!slot.matches("[0-9]{1,2}") || !reset && !args.optString(2).matches("[01]")) throw new IOException("设置参数无效");
         int index = Integer.parseInt(slot);
-        if (index < 0 || index >= SETTING_DEFAULTS.length || index == 3) throw new IOException("设置项无效");
+        if (index < 0 || index >= SETTING_DEFAULTS.length || index == 3 || index == 11) throw new IOException("设置项无效");
         int prune = reset ? 0 : args.getInt(2);
         if (prune != 0 && (prune != 1 || index != 0)) throw new IOException("删除确认参数无效");
         String input = reset ? null : args.getString(1);

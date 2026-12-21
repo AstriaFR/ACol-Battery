@@ -26,11 +26,12 @@ final class AppMetadataDelivery implements AutoCloseable {
     private volatile boolean interactive;
     private NotificationProviderClient.Api client;
 
-    AppMetadataDelivery(Context context){this.context=context;}
+    private final java.util.function.BooleanSupplier paused;
+    AppMetadataDelivery(Context context,java.util.function.BooleanSupplier paused){this.context=context;this.paused=paused;}
     void screen(boolean on){interactive=on;}
 
     synchronized void observe(String pkg){
-        if(!AppMetadataRequest.valid(pkg)||worker.isShutdown())return;
+        if(!AppMetadataRequest.validKey(pkg)||worker.isShutdown())return;
         long now=SystemClock.elapsedRealtime();
         Delivery delivery=deliveries.computeIfAbsent(pkg,key->new Delivery());
         if(delivery.next>now||!delivery.retry.ready(now,interactive))return;
@@ -41,16 +42,20 @@ final class AppMetadataDelivery implements AutoCloseable {
     }
 
     private void send(String pkg,Delivery delivery){
+        if(paused.getAsBoolean()){
+            synchronized(this){delivery.next=0;}
+            return;
+        }
         boolean complete=false;
         try{
-            // Usage accounting is restricted to the primary Android user.
+            // Always deliver to the owner's cache, including clone entries.
             if(!"0".equals(Owner.read(new File(Owner.BASE,"owner.user")))||Owner.check(context)!=1)return;
             Bundle data=new Bundle();
             String name=AppMetadata.label(context,pkg);
             data.putString("pkg",pkg);
             if(!name.equals(pkg))data.putString("label",name);
             try{data.putByteArray("png",AppMetadata.png(context,pkg));}catch(Exception ignored){}
-            if(data.size()==1||worker.isShutdown())return;
+            if(data.size()==1||worker.isShutdown()||paused.getAsBoolean())return;
             if(client==null)client=new NotificationProviderClient.Api();
             complete=client.deliver(0,AppMetadataRequest.CACHE_ACTION,data)&&data.size()==3;
         }catch(Exception unavailable){

@@ -14,7 +14,7 @@ import static cn.astriafr.acobattery.daemon.OplusVotes.Node;
 final class ChargingCompatibility {
     static final String COMMON="/sys/class/oplus_chg/common/";
     static final String USB=BatteryService.PS+"usb/";
-    static final Node[] PROTOCOLS={Node.UFCS_CURR,Node.PPS_CURR,Node.VOOC_CURR};
+    static final Node[] PROTOCOLS={Node.UFCS_CURR,Node.PPS_CURR};
     private static final Pattern EFFECTIVE=Pattern.compile(
         "^(\\w+): effective=(\\S+) type=(\\w+) v=(-?\\d{1,9})[ \\t]*$",Pattern.MULTILINE);
     static final int MAX_DRIVER_CURRENT=30000;
@@ -48,7 +48,9 @@ final class ChargingCompatibility {
                     voteInRange(notAllow,notAllow.getFileName().toString(),"Max",1,false)||
                     voteInRange(notAllow,notAllow.getFileName().toString(),"Set_any",1,false)))protocols.add(node);
         }
-        if(protocols.isEmpty())return unavailable("未找到兼容的快充协议电流接口");
+        if(protocols.isEmpty()&&(!canForce(Node.COOL_DOWN,Node.COOL_DOWN.maximum)||
+            !Files.isReadable(Node.COOL_DOWN.directory.resolve("status"))))
+            return unavailable("未找到兼容的快充协议或降温档位接口");
 
         int cells=BatteryService.detectCellCount();
         return new ChargingCompatibility("",cells,protocols);

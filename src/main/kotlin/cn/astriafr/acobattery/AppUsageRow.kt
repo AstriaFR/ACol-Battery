@@ -12,6 +12,8 @@ import kotlin.math.roundToLong
 // Clip the actual drawable too. A square launcher icon may have no mask of its own.
 internal class UsageIcon(val ui:Design,private val radius:Int):ImageView(ui.app){
     private val mask=Path()
+    var cloneBadge=false
+    private val badge by lazy { Paint(Paint.ANTI_ALIAS_FLAG).apply{strokeJoin=Paint.Join.ROUND} }
     init{
         scaleType=ScaleType.CENTER_CROP
         background=ui.round(color(if(ui.dark)"101813" else "EEF3F8"),radius)
@@ -23,6 +25,24 @@ internal class UsageIcon(val ui:Design,private val radius:Int):ImageView(ui.app)
     }
     override fun onDraw(canvas:Canvas){
         canvas.save();canvas.clipPath(mask);super.onDraw(canvas);canvas.restore()
+        if(!cloneBadge)return
+        // Draw over the icon at display size, leaving the cached PNG untouched.
+        val s=minOf(width,height)/40f
+        canvas.save()
+        canvas.translate(width-8f*s,height-8f*s)
+        canvas.scale(s,s)
+        badge.style=Paint.Style.FILL
+        badge.color=ui.surface
+        canvas.drawCircle(0f,0f,8f,badge)
+        badge.color=color("087D65")
+        canvas.drawCircle(0f,0f,7f,badge)
+        badge.color=Color.WHITE
+        badge.style=Paint.Style.STROKE
+        badge.strokeWidth=1.2f
+        canvas.drawRoundRect(-1.5f,-1.5f,3.6f,3.6f,1f,1f,badge)
+        canvas.drawLine(-3.7f,-3.7f,1.4f,-3.7f,badge)
+        canvas.drawLine(-3.7f,-3.7f,-3.7f,1.4f,badge)
+        canvas.restore()
     }
 }
 internal fun Design.iconFallback(pkg:String,label:String):Bitmap{
@@ -114,7 +134,7 @@ internal fun Front.appUsageRow(a:JSONObject,sum:Double,energyWh:Double,game:Bool
     }
     info.label(meta,11,muted,gap=3).apply{setLineHeight(dp(15));breakStrategy=android.text.Layout.BREAK_STRATEGY_SIMPLE}
     row.put(Space(app),1,13)
-    val wh=if(a.optDouble("energyMwh").isFinite()&&a.optLong("energyMs")>0)(a.energy()/1000).f(2) else "—"
+    val wh=if(a.optDouble("energyMwh").isFinite()&&a.optLong("energyMs")>0)(a.energy()/1000).f(1) else "—"
     val amount=row.put(box(true),-1,-2)
     amount.minimumWidth=dp(if(small)64 else 70)
     amount.gravity=Gravity.END or Gravity.CENTER_VERTICAL
