@@ -30,7 +30,7 @@ final class ReserveSoc {
     private String read() throws IOException {
         try(InputStream input=new FileInputStream(path.toFile())){
             String pair=readPair(input);
-            if(!"0,0".equals(pair))verifiedZero=false;
+            if(pair.charAt(0)!='0')verifiedZero=false;
             return pair;
         }
     }
@@ -45,38 +45,55 @@ final class ReserveSoc {
         if(!pair.matches("[0-9],[0-9]"))throw new IOException("预留电量读数无效");
         return pair;
     }
-    // On strategy firmwares n,0 reflects the strategy, not the writable configuration.
-    private boolean paired(String pair){
-        // A strategy may report 0,0 before initialization. Trust only our own verified change this boot.
-        if("0,0".equals(pair))return verifiedZero;
-        return pair.charAt(0)==pair.charAt(2)&&pair.charAt(0)>='1'&&pair.charAt(0)<='5';
+    private boolean editable(String pair){
+        char first=pair.charAt(0);
+        // A strategy may report zero before initialization.
+        return first=='0'?verifiedZero:first>='1'&&first<='5';
     }
 
     JSONObject snapshot() throws JSONException {
         JSONObject out=new JSONObject();
         try{
             String pair=read();
-            return out.put("display",pair.charAt(0)==pair.charAt(2)?pair.substring(0,1):pair)
-                .put("editable",paired(pair)&&Files.isWritable(path))
-                .put("zeroVerified","0,0".equals(pair)&&verifiedZero);
+            return out.put("display",pair.substring(0,1))
+                .put("editable",editable(pair)&&Files.isWritable(path))
+                .put("zeroVerified",verifiedZero);
         }catch(IOException|SecurityException unavailable){return out.put("editable",false);}
     }
 
-    String current()throws IOException {
+    private String editablePair()throws IOException {
         String current=read();
-        if(!paired(current))throw new IOException("当前策略不支持设置预留电量");
-        return current.substring(0,1);
+        if(!editable(current))throw new IOException("当前策略不支持设置预留电量");
+        return current;
     }
+
+    String current()throws IOException {return editablePair().substring(0,1);}
 
     void set(String value)throws IOException {
         if(!valid(value))throw new IOException("预留电量仅支持 0–5");
-        if(value.equals(current()))return;
-        String pair=value+","+value;
+        String before=editablePair();
+        if(value.charAt(0)==before.charAt(0))return;
+        // The proc parser requires two arguments. Pass the second through unchanged.
+        write(value+before.substring(1));
+        verifiedZero="0".equals(value);
+    }
+
+    void restoreLegacySecond(String legacyTarget,String original)throws IOException {
+        String before=read();
+        // Only undo a second argument left by the old n,n writer. Keep the live first value.
+        if(!editable(before)||before.charAt(2)!=legacyTarget.charAt(0))return;
+        Integer stock=stock(true);
+        String fallback=stock!=null?stock.toString():original;
+        if(fallback==null||fallback.equals(legacyTarget))return;
+        // Some drivers mirror the first field even after a successful write.
+        write(before.substring(0,2)+fallback);
+    }
+
+    private void write(String pair)throws IOException {
         try(FileChannel output=FileChannel.open(path,StandardOpenOption.WRITE)){
             writePair(output,pair);
         }
-        if(!pair.equals(read()))throw new IOException("预留电量写入后读数不符");
-        verifiedZero="0".equals(value);
+        if(pair.charAt(0)!=read().charAt(0))throw new IOException("预留电量写入后读数不符");
     }
 
     static void writePair(WritableByteChannel output,String pair)throws IOException {
@@ -88,19 +105,26 @@ final class ReserveSoc {
 
     static boolean valid(String value){return value.matches("[0-5]");}
 
-    static Integer stock(){
-        return stock(BatteryService.readBatteryType(),Paths.get("/proc/device-tree/soc/oplus,comm"),
+    static Integer stock(){return stock(false);}
+
+    private static Integer stock(boolean second){
+        return stockValue(second,BatteryService.readBatteryType(),Paths.get("/proc/device-tree/soc/oplus,comm"),
             Paths.get("/sys/firmware/devicetree/base/soc/oplus,comm"));
     }
 
     static Integer stock(String batteryType,Path... roots){
+        return stockValue(false,batteryType,roots);
+    }
+
+    static Integer stockValue(boolean second,String batteryType,Path... roots){
+        String property=second?"oplus,reserve_dis_soc":"oplus,reserve_chg_soc";
         boolean named=batteryType!=null&&batteryType.matches("[a-zA-Z0-9_-]+");
         for(Path root:roots)try{
             Path specific=named?root.resolve(batteryType):root;
             Path node=Files.isDirectory(specific)?specific:root;
-            try(DataInputStream source=new DataInputStream(Files.newInputStream(node.resolve("oplus,reserve_chg_soc")))){
+            try(DataInputStream source=new DataInputStream(Files.newInputStream(node.resolve(property)))){
                 int value=source.readInt();
-                if(value>=1&&value<=5&&source.read()==-1)return value;
+                if(value>=(second?0:1)&&value<=5&&source.read()==-1)return value;
             }
         }catch(IOException|SecurityException ignored){/* Try the other mount; never guess a default. */}
         return null;

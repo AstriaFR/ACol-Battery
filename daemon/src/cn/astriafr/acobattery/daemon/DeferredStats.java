@@ -21,6 +21,7 @@ final class DeferredStats {
     private static final int ATTRIBUTION_UNAVAILABLE=16;
     static final int SCREEN_INTERVAL_UNCERTAIN=256;
     private static final String CLOCK_ATTRIBUTION_MIGRATION="clock_attribution_v1";
+    private static final String APP_COLUMNS="session,pkg,ms,mah,energy_mwh,energy_ms,mah_ms,avg_mwh,avg_ms";
     interface Host {
         boolean activeSession(long id);
         Core.Reading settledReading(long id);
@@ -93,7 +94,24 @@ final class DeferredStats {
         db.execSQL("CREATE INDEX IF NOT EXISTS usage_events_time ON usage_events(session,time)");
         db.execSQL("CREATE TABLE IF NOT EXISTS usage_baseline(session INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,pkg TEXT NOT NULL,ms INTEGER NOT NULL,mah REAL NOT NULL,energy_mwh REAL NOT NULL,energy_ms INTEGER NOT NULL,mah_ms INTEGER NOT NULL,PRIMARY KEY(session,pkg)) WITHOUT ROWID");
         db.execSQL("CREATE TABLE IF NOT EXISTS game_app_fps(session INTEGER PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,sample_x INTEGER NOT NULL,app_revision INTEGER NOT NULL,totals TEXT NOT NULL)");
+        migratePowerAverages();
         migrateClockAttribution();
+    }
+    private void migratePowerAverages(){
+        // NULL preserves legacy totals when attribution inputs have already been discarded.
+        db.beginTransaction();
+        try{
+            for(String table:new String[]{"apps","usage_baseline"}){
+                try(Cursor c=db.rawQuery("SELECT * FROM "+table+" LIMIT 0",null)){
+                    if(c.getColumnIndex("avg_ms")>=0)continue;
+                }
+                db.execSQL("ALTER TABLE "+table+" ADD COLUMN avg_mwh REAL");
+                db.execSQL("ALTER TABLE "+table+" ADD COLUMN avg_ms INTEGER");
+                if(table.equals("apps"))db.execSQL("UPDATE usage_deferred SET dirty=1,event_revision=event_revision+1"
+                    +" WHERE finalized=0 AND computed_x>=start_x AND EXISTS(SELECT 1 FROM usage_raw WHERE session=usage_deferred.session)");
+            }
+            db.setTransactionSuccessful();
+        }finally{db.endTransaction();}
     }
     private void migrateClockAttribution(){
         try(Cursor c=db.rawQuery("SELECT 1 FROM runtime WHERE key=?",new String[]{CLOCK_ATTRIBUTION_MIGRATION})){
@@ -145,7 +163,7 @@ final class DeferredStats {
         if(owns(id))return;
         long x=Math.max(0,r.elapsed-start);
         db.execSQL("INSERT INTO usage_deferred(session,start_x,baseline_credit) VALUES(?,?,?)",new Object[]{id,x,baseline?host.credit(id):0});
-        if(baseline)db.execSQL("INSERT INTO usage_baseline SELECT session,pkg,ms,mah,energy_mwh,energy_ms,mah_ms FROM apps WHERE session=?",new Object[]{id});
+        if(baseline)db.execSQL("INSERT INTO usage_baseline("+APP_COLUMNS+") SELECT "+APP_COLUMNS+" FROM apps WHERE session=?",new Object[]{id});
         modes.put(id,true);raw(id,start,r,0,90000);requestCapture();
     }
     void raw(long id,long start,Core.Reading r,int quality,long maxGap){
@@ -380,11 +398,27 @@ final class DeferredStats {
         if(incomplete>0)throw new IOException("记录 "+incomplete+" 的应用耗电尚未结算，未开始数据库整理。请稍后重试备份。");
     }
     static final class UsageTotal{
-        long ms,energyMs,mahMs;double mah,energy;
-        void add(long duration,long interval,double loss,double mwh){
+        long ms,energyMs,mahMs,avgMs;double mah,energy,avgMwh;
+        void add(String pkg,long duration,long interval,double loss,double mwh){
             ms+=duration;
             if(Core.finite(loss)){mah+=loss*duration/interval;mahMs+=duration;}
-            if(Core.finite(mwh)){energy+=mwh*duration/interval;energyMs+=duration;}
+            if(!Core.finite(mwh))return;
+            double share=mwh*duration/interval;
+            energy+=share;energyMs+=duration;
+            // Each slice inherits the interval's power, but uses its own screen state.
+            if(Core.includeInPowerAverage(Core.averagePower(mwh,interval),!Core.OFF.equals(pkg))){
+                avgMwh+=share;avgMs+=duration;
+            }
+        }
+        void readRow(Cursor c){
+            ms+=c.getLong(1);mah+=c.getDouble(2);energy+=c.getDouble(3);
+            energyMs+=c.getLong(4);mahMs+=c.getLong(5);
+            avgMwh+=c.getDouble(6);avgMs+=c.getLong(7);
+        }
+        JSONObject json(String pkg,String label)throws JSONException{
+            return new JSONObject().put("pkg",pkg).put("label",label).put("ms",ms).put("mah",mah)
+                .put("energyMwh",energy).put("energyMs",energyMs).put("mahMs",mahMs)
+                .put("avgMwh",avgMwh).put("avgMs",avgMs).put("avgPower",nullable(Core.averagePower(avgMwh,avgMs)));
         }
     }
     static final class Settlement{
@@ -461,7 +495,8 @@ final class DeferredStats {
                         if(rebased)depletion.reset();
                         double loss=gap||rebased?Double.NaN:depletion.consume(previous.rm,current.rm,dt,current.maxGap);
                         double energy=Core.dischargeEnergyMwh(previous.voltage,current.voltage,loss);
-                        for(Map.Entry<String,Long> part:split.entrySet())result.apps.computeIfAbsent(part.getKey(),pkg->new UsageTotal()).add(part.getValue(),dt,loss,energy);
+                        for(Map.Entry<String,Long> part:split.entrySet())
+                            result.apps.computeIfAbsent(part.getKey(),pkg->new UsageTotal()).add(part.getKey(),part.getValue(),dt,loss,energy);
                         if(mapped!=null){
                             for(ScreenUsage.Span span:mapped.spans)result.coverage.accept(span.start,span.end,span.on);
                             for(ScreenUsage.AppSpan span:mapped.apps)result.coverage.acceptApp(span.start,span.end,span.pkg);
@@ -516,15 +551,13 @@ final class DeferredStats {
                 if(!c.moveToFirst())return;ended=c.getInt(0)==0;
             }
             if(result.dirty){
-                db.execSQL("DELETE FROM apps WHERE session=?",new Object[]{id});db.execSQL("INSERT INTO apps SELECT * FROM usage_baseline WHERE session=?",new Object[]{id});
+                db.execSQL("DELETE FROM apps WHERE session=?",new Object[]{id});
+                db.execSQL("INSERT INTO apps("+APP_COLUMNS+") SELECT "+APP_COLUMNS+" FROM usage_baseline WHERE session=?",new Object[]{id});
                 db.execSQL("DELETE FROM game_app_fps WHERE session=?",new Object[]{id});
                 db.execSQL("DELETE FROM screen_spans WHERE session=? AND start_wall>=?",new Object[]{id,result.start});db.execSQL("DELETE FROM screen_app_spans WHERE session=? AND start_wall>=?",new Object[]{id,result.start});
                 db.execSQL("UPDATE sessions SET app_revision=app_revision+1 WHERE id=?",new Object[]{id});
             }
-            for(Map.Entry<String,UsageTotal> entry:result.apps.entrySet()){
-                UsageTotal total=entry.getValue();
-                db.execSQL("INSERT INTO apps(session,pkg,ms,mah,energy_mwh,energy_ms,mah_ms) VALUES(?,?,?,?,?,?,?) ON CONFLICT(session,pkg) DO UPDATE SET ms=ms+excluded.ms,mah=mah+excluded.mah,energy_mwh=energy_mwh+excluded.energy_mwh,energy_ms=energy_ms+excluded.energy_ms,mah_ms=mah_ms+excluded.mah_ms",new Object[]{id,entry.getKey(),total.ms,total.mah,total.energy,total.energyMs,total.mahMs});
-            }
+            result.apps.forEach((pkg,total)->saveUsage(id,pkg,total));
             saveScreenSpans(id,result.coverage.spans);saveScreenApps(id,result.coverage.apps);
             if(result.fpsTotals!=null)db.execSQL(
                 "INSERT INTO game_app_fps(session,sample_x,app_revision,totals) VALUES(?,?,(SELECT app_revision FROM sessions WHERE id=?),?)"
@@ -915,48 +948,55 @@ final class DeferredStats {
             }
         }
     }
+    private void saveUsage(long id,String pkg,UsageTotal t){
+        db.execSQL("INSERT INTO apps("+APP_COLUMNS+") VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(session,pkg) DO UPDATE SET "
+            +"ms=ms+excluded.ms,mah=mah+excluded.mah,energy_mwh=energy_mwh+excluded.energy_mwh,"
+            +"energy_ms=energy_ms+excluded.energy_ms,mah_ms=mah_ms+excluded.mah_ms,"
+            +"avg_mwh=COALESCE(avg_mwh,energy_mwh)+excluded.avg_mwh,avg_ms=COALESCE(avg_ms,energy_ms)+excluded.avg_ms",
+            new Object[]{id,pkg,t.ms,t.mah,t.energy,t.energyMs,t.mahMs,t.avgMwh,t.avgMs});
+    }
     void addUsage(long id,Map<String,Long> split,long dt,double loss,double energy) {
-        for(Map.Entry<String,Long> part:split.entrySet()) {
-            boolean chargeMeasured=Core.finite(loss);
-            double mah=chargeMeasured?loss*part.getValue()/dt:0;
-            boolean measured=Core.finite(energy);
-            db.execSQL("INSERT INTO apps(session,pkg,ms,mah,energy_mwh,energy_ms,mah_ms) VALUES(?,?,?,?,?,?,?) ON CONFLICT(session,pkg) DO UPDATE SET ms=ms+excluded.ms,mah=mah+excluded.mah,energy_mwh=energy_mwh+excluded.energy_mwh,energy_ms=energy_ms+excluded.energy_ms,mah_ms=mah_ms+excluded.mah_ms",
-                new Object[]{id,part.getKey(),part.getValue(),mah,measured?energy*part.getValue()/dt:0,measured?part.getValue():0,chargeMeasured?part.getValue():0});
+        for(Map.Entry<String,Long> part:split.entrySet()){
+            UsageTotal total=new UsageTotal();
+            total.add(part.getKey(),part.getValue(),dt,loss,energy);
+            saveUsage(id,part.getKey(),total);
         }
         host.statsChanged();
     }
 
     JSONArray apps(long id)throws Exception {
-        JSONArray result=new JSONArray();double otherMah=0,otherEnergy=0;long otherMs=0,otherEnergyMs=0,otherMahMs=0;
+        JSONArray result=new JSONArray();
+        UsageTotal other=new UsageTotal();
         GameAppFps fps=savedGameFps(id);
-        try(Cursor c=db.rawQuery("SELECT pkg,ms,mah,energy_mwh,energy_ms,mah_ms FROM apps WHERE session=? ORDER BY mah DESC",new String[]{""+id})) {
+        try(Cursor c=db.rawQuery("SELECT pkg,ms,mah,energy_mwh,energy_ms,mah_ms,COALESCE(avg_mwh,energy_mwh),COALESCE(avg_ms,energy_ms)"
+                +" FROM apps WHERE session=? ORDER BY mah DESC",new String[]{""+id})) {
             while(c.moveToNext()) {
-                String pkg=c.getString(0);long ms=c.getLong(1);double mah=c.getDouble(2);
-                double energy=c.getDouble(3);long energyMs=c.getLong(4),mahMs=c.getLong(5);
-                if(pkg.equals(Core.OTHER)||pkg.equals(Core.UNATTRIBUTED)||(!pkg.equals(Core.OFF)&&ms<=60000)){otherMs+=ms;otherMah+=mah;otherEnergy+=energy;otherEnergyMs+=energyMs;otherMahMs+=mahMs;continue;}
+                String pkg=c.getString(0);
+                if(pkg.equals(Core.OTHER)||pkg.equals(Core.UNATTRIBUTED)||(!pkg.equals(Core.OFF)&&c.getLong(1)<=60000)){
+                    other.readRow(c);continue;
+                }
                 String label=pkg.equals(Core.OFF)?"息屏待机":AppMetadata.label(ctx,pkg);
-                JSONObject app=appJson(pkg,label,ms,mah,energy,energyMs,mahMs);
+                UsageTotal total=new UsageTotal();
+                total.readRow(c);
+                JSONObject app=total.json(pkg,label);
                 Double averageFps=fps.average(pkg);if(averageFps!=null)app.put("avgFps",averageFps);
                 result.put(app);
             }
         }
-        if(otherMs>0)result.put(appJson(Core.OTHER,"其他",otherMs,otherMah,otherEnergy,otherEnergyMs,otherMahMs));
+        if(other.ms>0)result.put(other.json(Core.OTHER,"其他"));
         return result;
     }
     JSONArray drainSummary(long id)throws Exception {
-        double[] mah=new double[3],energy=new double[3];long[] ms=new long[3],energyMs=new long[3],mahMs=new long[3];
+        UsageTotal[] totals={new UsageTotal(),new UsageTotal(),new UsageTotal()};
         // Aggregate the original app rows before short apps are merged into Other.
-        try(Cursor c=db.rawQuery("SELECT CASE WHEN pkg=? THEN 1 WHEN pkg=? THEN 2 ELSE 0 END,SUM(ms),SUM(mah),SUM(energy_mwh),SUM(energy_ms),SUM(mah_ms) FROM apps WHERE session=? GROUP BY 1",
+        try(Cursor c=db.rawQuery("SELECT CASE WHEN pkg=? THEN 1 WHEN pkg=? THEN 2 ELSE 0 END,SUM(ms),SUM(mah),SUM(energy_mwh),SUM(energy_ms),SUM(mah_ms),"
+                +"SUM(COALESCE(avg_mwh,energy_mwh)),SUM(COALESCE(avg_ms,energy_ms)) FROM apps WHERE session=? GROUP BY 1",
                 new String[]{Core.OFF,Core.UNATTRIBUTED,""+id})) {
-            while(c.moveToNext()) {int i=c.getInt(0);ms[i]=c.getLong(1);mah[i]=c.getDouble(2);energy[i]=c.getDouble(3);energyMs[i]=c.getLong(4);mahMs[i]=c.getLong(5);}
+            while(c.moveToNext())totals[c.getInt(0)].readRow(c);
         }
-        return new JSONArray().put(appJson("__screenon__","亮屏耗电",ms[0],mah[0],energy[0],energyMs[0],mahMs[0]))
-            .put(appJson(Core.OFF,"息屏耗电",ms[1],mah[1],energy[1],energyMs[1],mahMs[1]))
-            .put(appJson(Core.UNATTRIBUTED,"其他",ms[2],mah[2],energy[2],energyMs[2],mahMs[2]));
-    }
-    static JSONObject appJson(String pkg,String label,long ms,double mah,double energy,long energyMs,long mahMs)throws Exception {
-        return new JSONObject().put("pkg",pkg).put("label",label).put("ms",ms).put("mah",mah)
-            .put("energyMwh",energy).put("energyMs",energyMs).put("mahMs",mahMs).put("avgPower",nullable(Core.averagePower(energy,energyMs)));
+        return new JSONArray().put(totals[0].json("__screenon__","亮屏耗电"))
+            .put(totals[1].json(Core.OFF,"息屏耗电"))
+            .put(totals[2].json(Core.UNATTRIBUTED,"其他"));
     }
     JSONArray rows(String sql,String[] args)throws JSONException{return store.rows(sql,args);}
 }

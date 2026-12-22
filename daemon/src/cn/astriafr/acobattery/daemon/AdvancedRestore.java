@@ -44,7 +44,7 @@ final class AdvancedRestore {
     private final EnumMap<OplusVotes.Node,Integer> targets=new EnumMap<>(OplusVotes.Node.class);
     private EnumSet<OplusVotes.Node> upgradePending=EnumSet.noneOf(OplusVotes.Node.class);
     private long appVersionCode;
-    private String reserveTarget,reserveOriginal;
+    private String reserveTarget,reserveOriginal,legacyReserveSecond;
     private boolean reserveResetPending;
     private final ExecutorService worker=Executors.newSingleThreadExecutor(task->new Thread(task,"aco-advanced-restore"));
     private final AtomicBoolean queued=new AtomicBoolean();
@@ -93,6 +93,10 @@ final class AdvancedRestore {
             if(original.matches("[1-5]"))reserveOriginal=original;
             reserveResetPending=state.optBoolean("reserveSocResetPending");
             if(reserveResetPending)reserveTarget=null;
+            // Old versions only edited matching pairs, so their saved baseline covers both fields.
+            String legacy=state.optString("legacyReserveSecond");
+            if(!state.optBoolean("reserveFirstOnly"))legacyReserveSecond=reserveTarget;
+            else if(ReserveSoc.valid(legacy))legacyReserveSecond=legacy;
             appVersionCode=state.optLong("appVersionCode");
             JSONArray pending=state.optJSONArray("upgradePending");
             if(pending!=null)for(int i=0;i<pending.length();i++)for(OplusVotes.Node node:UPGRADE_DEFAULTS)
@@ -117,7 +121,7 @@ final class AdvancedRestore {
                 if(!sameBoot||!currentFormat)saveQuietly();
             }else schedule=new Schedule(enabled,NONE,NONE);
         }catch(JSONException ignored){
-            targets.clear();reserveTarget=null;reserveOriginal=null;reserveResetPending=false;
+            targets.clear();reserveTarget=null;reserveOriginal=null;legacyReserveSecond=null;reserveResetPending=false;
         }
     }
 
@@ -163,6 +167,8 @@ final class AdvancedRestore {
         JSONObject state=new JSONObject().put("enabled",current.enabled).put("boot",boot)
             .put("next",current.next).put("bootAt",current.bootAt).put("powerAt",powerAt).put("mode",0).put("votes",votes)
             .put("appVersionCode",appVersionCode).put("upgradePending",pending);
+        state.put("reserveFirstOnly",true);
+        if(legacyReserveSecond!=null)state.put("legacyReserveSecond",legacyReserveSecond);
         if(reserveTarget!=null)state.put("reserveSoc",Integer.parseInt(reserveTarget));
         if("0".equals(reserveTarget))state.put("reserveZeroTarget",true);
         if(reserveOriginal!=null)state.put("reserveSocOriginal",Integer.parseInt(reserveOriginal));
@@ -352,6 +358,15 @@ final class AdvancedRestore {
                 targets.clear();targets.putAll(previousTargets);
                 schedule=previousSchedule;powerOnline=previousPower;powerAt=previousPowerAt;
                 throw failure;
+            }
+        }
+        if(legacyReserveSecond!=null){
+            try{
+                reserve.restoreLegacySecond(legacyReserveSecond,reserveOriginal);
+                legacyReserveSecond=null;
+                save();
+            }catch(IOException|SecurityException unavailable){
+                // Keep the pending migration for the next startup, outside periodic auto-restore.
             }
         }
         if(upgradePending.isEmpty())return;

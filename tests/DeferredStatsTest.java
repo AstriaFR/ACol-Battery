@@ -118,7 +118,7 @@ public final class DeferredStatsTest {
     static void baseline(Context ctx,File dir)throws Exception{
         Main m=open(ctx,dir);m.normalTrack.state=0;m.recorder.begin(m.normalTrack,reading(0,5000,false));long id=m.normalTrack.session;
         m.db.execSQL("DELETE FROM usage_deferred WHERE session=?",new Object[]{id});m.db.execSQL("DELETE FROM usage_raw WHERE session=?",new Object[]{id});m.deferred.modes.remove(id);
-        m.db.execSQL("INSERT INTO apps VALUES(?,?,?,?,?,?,?)",new Object[]{id,"legacy",120000,10,40,120000,120000});
+        m.db.execSQL("INSERT INTO apps(session,pkg,ms,mah,energy_mwh,energy_ms,mah_ms) VALUES(?,?,?,?,?,?,?)",new Object[]{id,"legacy",120000,10,40,120000,120000});
         m.deferred.register(id,reading(120000,4990,false),base,true);m.deferred.raw(id,base,reading(240000,4980,false),0,180000);
         m.db.execSQL("INSERT INTO usage_events VALUES(?,?,?,?,?,?)",new Object[]{id,wall+120000,15,"","",0});m.db.execSQL("INSERT INTO usage_events VALUES(?,?,?,?,?,?)",new Object[]{id,wall+120000,1,"new","Main",1});
         m.db.execSQL("UPDATE usage_deferred SET event_wall=? WHERE session=?",new Object[]{wall+240000,id});m.deferred.calculate(id);near(amount(m,id,"mah"),20,"legacy baseline preserved");
@@ -129,7 +129,7 @@ public final class DeferredStatsTest {
         Main m=open(ctx,dir);
         m.db.execSQL("INSERT INTO sessions(kind,start_wall,start_elapsed,end_elapsed,active,fast_seconds) VALUES('discharge',?,?,?,0,0)",new Object[]{wall,base,base+120000});long old=count(m,"SELECT MAX(id) FROM sessions");
         m.db.execSQL("INSERT INTO samples(session,x,quality,interval_ms) VALUES(?,0,0,NULL),(?,120000,0,120000)",new Object[]{old,old});
-        m.db.execSQL("INSERT INTO apps VALUES(?,?,?,?,?,?,?)",new Object[]{old,"old.saved",120000,123,456,120000,120000});m.deferred.saveScreenApps(old,Collections.singletonList(new ScreenUsage.AppSpan(wall,wall+120000,"old.saved")));
+        m.db.execSQL("INSERT INTO apps(session,pkg,ms,mah,energy_mwh,energy_ms,mah_ms) VALUES(?,?,?,?,?,?,?)",new Object[]{old,"old.saved",120000,123,456,120000,120000});m.deferred.saveScreenApps(old,Collections.singletonList(new ScreenUsage.AppSpan(wall,wall+120000,"old.saved")));
         check(m.deferred.intervalApps(old,0).getJSONArray("apps").getJSONArray(1).getString(1).equals("old.saved"),"old record top app available");near(amount(m,old,"mah"),123,"completed legacy totals unchanged");check(!m.deferred.owns(old),"legacy record not converted");
         m.db.execSQL("DELETE FROM screen_app_spans WHERE session=?",new Object[]{old});
         m.deferred.screenUsageReads.put("legacy-top:"+old,SystemClock.elapsedRealtime()); // Keep the test independent of real historical UsageStats.

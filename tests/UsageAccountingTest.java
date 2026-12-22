@@ -239,7 +239,35 @@ public final class UsageAccountingTest {
         check(ScreenUsage.byDay(Collections.emptyList(),midnight-h,midnight,zone).size()==1,
             "exclusive midnight does not create an extra page");
     }
+    static void intervalPower()throws Exception{
+        for(boolean on:new boolean[]{true,false}){
+            String pkg=on?"reader":Core.OFF;
+            double floor=on?0.4:0.03;
+            check(!Core.includeInPowerAverage(Math.nextDown(floor),on),"strict lower bound");
+            check(Core.includeInPowerAverage(floor,on),"include exact threshold");
+            DeferredStats.UsageTotal t=new DeferredStats.UsageTotal();
+            t.add(pkg,36000,36000,1,floor*5);
+            t.add(pkg,60000,60000,0,0);
+            t.add(pkg,60000,60000,2,Double.NaN);
+            check(t.avgMs==0&&t.json(pkg,pkg).isNull("avgPower"),"no estimate without eligible energy");
+            t.add(pkg,36000,36000,2,floor*10);
+            t.add(pkg,72000,72000,4,20);
+            check(t.ms==264000&&t.energyMs==204000&&t.avgMs==108000,"keep full duration and measured duration");
+            close(t.energy,floor*15+20);
+            close(t.mah,9);
+            close(t.avgMwh,floor*10+20);
+            close(t.json(pkg,pkg).getDouble("avgPower"),(floor+2)/3);
+        }
+        // 0.24 W across a screen transition. Only the screen-off part qualifies.
+        DeferredStats.UsageTotal app=new DeferredStats.UsageTotal(),off=new DeferredStats.UsageTotal();
+        app.add(Core.OTHER,15000,60000,1,4);
+        off.add(Core.OFF,45000,60000,1,4);
+        close(app.energy+off.energy,4);
+        check(app.avgMs==0&&off.avgMs==45000,"split by screen state");
+        close(off.json(Core.OFF,"off").getDouble("avgPower"),0.24);
+    }
     public static void main(String[] args)throws Exception{
+        intervalPower();
         cloneUsage();
         homeDischargeCalendarDays();
         timelineBoundaries();

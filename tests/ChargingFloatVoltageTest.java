@@ -100,8 +100,13 @@ public final class ChargingFloatVoltageTest {
         Table base=new Table(node,"other");
         check(java.util.Arrays.equals(base.fullChargeSummary(0),new int[]{4528,350,25}),
             "third-highest boundary and both hardware thresholds");
-        check(java.util.Arrays.equals(base.fullChargeSummary(10),new int[]{4518,350,25}),
-            "use the same FV_DEC adjustment as charging acceleration");
+        Path silicon=Files.createDirectory(node.resolve("silicon"));
+        cells(silicon,"batt-them-thr",-100,0,50,120,160,350,450,530);
+        cells(silicon,"fv-mv",4500,4500,4500,4500,4500,4500,4475,4130,4130);
+        cells(silicon,"hw-fv-inc-mv",0,18,18,18,18,18,18,18,0);
+        check(java.util.Arrays.equals(new Table(node,"silicon").fullChargeSummary(20),new int[]{4498,350,25}),
+            "subtract FV_DEC from both hardware thresholds");
+        check(Table.normalRecommendation(node,"silicon")==4518,"recommendation excludes FV_DEC");
         check(Table.offset(node,"other",null)==25,"fallback uses factory targets only");
         check(Table.normalRecommendation(node,"other")==4528,"recommend factory FV plus hardware increment");
         Path alternate=Files.createDirectory(node.resolve("alternate"));

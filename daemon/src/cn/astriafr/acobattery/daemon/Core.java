@@ -135,6 +135,10 @@ public final class Core {
     public static double averagePower(double energyMwh,long ms) {
         return finite(energyMwh)&&energyMwh>=0&&ms>0?energyMwh*3600/ms:Double.NaN;
     }
+
+    static boolean includeInPowerAverage(double watts,boolean screenOn){
+        return finite(watts)&&watts>=(screenOn?0.4:0.03);
+    }
     public static double instantEnergyMwh(double signedPowerA,double signedPowerB,long ms){
         if(!finite(signedPowerA)||!finite(signedPowerB)||signedPowerA>0||signedPowerB>0||ms<=0)return Double.NaN;
         return -(signedPowerA+signedPowerB)/2*ms/3600;

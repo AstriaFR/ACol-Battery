@@ -27,11 +27,7 @@ internal fun Front.advanced(data:JSONObject){
         for((key,value) in effective){
             val node=n.optJSONObject(key)
             val missing=node==null||node.optBoolean("missing")
-            val highlight=if(key=="FV_DEC"){
-                val mv=node?.optInt("effective",-1)?:-1
-                val factory=node?.optInt("factoryMv",-1)?:-1
-                !missing&&mv>=0&&factory>=0&&mv!=factory
-            }else node?.optBoolean("forced")==true
+            val highlight=if(key=="FV_DEC")floatDecrementAdjusted(n) else node?.optBoolean("forced")==true
             value.setTextColor(if(highlight)mint else ink)
             value.update(when{
                 key=="mode"->if(modes.drop(1).none{n.has(it)})"接口缺失" else modeNames[modeIndex(n)]
@@ -312,7 +308,7 @@ internal fun Front.advanced(data:JSONObject){
                         val control=put(action("$value $u"){
                             val range=limits[i]
                             val hint=if(i>=3)"${range.first}–${range.last} $u" else (range.first/1000.0).f(digits)+"–"+(range.last/1000.0).f(digits)+" $u"
-                            input(titles[i],value,null,u,hint,digits){s->
+                            input(titles[i],value,{write("set_charge_thermal reset $key")},u,hint,digits){s->
                                 applyValue(i,if(i>=3)s.toInt() else s.toBigDecimal().movePointRight(3).intValueExact())
                             }
                         }.apply{background=outline(surface,10,hair)},34,108)

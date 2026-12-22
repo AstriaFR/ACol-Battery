@@ -406,6 +406,11 @@ final class DaemonServer {
         }
         if (action.equals(ChargingThermal.ACTION)) {
             int count=p.length();
+            if(count==2&&"reset".equals(p.optString(0))){
+                if(host.stopping)throw new IOException("后台正在关闭。");
+                host.chargingAcceleration.resetField(p.optString(1));
+                return o.put("chargeThermal",host.chargingAcceleration.snapshot(false));
+            }
             if(count==2&&"temperature".equals(p.optString(0))){
                 String value=p.optString(1);
                 if(host.stopping||!value.matches("[01]"))throw new IOException("额外温控参数无效。");

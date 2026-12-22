@@ -97,6 +97,8 @@ public final class DaemonBridgeTest {
             "set_oplus_vote GAUGE_TERM_VOLTAGE 3000","set_oplus_vote GAUGE_SHUTDOWN_VOLTAGE stock",
             "set_oplus_vote WIRED_FCC 4400","set_oplus_vote WIRED_ICL 2200",
             "set_charge_thermal temperature 0","set_charge_thermal 1","set_charge_thermal 0",
+            "set_charge_thermal reset originalMaxCurrent","set_charge_thermal reset thirdPartyMaxCurrent",
+            "set_charge_thermal reset originalVoltage","set_charge_thermal reset thirdPartyVoltage",
             "set_charge_thermal 1 420 8500",thermal+"4570 4500",thermal+"keep 4400",
             "oplus_votes","oplus_votes 1","set_reserve_soc 0","set_reserve_soc 1","set_reserve_soc 5","set_reserve_soc stock","pd20w","set_pd20w 1"
         }){
@@ -117,6 +119,7 @@ public final class DaemonBridgeTest {
             "set_oplus_vote TARGET_TERM_VOLTAGE 3000","oplus_votes 2",
             "set_oplus_vote VOOC_CURR 5000","set_oplus_vote VOOC_CURR stock",
             "set_charge_thermal temperature 2",thermal+"keep",thermal+"4500 keep",
+            "set_charge_thermal reset target","set_charge_thermal reset","set_charge_thermal reset originalVoltage 4500",
             "set_charge_thermal","set_charge_thermal 2","set_charge_thermal 1 8500",
             "pd20w 1","set_pd20w","set_pd20w 2","set_pd20w 1 2200",
             "default_settings; id","set_game_metrics 73 1;id","unknown_action"
@@ -621,23 +624,31 @@ public final class DaemonBridgeTest {
             Files.writeString(node,"3,3");
             check(controller.snapshot().getString("display").equals("3")&&controller.snapshot().getBoolean("editable"));
             controller.set("1");
-            check("1,1".equals(Files.readString(node))&&"1".equals(controller.snapshot().getString("display")));
+            check("1,3".equals(Files.readString(node))&&"1".equals(controller.snapshot().getString("display")));
             for(String bad:new String[]{"6","1,1","1 1","01"}){
                 try{controller.set(bad);throw new AssertionError("invalid input");}catch(IOException expected){}
-                check(Files.readString(node).equals("1,1"));
+                check(Files.readString(node).equals("1,3"));
             }
             controller.set("0");
-            check(Files.readString(node).equals("0,0")&&controller.snapshot().getBoolean("editable")
+            check(Files.readString(node).equals("0,3")&&controller.snapshot().getBoolean("editable")
                 &&controller.snapshot().getBoolean("zeroVerified"));
             check(!new ReserveSoc(node).snapshot().getBoolean("editable"));
+            Files.writeString(node,"0,0");
+            check(controller.snapshot().getBoolean("zeroVerified"));
             controller.set("2");
-            check(Files.readString(node).equals("2,2")&&!controller.snapshot().getBoolean("zeroVerified"));
-            for(String other:new String[]{"3,0","0,0","2,3","bad","1,1,1"}){
+            check(Files.readString(node).equals("2,0")&&!controller.snapshot().getBoolean("zeroVerified"));
+            for(String pair:new String[]{"3,0","2,3"}){
+                Files.writeString(node,pair);
+                check(controller.snapshot().getBoolean("editable")&&controller.current().equals(pair.substring(0,1)));
+                controller.set("1");
+                check(Files.readString(node).equals("1"+pair.substring(1)));
+            }
+            for(String other:new String[]{"6,0","0,0","0,3","bad","1,1,1"}){
                 Files.writeString(node,other);
                 JSONObject state=controller.snapshot();
                 check(!state.getBoolean("editable"));
                 if(other.equals("0,0"))check("0".equals(state.getString("display")));
-                else if(other.matches("[0-9],[0-9]"))check(other.equals(state.getString("display")));
+                else if(other.matches("[0-9],[0-9]"))check(other.substring(0,1).equals(state.getString("display")));
                 else check(!state.has("display"));
                 try{controller.set("2");throw new AssertionError("unsupported format");}catch(IOException expected){}
                 check(Files.readString(node).equals(other));
@@ -666,7 +677,7 @@ public final class DaemonBridgeTest {
                 AdvancedRestore r=a.restore;
                 r.setEnabled(false);
                 r.setReserveSoc("1");
-                check(Files.readString(node).equals("1,1")&&new JSONObject(state.get()).getInt("reserveSoc")==1);
+                check(Files.readString(node).equals("1,3")&&new JSONObject(state.get()).getInt("reserveSoc")==1);
                 check(r.hasTargets()&&!r.watchesPower()&&r.deadline()==Long.MAX_VALUE);
                 Files.writeString(node,"3,3");
                 r.screen(true);r.check(()->false);
@@ -682,7 +693,7 @@ public final class DaemonBridgeTest {
                 r.check(()->false);
                 check(Files.readString(node).equals("3,3"));
                 now.set(r.wakeDeadline());r.check(()->false);
-                check(Files.readString(node).equals("1,1"));
+                check(Files.readString(node).equals("1,3"));
                 // Driver already matches: scheduled checks never rewrite it unnecessarily.
                 java.nio.file.attribute.FileTime unchanged=java.nio.file.attribute.FileTime.fromMillis(1_000);
                 Files.setLastModifiedTime(node,unchanged);
@@ -693,22 +704,22 @@ public final class DaemonBridgeTest {
                 check(Files.getLastModifiedTime(node).equals(unchanged));
                 Files.writeString(node,"3,0");
                 r.observePower(false,now.get());now.set(r.wakeDeadline());r.check(()->false);
-                check(Files.readString(node).equals("3,0")&&r.hasTargets());
+                check(Files.readString(node).equals("1,0")&&r.hasTargets());
                 Files.writeString(node,"4,4");
                 r.screen(true);now.set(r.deadline());r.check(()->false);
-                check(Files.readString(node).equals("1,1"));
+                check(Files.readString(node).equals("1,4"));
                 r.setReserveSoc("stock");
-                check(Files.readString(node).equals("3,3")&&!r.hasTargets()&&!new JSONObject(state.get()).has("reserveSoc"));
+                check(Files.readString(node).equals("3,4")&&!r.hasTargets()&&!new JSONObject(state.get()).has("reserveSoc"));
                 // Global reset does not change values the application never opted into restoring.
                 Files.writeString(node,"4,4");r.reset();
                 check(Files.readString(node).equals("4,4"));
                 r.setReserveSoc("2");
                 r.reset();
-                check(Files.readString(node).equals("3,3")&&!r.watchesPower()&&!new JSONObject(state.get()).has("reserveSoc"));
+                check(Files.readString(node).equals("3,4")&&!r.watchesPower()&&!new JSONObject(state.get()).has("reserveSoc"));
                 r.setReserveSoc("1");
                 Files.write(dt,new byte[]{0,0,0,0});check(stock.get()==null);
                 r.setReserveSoc("stock");
-                check(Files.readString(node).equals("3,3")&&!r.hasTargets()&&!new JSONObject(state.get()).has("reserveSocOriginal"));
+                check(Files.readString(node).equals("3,4")&&!r.hasTargets()&&!new JSONObject(state.get()).has("reserveSocOriginal"));
                 Files.writeString(node,"5,5");
                 r.setReserveSoc("1");
                 r.setReserveSoc("2");
@@ -716,31 +727,31 @@ public final class DaemonBridgeTest {
             }
             try(Closer a=new Closer(new AdvancedRestore(state::set,now::get,node,stock,"next-boot",null,null,null,state.get(),()->{}))){
                 AdvancedRestore r=a.restore;
-                Files.writeString(node,"3,0");
+                Files.writeString(node,"0,0");
                 check(r.reset().contains("预留电量"));
-                check(Files.readString(node).equals("3,0")&&!r.hasTargets()&&!new JSONObject(state.get()).has("reserveSoc"));
+                check(Files.readString(node).equals("0,0")&&!r.hasTargets()&&!new JSONObject(state.get()).has("reserveSoc"));
                 check(new JSONObject(state.get()).getInt("reserveSocOriginal")==5);
             }
             try(Closer a=new Closer(new AdvancedRestore(state::set,now::get,node,stock,"next-boot",null,null,null,state.get(),()->{}))){
                 AdvancedRestore r=a.restore;
                 Files.writeString(node,"2,2");
-                check(!r.reset().contains("预留电量")&&Files.readString(node).equals("5,5"));
+                check(!r.reset().contains("预留电量")&&Files.readString(node).equals("5,2"));
                 check(!new JSONObject(state.get()).has("reserveSocOriginal"));
                 // The factory value takes precedence over a different pre-edit value.
                 r.setReserveSoc("1");
                 Files.write(dt,new byte[]{0,0,0,3});
                 r.setReserveSoc("stock");
-                check(Files.readString(node).equals("3,3"));
+                check(Files.readString(node).equals("3,2"));
             }
             Files.delete(dt);
             Files.writeString(node,"1,1");
             try(Closer a=new Closer(new AdvancedRestore(state::set,now::get,node,stock,"legacy",null,null,null,"{\"reserveSoc\":1}",()->{}))){
                 AdvancedRestore r=a.restore;
                 r.setReserveSoc("2");
-                check(r.reset().contains("预留电量")&&Files.readString(node).equals("2,2"));
+                check(r.reset().contains("预留电量")&&Files.readString(node).equals("2,1"));
                 check(r.reset().contains("预留电量")&&!r.hasTargets());
                 Files.write(dt,new byte[]{0,0,0,3});
-                check(!r.reset().contains("预留电量")&&Files.readString(node).equals("3,3"));
+                check(!r.reset().contains("预留电量")&&Files.readString(node).equals("3,1"));
             }
             for(String old:new String[]{"{\"enabled\":true}","{\"enabled\":true,\"reserveSoc\":0}","{\"enabled\":true,\"reserveSoc\":1.5}"}){
                 try(Closer a=new Closer(new AdvancedRestore(state::set,now::get,node,stock,"last-boot",null,null,null,old,()->{}))){
@@ -758,13 +769,13 @@ public final class DaemonBridgeTest {
             Files.writeString(node,"3,3");
             try(Closer a=new Closer(new AdvancedRestore(state::set,now::get,node,()->3,"boot-a",null,null,null,"",()->{}))){
                 a.restore.setReserveSoc("0");
-                check(Files.readString(node).equals("0,0")&&new JSONObject(state.get()).getInt("reserveSoc")==0);
+                check(Files.readString(node).equals("0,3")&&new JSONObject(state.get()).getInt("reserveSoc")==0);
             }
             String saved=state.get();
             try(Closer a=new Closer(new AdvancedRestore(state::set,now::get,node,()->3,"boot-a",null,null,null,saved,()->{}))){
                 check(a.restore.reserveSnapshot().getBoolean("editable"));
                 Files.writeString(node,"3,0");
-                check(!a.restore.reserveSnapshot().getBoolean("editable"));
+                check(a.restore.reserveSnapshot().getBoolean("editable")&&!a.restore.reserveSnapshot().getBoolean("zeroVerified"));
                 Files.writeString(node,"0,0");
                 check(!a.restore.reserveSnapshot().getBoolean("editable"));
             }
@@ -775,11 +786,53 @@ public final class DaemonBridgeTest {
                 catch(IOException expected){check(Files.readString(node).equals("0,0"));}
                 Files.writeString(node,"3,3");
                 now.set(r.wakeDeadline());r.check(()->false);
-                check(Files.readString(node).equals("0,0")&&r.reserveSnapshot().getBoolean("editable"));
+                check(Files.readString(node).equals("0,3")&&r.reserveSnapshot().getBoolean("editable"));
                 r.setReserveSoc("stock");
                 check(Files.readString(node).equals("3,3")&&!r.hasTargets());
             }
         }finally{Files.delete(node);}
+    }
+
+    private static void reserveUpgrade()throws Exception{
+        Path root=Files.createTempDirectory("acol-reserve-upgrade");
+        Path node=root.resolve("reserve"),dt=root.resolve("oplus,reserve_dis_soc");
+        java.util.concurrent.atomic.AtomicReference<String> state=new java.util.concurrent.atomic.AtomicReference<>("");
+        JSONObject legacy=new JSONObject().put("boot","boot-a").put("appVersionCode",1)
+            .put("reserveSoc",1).put("reserveSocOriginal",3).put("enabled",false);
+        try{
+            Files.write(dt,new byte[]{0,0,0,0});
+            check(ReserveSoc.stockValue(true,null,root)==0&&ReserveSoc.stock(null,root)==null);
+            Files.write(dt,new byte[]{0,0,0,6});
+            check(ReserveSoc.stockValue(true,null,root)==null);
+            // A temporarily missing proc node must not consume the one-time migration.
+            try(Closer a=new Closer(new AdvancedRestore(state::set,()->100L,node,()->4,"boot-a",null,null,null,legacy.toString(),()->{}))){
+                a.restore.restoreUpgradeDefaults(2,true);
+                check(new JSONObject(state.get()).has("legacyReserveSecond"));
+            }
+            Files.writeString(node,"2,1");
+            try(Closer a=new Closer(new AdvancedRestore(state::set,()->100L,node,()->4,"boot-a",null,null,null,state.get(),()->{}))){
+                a.restore.restoreUpgradeDefaults(2,false);
+                check(Files.readString(node).equals("2,3"));
+                JSONObject saved=new JSONObject(state.get());
+                check(saved.getInt("reserveSoc")==1&&!saved.has("legacyReserveSecond"));
+            }
+            Files.writeString(node,"1,1");
+            try(Closer a=new Closer(new AdvancedRestore(state::set,()->100L,node,()->4,"boot-a",null,null,null,state.get(),()->{}))){
+                a.restore.restoreUpgradeDefaults(3,true);
+                check(Files.readString(node).equals("1,1"));
+            }
+            Files.writeString(node,"1,4");
+            try(Closer a=new Closer(new AdvancedRestore(state::set,()->100L,node,()->4,"boot-a",null,null,null,legacy.toString(),()->{}))){
+                a.restore.restoreUpgradeDefaults(2,true);
+                check(Files.readString(node).equals("1,4"));
+            }
+            legacy.put("reserveSoc",0).put("reserveZeroTarget",true).put("reserveZeroVerified",true);
+            Files.writeString(node,"0,0");
+            try(Closer a=new Closer(new AdvancedRestore(state::set,()->100L,node,()->4,"boot-a",null,null,null,legacy.toString(),()->{}))){
+                a.restore.restoreUpgradeDefaults(2,true);
+                check(Files.readString(node).equals("0,3")&&a.restore.reserveSnapshot().getBoolean("editable"));
+            }
+        }finally{Files.deleteIfExists(node);Files.deleteIfExists(dt);Files.delete(root);}
     }
 
     private static final class Closer implements AutoCloseable{
@@ -792,6 +845,7 @@ public final class DaemonBridgeTest {
         reserveSoc();
         reserveLifecycle();
         reserveZeroLifecycle();
+        reserveUpgrade();
         shutdown();
         gameScreenOff();
         samplerWakeLock();

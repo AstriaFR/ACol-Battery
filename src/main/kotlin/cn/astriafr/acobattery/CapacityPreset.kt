@@ -11,6 +11,19 @@ internal class ParameterFieldState(node:JSONObject?,fallbackLimit:Int,interval:B
     val canEdit=!missing&&node?.opt("forced") is Boolean&&(forced||limit>0)&&!managed
 }
 
+// The driver's stepped adjustment can take several updates to reach its target.
+internal fun floatDecrementAdjusted(nodes:JSONObject):Boolean {
+    val actual=nodes.optJSONObject("FV_DEC")?:return false
+    val adjustment=nodes.optJSONObject("DEC_DELTA")?:return false
+    if(actual.optBoolean("missing")||adjustment.optBoolean("missing"))return false
+    val factory=actual.optInt("factoryMv",-1)
+    val live=actual.optInt("effective",-1)
+    val delta=adjustment.optInt("effective",0)
+    if(factory !in 0..150||live !in 0..150||delta !in -100..100)return false
+    val change=factory-live
+    return if(delta>0)change in 1..delta else change in delta..-1
+}
+
 internal fun reserveSocAdjusted(display:String,stock:Int,zeroVerified:Boolean=false):Boolean {
     val current=display.toIntOrNull()?:return false
     return stock in 1..5&&(current in 1..5||current==0&&zeroVerified)&&current!=stock
@@ -34,7 +47,8 @@ internal class CapacityPreset(data:JSONObject,model:String?,profile:JSONObject=d
             (fastDropMv!=null||data.optString("batteryType").contains("silicon",ignoreCase=true))
         val (termMv,shutdownMv)=when{
             fastDropMv==null->if(low)2600 to 2500 else 2850 to 2750
-            else->maxOf(2500,fastDropMv-50) to maxOf(2400,fastDropMv-150)
+            low->maxOf(2500,fastDropMv-50) to maxOf(2400,fastDropMv-150)
+            else->maxOf(2700,fastDropMv-50) to maxOf(2600,fastDropMv-150)
         }
         val targets=linkedMapOf(
             "GAUGE_TERM_VOLTAGE" to termMv.takeIf{recommendDischargeVoltage},

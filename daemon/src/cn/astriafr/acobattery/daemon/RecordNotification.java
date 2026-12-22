@@ -289,8 +289,10 @@ final class RecordNotification {
         try(Cursor rows=db.rawQuery("SELECT s.x,s.interval_ms,s.power"+ELIGIBLE+" AND s.x>?3",
                 new String[]{Long.toString(session),Long.toString(end),Long.toString(from)})){
             while(rows.moveToNext()){
+                double watts=rows.getDouble(2);
+                if(!Core.includeInPowerAverage(watts,true))continue;
                 long duration=Math.min(rows.getLong(1),rows.getLong(0)-from);
-                wattMillis+=rows.getDouble(2)*duration;
+                wattMillis+=watts*duration;
                 millis+=duration;
             }
         }

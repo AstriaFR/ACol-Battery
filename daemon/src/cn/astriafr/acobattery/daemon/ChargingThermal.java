@@ -394,6 +394,25 @@ final class ChargingThermal {
 
     boolean managesCoolDown(){return enabled&&(temperatureControl||coolDownOnly);}
 
+    static boolean resettableField(String field){
+        return "originalMaxCurrent".equals(field)||"thirdPartyMaxCurrent".equals(field)
+            ||"originalVoltage".equals(field)||"thirdPartyVoltage".equals(field);
+    }
+
+    void resetField(String field)throws IOException{
+        synchronized(OplusVotes.class){
+            if(!resettableField(field))throw new IOException("充电加速设置无效。");
+            if(!enabled)throw new IOException("充电加速已关闭。");
+            // Keep unrelated settings under the same lock, even if the keypad stayed open.
+            if(field.endsWith("Voltage")&&voltageLocked())throw new IOException("实际开始加速后不可调整极限电压。");
+            configure(true,target,
+                "originalMaxCurrent".equals(field)?DEFAULT_ORIGINAL_MAX_CURRENT:null,
+                "thirdPartyMaxCurrent".equals(field)?DEFAULT_THIRD_PARTY_MAX_CURRENT:null,
+                "originalVoltage".equals(field)?original.defaultMv:null,
+                "thirdPartyVoltage".equals(field)?thirdParty.defaultMv:null);
+        }
+    }
+
     void reset()throws IOException{
         synchronized(OplusVotes.class){
             if(enabled)setEnabled(false);

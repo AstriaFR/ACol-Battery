@@ -74,8 +74,9 @@ private fun Front.drainSummary(layout:LinearLayout,stats:List<JSONObject>){
     layout.put(FrameLayout(app).apply{
         addView(ring,-1,-1);addView(center,-1,-1)
         setOnLongClickListener{
-            val ms=stats.sumOf{it.optLong("energyMs")}
-            usageTip(it,"总时长  "+rounded(stats.sumOf{it.optLong("ms")})+"\n总平均功耗  "+if(ms>0)(total*3600/ms).f(2)+" W" else "—")
+            val ms=stats.sumOf{it.optLong("avgMs",it.optLong("energyMs"))}
+            val mwh=stats.sumOf{it.optDouble("avgMwh",it.energy())}
+            usageTip(it,"总时长  "+rounded(stats.sumOf{it.optLong("ms")})+"\n总平均功耗  "+if(ms>0)(mwh*3600/ms).f(2)+" W" else "—")
             true
         }
     },size,size)

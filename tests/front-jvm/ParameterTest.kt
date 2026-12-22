@@ -4,6 +4,22 @@ import java.io.File
 import org.json.JSONArray
 import org.json.JSONObject
 
+private fun floatDecrement(){
+    val actual=JSONObject()
+    val setting=JSONObject()
+    val nodes=JSONObject().put("FV_DEC",actual).put("DEC_DELTA",setting)
+    fun green(factory:Int?,live:Int?,delta:Int?):Boolean{
+        actual.put("factoryMv",factory).put("effective",live)
+        setting.put("effective",delta)
+        return floatDecrementAdjusted(nodes)
+    }
+    check(!green(0,20,40)&&!green(20,20,40)&&!green(0,0,40))
+    check(green(20,0,40)&&green(40,20,40))
+    check(green(0,20,-20)&&!green(20,0,-20))
+    check(!green(40,0,10)&&!green(20,0,0)&&!green(0,20,0))
+    check(!green(null,0,40)&&!green(20,null,40)&&!green(20,0,null))
+}
+
 private fun capacityPreset(){
     fun state(node:JSONObject?,managed:Boolean=false)=ParameterFieldState(node,3500,false,managed)
     val live=JSONObject().put("effective",3000).put("forced",false)
@@ -46,6 +62,15 @@ private fun capacityPreset(){
         check(basedOnFastDrop.pending==mapOf("GAUGE_TERM_VOLTAGE" to 2950,"GAUGE_SHUTDOWN_VOLTAGE" to 2850))
         check(basedOnFastDrop.summary.startsWith("2950/2850/"))
     }
+    packet.put("highDesignCapacity",false)
+    for((mv,term,shutdown) in listOf(
+        Triple(2500,2700,2600),Triple(2749,2700,2600),Triple(2750,2700,2600),Triple(2751,2701,2601)
+    )){
+        val standard=preset(packet.put("fastDropSocMv",mv))
+        check(standard.summary.startsWith("$term/$shutdown/"))
+        check(standard.pending==mapOf("GAUGE_TERM_VOLTAGE" to term,"GAUGE_SHUTDOWN_VOLTAGE" to shutdown))
+    }
+    packet.put("highDesignCapacity",true)
     for((mv,term,shutdown) in listOf(
         Triple(2499,2500,2400),Triple(2500,2500,2400),Triple(2549,2500,2400),
         Triple(2550,2500,2400),Triple(2551,2501,2401),Triple(2699,2649,2549),
@@ -161,6 +186,7 @@ private fun coolingTables(file:File){
 }
 
 fun main(args:Array<String>){
+    floatDecrement()
     capacityPreset()
     coolingTables(File(args.single()))
 }
