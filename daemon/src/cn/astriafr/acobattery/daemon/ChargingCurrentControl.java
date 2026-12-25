@@ -2,11 +2,13 @@ package cn.astriafr.acobattery.daemon;
 
 /** Current regulation in protocol mA. Temperature is in tenths of a degree, voltage in cell mV. */
 final class ChargingCurrentControl {
-    static final int MIN_CURRENT=1000, MAX_CURRENT=15000, FINE_CURRENT_STEP=100;
+    static final int MIN_CURRENT=1000, MAX_CURRENT=15000, FINE_CURRENT_STEP=100, HIGH_SOC_START_CURRENT=800;
+    // Protocol-voltage feedback is finer than the stored configuration and thermal baseline.
+    static final int VOLTAGE_CURRENT_STEP=50;
     static final int INITIAL_SOC_MAX=95;
 
     enum Handoff {
-        NORMAL(95,92,"≤ 2.0 A"), WARM(98,95,"≤ 1.0 A");
+        NORMAL(94,90,"≤ 1.5 A"), WARM(96,92,"≤ 1.1 A");
 
         private final int originalPercent,thirdPartyPercent;
         final String currentLabel;
@@ -25,19 +27,20 @@ final class ChargingCurrentControl {
             return connected&&percentage<=100&&(percentage>=percent(thirdParty)||!accelerated&&percentage>INITIAL_SOC_MAX);
         }
 
-        boolean byVoltage(int requested){return requested<=(this==WARM?1000:2000);}
+        boolean byVoltage(int requested){return requested<=(this==WARM?1100:1500);}
     }
-    static final long POLL_MS=1000;
-    private static final long MAX_GAP_MS=3*POLL_MS, RISE_STALL_MS=15_000;
+    static final long POLL_MS=1000, MAX_GAP_MS=3*POLL_MS;
+    private static final long RISE_STALL_MS=20_000;
     private static final long VOLTAGE_CONTROL_MS=30_000, VOLTAGE_CLAMP_MS=10_000;
-    private static final int PRIMARY_START_CURRENT=2000, COLD_START_RISE=400, HIGH_SOC_RISE=200;
+    private static final int PRIMARY_START_CURRENT=1500, COLD_START_RISE=400, HIGH_SOC_RISE=200;
     private static final int HOT_CURRENT=2000, COOLING_CURRENT=3000;
-    private static final int MAX_STEPS=10;
+    private static final int MAX_TRIM_STEPS=10, MAX_RAISE_STEPS=15;
 
     // These belong to a physical charge, not to a particular fast-charge protocol.
     private ThermalSession session=new ThermalSession();
     private boolean voltageRaised;
     private long voltageLimitedSince=-1;
+    private StableVoltageControl stable;
 
     private final Signal battery=new Signal(30,10),shell=new Signal(30,10),voltage=new Signal(5,20);
     private VoltageLimits voltageLimits;
@@ -75,7 +78,7 @@ final class ChargingCurrentControl {
     }
 
     static final class VoltageLimits {
-        final int halfRiseMv,rampEndMv,targetMv,rapidMv,limitMv;
+        final int halfRiseMv,rampEndMv,targetMv,rapidMv,limitMv,protectionMv;
         final Stage stage;
         final boolean raised;
 
@@ -92,13 +95,35 @@ final class ChargingCurrentControl {
             targetMv=limitMv-profile.targetOffset;
             rapidMv=limitMv-profile.rapidOffset;
             this.limitMv=limitMv;
+            protectionMv=limitMv-5;
         }
 
-        boolean atLimit(double cellMv){return Double.isFinite(cellMv)&&cellMv>=limitMv;}
+        VoltageLimits(int limitMv,Stage stage,int halfRiseMv,int rampEndMv,int targetMv,int rapidMv,int protectionMv){
+            this.stage=stage;
+            this.limitMv=limitMv;
+            raised=false;
+            this.halfRiseMv=halfRiseMv;
+            this.rampEndMv=rampEndMv;
+            this.targetMv=targetMv;
+            this.rapidMv=rapidMv;
+            this.protectionMv=protectionMv;
+        }
+
+        boolean atLimit(double cellMv){return Double.isFinite(cellMv)&&cellMv>=protectionMv;}
+    }
+
+    boolean stableMode(){return stable!=null;}
+
+    void setStableMode(boolean enabled){
+        if(stableMode()==enabled)return;
+        stable=enabled?new StableVoltageControl():null;
+        roomSince=voltageLimitedSince=-1;
+        voltageRaised=false;
     }
 
     void reset(){
         forgetVote();
+        if(stable!=null)stable.reset();
         voltageLimitedSince=-1;
         clampUntil=-1;
         clampMa=0;
@@ -110,6 +135,7 @@ final class ChargingCurrentControl {
     }
 
     void forgetVote(){
+        if(stable!=null)stable.interrupt();
         voteSeenAt=-1;
         appliedOutput=0;
         appliedVoltageTrim=false;
@@ -117,9 +143,15 @@ final class ChargingCurrentControl {
     }
 
     private void endStartup(){
+        // Do not count the cold-start ramp as recovery headroom after the handover.
+        if(stable!=null&&startup!=Startup.OFF)roomSince=-1;
         startup=Startup.OFF;
         belowSince=-1;
         startupRamp=halfStartupRise=false;
+    }
+
+    private int startCurrent(Stage stage,boolean restarting){
+        return restarting||limitedRise?MIN_CURRENT:stage==Stage.HIGH_SOC?HIGH_SOC_START_CURRENT:PRIMARY_START_CURRENT;
     }
 
     // Raw charge-positive gauge mA, independent of both current display switches.
@@ -130,7 +162,9 @@ final class ChargingCurrentControl {
 
     private boolean waitingForCurrent(long now,boolean owned,double ma){
         if(startup==Startup.OFF)return false;
-        int percent=startup==Startup.WAITING?70:80;
+        boolean first=startup==Startup.WAITING;
+        int percent=first?75:85; // Both modes use the same current confirmation.
+
         if(owned&&appliedOutput>0&&ma*100>=appliedOutput*percent){
             belowSince=-1;
             return false;
@@ -156,12 +190,14 @@ final class ChargingCurrentControl {
 
     VoltageLimits observe(long now,Integer batteryTemp,Integer shellTemp,Integer cell,VoltageLimits limits,boolean thirdParty){
         if(observedAt>=0&&(now<observedAt||now-observedAt>MAX_GAP_MS)){
+            if(stable!=null)stable.interrupt();
             // Signal.observe discards stale trends. A gap must not bypass current confirmation.
             if(now<observedAt||startup==Startup.OFF&&clampUntil<0)reset();
             else roomSince=voltageLimitedSince=-1;
         }
         if(limits.stage==Stage.HIGH_SOC)voltageLimitedSince=-1;
-        if(voltageRaised&&limits.stage==Stage.PRIMARY&&!limits.raised)limits=new VoltageLimits(limits.limitMv,limits.stage,true);
+        if(stable!=null)limits=stable.observe(voltageLimits,limits,cell!=null);
+        else if(voltageRaised&&limits.stage==Stage.PRIMARY&&!limits.raised)limits=new VoltageLimits(limits.limitMv,limits.stage,true);
         // A different stage/adapter target must earn its own stable voltage headroom before rising.
         if(voltageLimits!=null&&voltageLimits.targetMv!=limits.targetMv)roomSince=-1;
         if(voltageLimits!=null&&voltageLimits.halfRiseMv!=limits.halfRiseMv)halfStartupRise=false;
@@ -181,6 +217,7 @@ final class ChargingCurrentControl {
 
     void resetConnection(){
         reset();
+        if(stable!=null)stable.resetConnection();
         voltageRaised=false;
         clearLimitedRise();
         session=new ThermalSession();
@@ -213,7 +250,7 @@ final class ChargingCurrentControl {
     private enum Band {
         OPEN(0,0), HOLD(0,0), FIXED(0,0),
         HOT(-100,8_000), PROBE(-200,6_000),
-        FORECAST(-100,12_000), TRIM(-100,8_000), RAISE(100,8_000);
+        FORECAST(-100,12_000), TRIM(-100,8_000), RAISE(100,12_000);
 
         final int step,interval;
         Band(int step,int interval){this.step=step;this.interval=interval;}
@@ -244,20 +281,20 @@ final class ChargingCurrentControl {
             // Fixed limits override the output, but only a measured drop can end a running probe.
             if(raw>=25)fixed=HOT_CURRENT;
             else if(fixed==HOT_CURRENT&&!firstFixed&&raw<=15)fixed=COOLING_CURRENT;
-            else if(fixed==COOLING_CURRENT&&!probing&&forecast<0&&raises<MAX_STEPS)fixed=0;
+            else if(fixed==COOLING_CURRENT&&!probing&&warm&&forecast<-5&&raises<MAX_RAISE_STEPS)fixed=0;
             if(fixed!=0)return Band.FIXED;
             if(raw>=15)return Band.HOT;
             if(probing)return Band.PROBE;
             if(forecast>=10)return Band.FORECAST;
-            if(forecast>=0&&trims<MAX_STEPS)return Band.TRIM;
-            if(raises<MAX_STEPS&&warm&&forecast<0)return Band.RAISE;
+            if(forecast>=0&&trims<MAX_TRIM_STEPS)return Band.TRIM;
+            if(raises<MAX_RAISE_STEPS&&warm&&forecast<-5)return Band.RAISE;
             return triggered?Band.HOLD:Band.OPEN;
         }
 
         ThermalPlan update(long now,double raw,double forecast,double ma,boolean startup,int maximum,int effective){
             Band next;
             boolean wasProbing=probing;
-            if(forecast>=5)warm=true;
+            if(forecast>=0)warm=true;
             if(startup){
                 if(!triggered){
                     // Remember even a brief crossing. Startup readings are not a useful baseline.
@@ -274,7 +311,7 @@ final class ChargingCurrentControl {
             band=next;
             // Keep the last unrestricted operating point if voltage cuts the
             // protocol current before temperature control has started.
-            int operating=Math.max(MIN_CURRENT,roundDown(Math.min(maximum,effective)));
+            int operating=Math.max(startup&&effective>=HIGH_SOC_START_CURRENT&&effective<MIN_CURRENT?HIGH_SOC_START_CURRENT:MIN_CURRENT,roundDown(Math.min(maximum,effective)));
             if(next==Band.OPEN){
                 reference=startup?0:Math.min(maximum,Math.max(reference,operating));
                 return ThermalPlan.OPEN;
@@ -314,11 +351,18 @@ final class ChargingCurrentControl {
             startup=Startup.RISING;
             belowSince=appliedAt;
         }
+        // Both profiles use the applied decision rather than exact target error or unchanged current.
+        boolean voltageControlled=plan.voltageLimited()&&voltage.known();
+        if(stable!=null){
+            VoltageLimits updated=stable.applied(voltageLimits,appliedAt,voltage.raw,voltageControlled&&!plan.initial,plan.clamped);
+            if(updated.targetMv!=voltageLimits.targetMv)roomSince=-1;
+            voltageLimits=updated;
+        }
         appliedOutput=plan.output;
         appliedVoltageTrim=plan.voltageAction==VoltageAction.TRIMMED;
         // Only count successful voltage-controlled intervals. The raised profile lasts until unplug.
         if(voltageLimits.raised)voltageRaised=true;
-        if(voltageLimits.stage!=Stage.PRIMARY||voltageRaised||!plan.voltageLimited()||!voltage.known())voltageLimitedSince=-1;
+        if(stable!=null||voltageLimits.stage!=Stage.PRIMARY||voltageRaised||!voltageControlled)voltageLimitedSince=-1;
         else if(voltageLimitedSince<0)voltageLimitedSince=appliedAt;
         ThermalPlan thermal=plan.thermal;
         session.limit=thermal.limit;
@@ -329,10 +373,12 @@ final class ChargingCurrentControl {
         if(thermal.band==Band.RAISE)session.raises++;
     }
 
-    private enum VoltageBand {
-        FAST_RISE(FINE_CURRENT_STEP,1), RISE(FINE_CURRENT_STEP,2), FINE_RISE(FINE_CURRENT_STEP,6),
-        HOLD(0,6), FINE_TRIM(-FINE_CURRENT_STEP,6), TRIM(-FINE_CURRENT_STEP,1),
-        RAPID(-600,1);
+    static final class VoltageBand {
+        // A one-second poll carries two quanta in the 100 mA/s bands; no faster wakeups.
+        static final VoltageBand FAST_RISE=new VoltageBand(2*VOLTAGE_CURRENT_STEP,1), RISE=new VoltageBand(VOLTAGE_CURRENT_STEP,1),
+            FINE_RISE=new VoltageBand(VOLTAGE_CURRENT_STEP,3), HOLD=new VoltageBand(0,3),
+            FINE_TRIM=new VoltageBand(-VOLTAGE_CURRENT_STEP,3), TRIM=new VoltageBand(-2*VOLTAGE_CURRENT_STEP,1),
+            RAPID=new VoltageBand(-400,1);
 
         final int step;
         final long interval;
@@ -345,6 +391,7 @@ final class ChargingCurrentControl {
 
     private VoltageBand voltageBand(){
         if(!voltage.known())return VoltageBand.HOLD;
+        if(stable!=null)return StableVoltageControl.band(voltageLimits,voltage.raw,voltage.forecast());
         // Measured voltage triggers rapid reduction. Use the forecast for normal feedback.
         if(voltage.raw>=voltageLimits.rapidMv)return VoltageBand.RAPID;
         int targetMv=voltageLimits.targetMv;
@@ -394,10 +441,12 @@ final class ChargingCurrentControl {
 
     Decision decide(long now,int target,int maximum,int effective,boolean owned,boolean restarting,Stage stage,double batteryMa,
                     boolean temperatureControl,Handoff handoff,int cells){
+        if(stable!=null&&(!owned||restarting))stable.interrupt();
         if(owned)voteSeenAt=now;
         boolean interrupted=!owned&&!restarting&&appliedOutput>0&&effective>=MIN_CURRENT;
         if(interrupted)effective=Math.min(effective,appliedOutput);
         boolean continuing=owned||interrupted&&voteSeenAt>=0&&now>=voteSeenAt&&now-voteSeenAt<=MAX_GAP_MS;
+        if(stable!=null&&!continuing&&!restarting&&!limitedRise&&clampUntil<0)voltageLimits=stable.prepareFirst(voltageLimits);
         double measured=Math.max(battery.raw,shell.raw);
         double forecast=Math.max(battery.forecast(),shell.forecast());
         if(temperatureControl&&(!battery.known()||!shell.known()))roomSince=-1;
@@ -414,6 +463,8 @@ final class ChargingCurrentControl {
             // Sample once per crossing. Never raise a lower live, configured or thermal limit.
             int cap=clampUntil<0?(int)(measuredMa*4/5):clampMa;
             cap=Math.min(cap,Math.min(maximum,effective));
+            if(stable!=null&&(!continuing||restarting))
+                cap=Math.min(cap,startCurrent(stage,restarting));
             if(appliedOutput>0)cap=Math.min(cap,appliedOutput);
             if(thermal.limit>0)cap=Math.min(cap,thermal.limit);
             if(cap<MIN_CURRENT){
@@ -435,7 +486,7 @@ final class ChargingCurrentControl {
                 forecast>=target&&continuing&&lastOutput>=Band.PROBE.floor(maximum)))startupRamp=false;
         int thermalBase=effective;
         if(startupRamp&&(!continuing||restarting))
-            thermalBase=restarting||limitedRise||stage==Stage.HIGH_SOC?MIN_CURRENT:PRIMARY_START_CURRENT;
+            thermalBase=startCurrent(stage,restarting);
         ThermalPlan thermal=temperatureControl?session.update(now,measured-target,forecast-target,batteryMa,startupRamp,maximum,thermalBase):ThermalPlan.OPEN;
         boolean initial=restarting||!continuing&&!(thermal.band==Band.FIXED&&session.firstFixed);
         if(initial)startup=Startup.WAITING;
@@ -444,7 +495,7 @@ final class ChargingCurrentControl {
         Decision plan=regulate(now,maximum,effective,continuing,interrupted,restarting,stage,thermal,cool,feedback,handoff,initial,waiting);
         // Check which limit actually won before switching. Reuse this sample's thermal decision
         // and commit just one current step, even on the boundary poll.
-        if(stage==Stage.PRIMARY&&plan.voltageLimited()&&voltageLimitedSince>=0&&now-voltageLimitedSince>=VOLTAGE_CONTROL_MS){
+        if(stable==null&&stage==Stage.PRIMARY&&plan.voltageLimited()&&voltageLimitedSince>=0&&now-voltageLimitedSince>=VOLTAGE_CONTROL_MS){
             voltageLimits=new VoltageLimits(voltageLimits.limitMv,stage,true);
             roomSince=-1;
             feedback=voltageBand();
@@ -462,6 +513,11 @@ final class ChargingCurrentControl {
     private Decision regulate(long now,int maximum,int effective,boolean continuing,boolean interrupted,boolean restarting,
                               Stage stage,ThermalPlan thermal,boolean cool,VoltageBand feedback,Handoff policy,
                               boolean initialVote,boolean waiting){
+        // After a confirmed handover, a falling voltage must not restart the cold-start ramp.
+        if(stable!=null&&startup==Startup.OFF&&feedback==VoltageBand.FAST_RISE)
+            feedback=cool&&thermal.band==Band.OPEN?VoltageBand.RISE:VoltageBand.FINE_RISE;
+        boolean coolRoom=thermal.band==Band.OPEN&&cool&&feedback==VoltageBand.FAST_RISE;
+        if(feedback==VoltageBand.FAST_RISE&&!coolRoom)feedback=VoltageBand.FINE_RISE;
         int cell=feedback.step;
         Band band=thermal.band;
         boolean highSoc=stage==Stage.HIGH_SOC;
@@ -474,20 +530,18 @@ final class ChargingCurrentControl {
         if(startup!=Startup.OFF&&voltage.raw>=voltageLimits.halfRiseMv)halfStartupRise=true;
         int startupStep=slowStartup?HIGH_SOC_RISE:COLD_START_RISE;
         if(halfStartupRise)startupStep/=2;
-        int reference=Math.max(MIN_CURRENT,roundDown(Math.min(effective,maximum)));
+        int reference=Math.max(continuing&&effective>=HIGH_SOC_START_CURRENT&&effective<MIN_CURRENT?HIGH_SOC_START_CURRENT:MIN_CURRENT,voltageRoundDown(Math.min(effective,maximum)));
         if(initialVote){
-            int initial=Math.min(maximum,slowStartup?MIN_CURRENT:PRIMARY_START_CURRENT);
+            int initial=Math.min(maximum,startCurrent(stage,restarting));
             reference=cell<=0||!free?Math.min(reference,initial):initial;
         }else if(holding){
             reference=Math.min(maximum,appliedOutput>0?appliedOutput:reference);
         }
-        boolean coolRoom=free&&cool&&feedback==VoltageBand.FAST_RISE;
         int demand=!restarting&&continuing&&lastDemand>0?Math.min(maximum,lastDemand):reference;
         boolean coldStarting=startup!=Startup.OFF&&coolRoom;
         if(cell<=0)roomSince=-1;
         else if(restarting||roomSince<0)roomSince=now;
-        long interval=feedback==VoltageBand.FAST_RISE&&!coolRoom?VoltageBand.FINE_RISE.interval:feedback.interval;
-        boolean due=restarting||lastStepAt<0||now-lastStepAt>=interval;
+        boolean due=restarting||lastStepAt<0||now-lastStepAt>=feedback.interval;
         boolean canRise=!holding&&cell>0&&due&&now-roomSince>=3*POLL_MS;
         boolean coldStepDue=!holding&&now-lastStepAt>=startupIntervalMs;
 
@@ -500,9 +554,9 @@ final class ChargingCurrentControl {
             // A low adapter or protection vote can keep actual protocol current below our request.
             // Reduce from the lower operating point, so the first reduction reaches the driver.
             demand=Math.min(demand,reference);
-            // Retain the voltage controller's request before the driver's 1 A floor.
+            // Retain the voltage request before the usual 1 A floor; never raise our lower start vote on a cut.
             voltageRequest=due?demand+cell:demand;
-            demand=Math.max(MIN_CURRENT,voltageRequest);
+            demand=Math.max(Math.min(MIN_CURRENT,reference),voltageRequest);
         }else if(cell==0)demand=Math.min(demand,reference);
         else if(canRise)demand=Math.min(maximum,Math.max(demand,reference+cell));
 
@@ -520,7 +574,7 @@ final class ChargingCurrentControl {
                     if(coldStepDue)output=Math.min(maximum,reference+startupStep);
                     else output=reference;
                 }else if(thermalResume||session.limit>0&&reference>=session.limit){
-                    output=thermal.limit;
+                    if(stable==null||thermal.limit<=reference)output=thermal.limit;
                 }
             }
             voltageLimited=cell<=0&&(output<thermal.limit||voltageRequest<MIN_CURRENT);
@@ -528,7 +582,7 @@ final class ChargingCurrentControl {
         }
         if(interrupted){
             // A missing effective vote is never permission to raise the current.
-            demand=output=Math.min(output,roundDown(effective));
+            demand=output=Math.min(output,voltageRoundDown(effective));
         }
         String status;
         if(voltageLimited)status="电压限流";
@@ -547,7 +601,8 @@ final class ChargingCurrentControl {
         return new Decision(demand,output,status,handoff,thermal,initialVote,action,false);
     }
 
-    static int roundDown(int current){return current/FINE_CURRENT_STEP*FINE_CURRENT_STEP;}
+    private static int voltageRoundDown(int current){return current/VOLTAGE_CURRENT_STEP*VOLTAGE_CURRENT_STEP;}
+    private static int roundDown(int current){return current/FINE_CURRENT_STEP*FINE_CURRENT_STEP;}
 
     /** Time-based low pass and positive trend. Raw readings always take precedence when hotter/higher. */
     private static final class Signal {

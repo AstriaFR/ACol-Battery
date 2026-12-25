@@ -118,8 +118,14 @@ private fun capacityPreset(){
     check(withReserve.summary=="—/—/40/4508/1"&&withReserve.pending==otherOnly+mapOf(reserveKey to 1))
     reserve.put("display","1")
     check(preset(packet).summary.endsWith("/1")&&reserveKey !in preset(packet).pending)
-    reserve.put("display","3,0").put("editable",false)
+    // A bs profile reports the first field of 3,0 for display only.
+    reserve.put("display","3").put("editable",false)
     check(preset(packet).summary=="—/—/40/4508"&&reserveKey !in preset(packet).pending)
+    val bsWrites=mutableListOf<String>()
+    check(submitPreset("PLQ110"){command->
+        if(command=="oplus_votes 1")packet else {bsWrites+=command;JSONObject()}
+    }==null)
+    check(bsWrites.isNotEmpty()&&bsWrites.none{it.startsWith("set_reserve_soc")})
     check(reserveSocAdjusted("1",3)&&reserveSocAdjusted("3",1))
     check(!reserveSocAdjusted("3",3)&&!reserveSocAdjusted("1",-1))
     check(reserveSocAdjusted("0",3,true)&&!reserveSocAdjusted("0",-1,true))

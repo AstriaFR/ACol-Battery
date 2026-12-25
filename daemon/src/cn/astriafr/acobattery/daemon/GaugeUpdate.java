@@ -16,6 +16,7 @@ final class GaugeUpdate {
     private final Path active,value;
     private final File journal;
     private final String boot;
+    private boolean charging;
 
     GaugeUpdate(File data,String boot){this(VOTE.directory,new File(data,"gauge-update.state"),boot);}
 
@@ -36,29 +37,46 @@ final class GaugeUpdate {
     private static final class Change {
         final State original;
         final long interval;
-        final boolean driverDefault;
-        Change(State original,long interval,boolean driverDefault){this.original=original;this.interval=interval;this.driverDefault=driverDefault;}
+        final boolean driverDefault,temporary;
+        Change(State original,long interval,boolean driverDefault){this(original,interval,driverDefault,false);}
+        Change(State original,long interval,boolean driverDefault,boolean temporary){
+            this.original=original;this.interval=interval;this.driverDefault=driverDefault;this.temporary=temporary;
+        }
     }
 
     void apply(long intervalMs){
-        if(boot.isEmpty())return;
         synchronized(VOTE){
-            try {
-                State before=readAfterRecovery();
-                if(before.matches(true,intervalMs))return;
-                Change change=new Change(before,intervalMs,false);
-                // Save the pre-write state before either proc node can change.
-                writeJournal(change);
-                try {
-                    if(before.value!=intervalMs)write(value,intervalMs);
-                    setActive(true,intervalMs);
-                }catch(IOException|RuntimeException ignored){
-                    restore(change,read());
-                    return;
-                }
-                Files.deleteIfExists(journal.toPath());
-            }catch(IOException|RuntimeException ignored){}
+            if(!charging)applyInterval(intervalMs,false);
         }
+    }
+
+    // Attempt once per charging session, independent of monitor and recording settings.
+    void charging(boolean active){
+        synchronized(VOTE){
+            if(charging==active||boot.isEmpty())return;
+            charging=active;
+            if(active)applyInterval(1000,true);
+            else recoverPending();
+        }
+    }
+
+    private void applyInterval(long intervalMs,boolean temporary){
+        if(boot.isEmpty())return;
+        try {
+            State before=readAfterRecovery();
+            if(before.matches(true,intervalMs))return;
+            Change change=new Change(before,intervalMs,false,temporary);
+            // Save the pre-write state before either proc node can change.
+            writeJournal(change);
+            try {
+                if(before.value!=intervalMs)write(value,intervalMs);
+                setActive(true,intervalMs);
+            }catch(IOException|RuntimeException ignored){
+                restore(change,read());
+                return;
+            }
+            if(!temporary)Files.deleteIfExists(journal.toPath());
+        }catch(IOException|RuntimeException ignored){}
     }
 
     void applyManually(Integer interval,ManualWrite write)throws IOException {
@@ -99,6 +117,8 @@ final class GaugeUpdate {
     }
 
     private void completePending(Change change,State current)throws IOException {
+        // Temporary votes must be rolled back on unplug, restart or a new manual setting.
+        if(change.temporary){restore(change,current);return;}
         if(current.value==change.interval&&(change.driverDefault||current.active)){
             // Matching proc fields do not guarantee that the driver callback ran.
             setActive(!change.driverDefault,change.interval);
@@ -128,7 +148,8 @@ final class GaugeUpdate {
         Path destination=journal.toPath();
         Path temporary=destination.resolveSibling(journal.getName()+".next");
         State original=change.original;
-        String text=boot+" "+(original.active?1:0)+" "+original.value+" "+change.interval+(change.driverDefault?" default":"");
+        String text=boot+" "+(original.active?1:0)+" "+original.value+" "+change.interval+
+            (change.temporary?" charging":change.driverDefault?" default":"");
         Files.write(temporary,text.getBytes(StandardCharsets.UTF_8));
         Files.move(temporary,destination,StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);
     }
@@ -142,8 +163,9 @@ final class GaugeUpdate {
             return null;
         }
         boolean driverDefault=fields.length==5&&fields[4].equals("default");
-        if(fields.length!=4&&!driverDefault)throw new IOException();
-        return new Change(parseState(fields[1],fields[2]),parseValue(fields[3]),driverDefault);
+        boolean temporary=fields.length==5&&fields[4].equals("charging");
+        if(fields.length!=4&&!driverDefault&&!temporary)throw new IOException();
+        return new Change(parseState(fields[1],fields[2]),parseValue(fields[3]),driverDefault,temporary);
     }
 
     private State read()throws IOException {

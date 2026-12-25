@@ -9,7 +9,6 @@ import subprocess
 import sys
 import xml.etree.ElementTree as ET
 import zipfile
-from font_checks import validate_home_fonts
 
 app=Path(__file__).resolve().parents[1]
 parser=argparse.ArgumentParser(description=__doc__)
@@ -58,7 +57,6 @@ try:
     if not re.fullmatch(r'[0-9A-Za-z][0-9A-Za-z._-]*',version):raise ValueError('Invalid manifest versionName')
     signing_password=password.read_text(encoding='utf-8-sig').strip()
     if not signing_password:raise ValueError('Signing password file is empty')
-    validate_home_fonts(app/'src/main/assets/branding')
 except (OSError,ValueError,ET.ParseError) as error:parser.error(str(error))
 if args.check:
     print('Configuration check passed; manifest version: '+version)

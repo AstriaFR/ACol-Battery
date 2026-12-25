@@ -53,6 +53,61 @@ public final class GaugeUpdateTest {
         state(active,value,"0","2000");
     }
 
+    static void chargingInterval(Path dir,Path active,Path value,Path journal)throws Exception{
+        GaugeUpdate gauge=new GaugeUpdate(dir,journal.toFile(),"boot-a");
+        Files.writeString(active,"0");Files.writeString(value,"5000");
+        gauge.charging(false);
+        state(active,value,"0","5000");
+        gauge.charging(true);
+        state(active,value,"1","1000");
+        check(Files.exists(journal),"Keep the original interval until charging stops");
+        FileTime stamp=FileTime.fromMillis(1000);
+        Files.setLastModifiedTime(active,stamp);
+        gauge.charging(true);
+        gauge.apply(500);
+        state(active,value,"1","1000");
+        check(Files.getLastModifiedTime(active).equals(stamp),"No repeated activation on each poll");
+        gauge.charging(false);
+        state(active,value,"0","5000");
+        check(!Files.exists(journal),"Unplug releases the temporary vote");
+
+        gauge.apply(2500);
+        gauge.charging(true);
+        state(active,value,"1","1000");
+        gauge.charging(false);
+        state(active,value,"1","2500");
+        gauge.charging(true);
+        new GaugeUpdate(dir,journal.toFile(),"boot-a").recoverPending();
+        state(active,value,"1","2500");
+        gauge.charging(false);
+
+        gauge.charging(true);
+        Files.writeString(value,"3000");
+        gauge.charging(false);
+        state(active,value,"1","3000");
+        gauge.charging(true);
+        gauge.applyManually(1500,()->Files.writeString(value,"1500"));
+        gauge.charging(true);
+        gauge.charging(false);
+        state(active,value,"1","1500");
+        gauge.apply(1000);
+        gauge.charging(true);
+        check(!Files.exists(journal),"An existing 1 s override is not owned");
+        gauge.charging(false);
+        state(active,value,"1","1000");
+
+        Files.delete(value);
+        gauge.charging(true);
+        Files.writeString(value,"4000");
+        gauge.charging(true);
+        state(active,value,"1","4000");
+        gauge.charging(false);
+        gauge.charging(true);
+        state(active,value,"1","1000");
+        gauge.charging(false);
+        state(active,value,"1","4000");
+    }
+
     public static void main(String[] args)throws Exception{
         Path dir=Files.createTempDirectory("acol-gauge-update-");
         Path active=dir.resolve("force_active"),value=dir.resolve("force_val"),journal=dir.resolve("gauge-update.state");
@@ -148,6 +203,7 @@ public final class GaugeUpdateTest {
                 check(!Files.exists(journal),"Retry must release forcing");
             }
             manualInterruption(dir,active,value,journal);
+            chargingInterval(dir,active,value,journal);
         }finally{
             Files.deleteIfExists(dir.resolve("gauge-update.state.next"));
             Files.deleteIfExists(journal);

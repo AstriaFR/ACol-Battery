@@ -221,18 +221,13 @@ final class ChargingFloatVoltage {
     boolean owned(){return original!=null;}
 
     void observe(long now,Map<String,String> log,Handoff policy){
-        String status=log.get("prop_status");
-        if(!"1".equals(status)&&!"2".equals(status)&&!"3".equals(status)&&!"4".equals(status)){
-            String supply=BatteryService.read(BatteryService.PS+"battery/status");
-            if("Charging".equals(supply))status="1";
-            else if("Full".equals(supply))status="4";
-            else if("Discharging".equals(supply))status="2";
-            else if("Not charging".equals(supply))status="3";
-        }
-        boolean ended="1".equals(log.get("batt_full"))||"4".equals(status)||"2".equals(status)||"3".equals(status);
-        if(ended){reset();return;}
+        observeCharging(now,ChargingLog.isCharging(log),policy);
+    }
+
+    void observeCharging(long now,Boolean charging,Handoff policy){
+        if(Boolean.FALSE.equals(charging)){reset();return;}
         if(stopped||restoring){if(owned())restore();return;}
-        if(!"1".equals(status)||policy!=Handoff.WARM){
+        if(!Boolean.TRUE.equals(charging)||policy!=Handoff.WARM){
             next=0;
             restore();
             return;

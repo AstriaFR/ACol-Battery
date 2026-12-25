@@ -393,7 +393,7 @@ final class DaemonServer {
                 o.put("fastDropSocMv",readFastDropSocVoltage(batteryType));
                 o.put("reserveSocStock",ReserveSoc.stock());
             }
-            o.put("reserveSoc",host.advancedRestore.reserveSnapshot());
+            o.put("reserveSoc",host.advancedRestore.reserveSnapshot(batteryType,enteringSettings));
             o.put("currentTempRegion",displayRegion.currentLabel());
             o.put("nodes",nodes).put("highDesignCapacity", host.battery.usesLowVoltageProfile())
                 .put("batteryType", optionalText(batteryType))
@@ -411,10 +411,11 @@ final class DaemonServer {
                 host.chargingAcceleration.resetField(p.optString(1));
                 return o.put("chargeThermal",host.chargingAcceleration.snapshot(false));
             }
-            if(count==2&&"temperature".equals(p.optString(0))){
+            if(count==2&&("temperature".equals(p.optString(0))||"stable".equals(p.optString(0)))){
                 String value=p.optString(1);
-                if(host.stopping||!value.matches("[01]"))throw new IOException("额外温控参数无效。");
-                host.chargingAcceleration.setTemperatureControl("1".equals(value));
+                if(host.stopping||!value.matches("[01]"))throw new IOException("充电加速设置无效。");
+                if("stable".equals(p.optString(0)))host.chargingAcceleration.setStableMode("1".equals(value));
+                else host.chargingAcceleration.setTemperatureControl("1".equals(value));
                 return o.put("chargeThermal",host.chargingAcceleration.snapshot(false));
             }
             String enabled=p.optString(0),target=p.optString(1),originalMaxCurrent=p.optString(2),thirdPartyMaxCurrent=p.optString(3);

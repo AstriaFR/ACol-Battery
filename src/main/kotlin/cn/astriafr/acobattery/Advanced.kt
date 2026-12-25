@@ -108,6 +108,7 @@ internal fun Front.advanced(data:JSONObject){
     val ufcs=ufcsDisabled(nodes)
     val enabled=thermal.optBoolean("enabled")
     val temperatureControl=thermal.optBoolean("temperatureControl",true)
+    val stableMode=thermal.optBoolean("stableMode")
     val managesCoolDown=thermal.optBoolean("managesCoolDown",enabled&&temperatureControl)
     val available=thermal.optBoolean("available")
     val startIssue=thermal.optString("startIssue")
@@ -322,6 +323,10 @@ internal fun Front.advanced(data:JSONObject){
             }
             if(!thermal.isNull("originalVoltage") || !thermal.isNull("thirdPartyVoltage")){
                 label("设置过高时充电会中断",11,muted,gap=-7)
+                if(thermal.has("stableMode")){
+                    toggle("稳定模式",stableMode){write("set_charge_thermal stable "+it.bit)}
+                    label("默认下出现问题可尝试开启",11,muted)
+                }
             }
         }
         field("COOL_DOWN")
@@ -364,7 +369,7 @@ internal fun Front.advanced(data:JSONObject){
             if(fresh.optBoolean("advancedAutoRestore")!=data.optBoolean("advancedAutoRestore")||
                 reserveEditable!=initialReserveEditable||t.optBoolean("managesCoolDown",enabled&&temperatureControl)!=managesCoolDown||
                 t.optString("startIssue")!=startIssue||fresh.str("batteryType")!=data.str("batteryType")||floatChanged||voltageChanged||pdState(fresh)!=pd||ufcsDisabled(updatedNodes)!=ufcs||
-                t.optBoolean("temperatureControl",true)!=temperatureControl||t.optBoolean("enabled")!=enabled||t.optBoolean("targetLocked")!=thermal.optBoolean("targetLocked")||t.optBoolean("voltageLocked")!=thermal.optBoolean("voltageLocked")||t.optBoolean("available")!=available)reload()
+                t.optBoolean("stableMode")!=stableMode||t.optBoolean("temperatureControl",true)!=temperatureControl||t.optBoolean("enabled")!=enabled||t.optBoolean("targetLocked")!=thermal.optBoolean("targetLocked")||t.optBoolean("voltageLocked")!=thermal.optBoolean("voltageLocked")||t.optBoolean("available")!=available)reload()
             else {
                 paintPreset(fresh)
                 paintMode(updatedNodes)

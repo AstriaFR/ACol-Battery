@@ -23,6 +23,7 @@ final class ChargingThermal {
     static final String ACTION="set_charge_thermal";
     static final String KEY="charge_thermal_v1";
     private static final String TEMPERATURE_CONTROL_KEY="charge_extra_temperature_v1";
+    private static final String STABLE_MODE_KEY="charge_stable_voltage_v1";
     static final String PAUSE_KEY="charge_thermal_pause_v1";
     static final String CURRENT_KEY="charge_thermal_current_v1";
     static final String VOLTAGE_PAUSE_KEY="charge_voltage_pause_v1";
@@ -31,7 +32,7 @@ final class ChargingThermal {
     static final int DEFAULT_ORIGINAL_MAX_CURRENT=8000, DEFAULT_THIRD_PARTY_MAX_CURRENT=5000;
     private static final int MIN_CONFIGURED_CURRENT=3000, MAX_ORIGINAL_CURRENT=12000, MAX_THIRD_PARTY_CURRENT=7000;
     private static final Path UFCS_TREE=Paths.get("/sys/firmware/devicetree/base/soc/oplus,ufcs_charge");
-    private static final int HIGH_SOC_PERCENT=80;
+    static final int HIGH_SOC_PERCENT=75;
     private static final int FIVE_VOLT_INPUT_LIMIT_MV=5400;
     private static final Path THERMAL_ZONES=Paths.get("/sys/class/thermal");
     private static final long IDLE_POLL=15_000, STANDBY_POLL=60_000;
@@ -47,6 +48,7 @@ final class ChargingThermal {
     private final ChargingCurrentOverride currentOverride;
     private final ChargingForceLease forceLease;
     private final ChargingFloatVoltage floatVoltage;
+    private final GaugeUpdate gaugeUpdate;
     private final ChargingTemperatureRegion temperatureRegion=new ChargingTemperatureRegion();
     private volatile long next=Long.MAX_VALUE;
     private volatile boolean standby;
@@ -78,15 +80,16 @@ final class ChargingThermal {
     private final BooleanSupplier halveDisplayCurrent;
     private String status="";
 
-    ChargingThermal(Main host){
-        this(host.db,host.data,host.boot,host::wakeCollector,()->(host.capabilities&Main.CAP_WAKE_ALARM)!=0,host.ctx,host.cellProfile::halveCharging);
+    ChargingThermal(Main host,GaugeUpdate gaugeUpdate){
+        this(host.db,host.data,host.boot,host::wakeCollector,()->(host.capabilities&Main.CAP_WAKE_ALARM)!=0,host.ctx,host.cellProfile::halveCharging,gaugeUpdate);
     }
 
-    ChargingThermal(SQLiteDatabase db,File data,String boot,Runnable wake){
-        this(db,data,boot,wake,()->false,null,()->false);
+    ChargingThermal(SQLiteDatabase db,File data,String boot,Runnable wake,GaugeUpdate gaugeUpdate){
+        this(db,data,boot,wake,()->false,null,()->false,gaugeUpdate);
     }
 
-    private ChargingThermal(SQLiteDatabase db,File data,String boot,Runnable wake,BooleanSupplier wakeAlarm,android.content.Context context,BooleanSupplier halveDisplayCurrent){
+    private ChargingThermal(SQLiteDatabase db,File data,String boot,Runnable wake,BooleanSupplier wakeAlarm,android.content.Context context,BooleanSupplier halveDisplayCurrent,GaugeUpdate gaugeUpdate){
+        this.gaugeUpdate=gaugeUpdate;
         this.halveDisplayCurrent=halveDisplayCurrent;
         this.context=context;
         this.db=db;this.boot=boot;this.wake=wake;this.wakeAlarm=wakeAlarm;
@@ -98,6 +101,7 @@ final class ChargingThermal {
         coolDown=new ChargingCoolDown(boot,coolDownOwner,value->saveOverride(ChargingCoolDown.KEY,value));
         currentOverride=new ChargingCurrentOverride(boot,protocolOwner,value->saveOverride(ChargingCurrentOverride.KEY,value));
         temperatureControl=!"0".equals(RecordStore.runtimeValue(db,TEMPERATURE_CONTROL_KEY));
+        currentControl.setStableMode("1".equals(RecordStore.runtimeValue(db,STABLE_MODE_KEY)));
         refreshVoltages();
         String[] voltageState=voltagePauseOwner.split(":",-1);
         if(Core.sameBoot(voltageState[0],boot)){
@@ -250,14 +254,14 @@ final class ChargingThermal {
             String unavailable=availabilityIssue(now,profile,log);
             if(enabled&&!wired&&unavailable.isEmpty()&&now-metricsAt>=POLL_MS)readMetrics(now,profile,log);
             return putReadings(new JSONObject().put("enabled",enabled).put("temperatureControl",temperatureControl).put("target",target).put("originalMaxCurrent",originalMaxCurrent)
-                .put("thirdPartyMaxCurrent",thirdPartyMaxCurrent)
+                .put("thirdPartyMaxCurrent",thirdPartyMaxCurrent).put("stableMode",currentControl.stableMode())
                 .put("originalVoltage",original.resolve(originalPreference)).put("originalVoltageMax",original.max)
                 .put("originalVoltageDefault",original.defaultMv)
                 .put("thirdPartyVoltage",thirdParty.resolve(thirdPartyPreference)).put("thirdPartyVoltageMax",thirdParty.max)
                 .put("thirdPartyVoltageDefault",thirdParty.defaultMv)
                 .put("voltageLocked",voltageLocked()).put("targetLocked",targetLocked())
                 .put("floatVoltageOwned",floatVoltage.owned())
-                .put("configured",enabled||!temperatureControl||target!=DEFAULT_TARGET||originalMaxCurrent!=DEFAULT_ORIGINAL_MAX_CURRENT||thirdPartyMaxCurrent!=DEFAULT_THIRD_PARTY_MAX_CURRENT||originalPreference!=0||thirdPartyPreference!=0)
+                .put("configured",enabled||!temperatureControl||currentControl.stableMode()||target!=DEFAULT_TARGET||originalMaxCurrent!=DEFAULT_ORIGINAL_MAX_CURRENT||thirdPartyMaxCurrent!=DEFAULT_THIRD_PARTY_MAX_CURRENT||originalPreference!=0||thirdPartyPreference!=0)
                 .put("available",unavailable.isEmpty()).put("unavailableReason",unavailable)
                 .put("startIssue",!enabled&&unavailable.isEmpty()?startIssue(BatteryService.online(context),log):"")
                 .put("coolDownStatus",coolDown.status())
@@ -351,6 +355,7 @@ final class ChargingThermal {
                 status=syncCoolDown();
                 readMetrics(now,compatibility(now,false),BatteryService.readBatteryLog());
             },()->{
+                gaugeUpdate.charging(false);
                 resetConnection();
                 if(hasOwnedState())forceLease.restoreJournal();
                 clearDisabledState();
@@ -394,6 +399,17 @@ final class ChargingThermal {
 
     boolean managesCoolDown(){return enabled&&(temperatureControl||coolDownOnly);}
 
+    void setStableMode(boolean value)throws IOException{
+        synchronized(OplusVotes.class){
+            if(closed)throw new IOException("后台正在关闭。");
+            if(currentControl.stableMode()==value)return;
+            save(STABLE_MODE_KEY,value?"1":"0");
+            currentControl.setStableMode(value);
+            targetCellMv=null;
+            if(enabled){next=0;wake.run();}
+        }
+    }
+
     static boolean resettableField(String field){
         return "originalMaxCurrent".equals(field)||"thirdPartyMaxCurrent".equals(field)
             ||"originalVoltage".equals(field)||"thirdPartyVoltage".equals(field);
@@ -419,6 +435,7 @@ final class ChargingThermal {
             refreshVoltages();
             configure(false,DEFAULT_TARGET,DEFAULT_ORIGINAL_MAX_CURRENT,DEFAULT_THIRD_PARTY_MAX_CURRENT,original.defaultMv,thirdParty.defaultMv);
             setTemperatureControl(true);
+            setStableMode(false);
             if(hasOwnedState())throw new IOException("充电加速的覆盖尚未完全解除。");
         }
     }
@@ -508,11 +525,14 @@ final class ChargingThermal {
             try{
                 // Even when compatibility or vote recovery fails, unplug must
                 // invalidate the previous connection's one-second alarm.
-                Boolean usb=null,connected=null;
+                Boolean usb=null,connected=null,charging=null;
                 if(enabled){
                     if(log==null)log=BatteryService.readBatteryLog();
                     usb=usbOnline();
                     connected=observeConnection(usb,log);
+                    if(wired)charging=ChargingLog.isCharging(log);
+                    if(Boolean.FALSE.equals(connected)||Boolean.FALSE.equals(charging))gaugeUpdate.charging(false);
+                    else if(Boolean.TRUE.equals(connected)&&Boolean.TRUE.equals(charging))gaugeUpdate.charging(true);
                 }
                 forceLease.restoreJournal();
                 if(enabled){
@@ -526,7 +546,7 @@ final class ChargingThermal {
                     Handoff handoff=regulated?temperatureRegion.policy(now,hot):null;
                     if(forceLease.available()){
                         if(!regulated)floatVoltage.reset();
-                        else floatVoltage.observe(now,log,handoff);
+                        else floatVoltage.observeCharging(now,charging,handoff);
                     }
                     String unavailable=ready?profile.issue:availabilityIssue(now,profile,log);
                     ready=unavailable.isEmpty();
@@ -571,6 +591,7 @@ final class ChargingThermal {
         synchronized(OplusVotes.class){
             if(closed)return;
             closed=true;next=Long.MAX_VALUE;
+            gaugeUpdate.charging(false);
             // Carry a voltage stop through a same-boot daemon handoff.
             boolean keepPause=stopReason==null||"framework_restarted".equals(stopReason)||
                 (voltageResumeMv>0||voltageRestart)&&"service_updated".equals(stopReason);

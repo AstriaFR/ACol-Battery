@@ -15,16 +15,59 @@ import java.nio.file.StandardOpenOption;
 import org.json.JSONException;
 import org.json.JSONObject;
 
-/** Runtime driver reserve separate from votables; the device tree is only read for defaults. */
+/** Runtime driver reserve separate from votables. */
 final class ReserveSoc {
     static final String ACTION="set_reserve_soc";
     static final Path NODE=Paths.get("/proc/charger/reserve_soc_debug");
+    private static final Path[] COMM_ROOTS={Paths.get("/proc/device-tree/soc/oplus,comm"),
+        Paths.get("/sys/firmware/devicetree/base/soc/oplus,comm")};
     private final Path path;
+    private final Path[] roots;
+    private String checkedType;
+    private boolean bsManaged;
     private boolean verifiedZero;
 
-    ReserveSoc(Path path){this.path=path;}
+    ReserveSoc(Path path,Path... roots){
+        this.path=path;
+        this.roots=roots.length==0?COMM_ROOTS:roots;
+    }
+
+    private static Path profile(Path root,String type){
+        if(type!=null&&type.matches("[a-zA-Z0-9_-]+")){
+            Path specific=root.resolve(type);
+            if(Files.isDirectory(specific))return specific;
+        }
+        return root;
+    }
+
+    static boolean usesBs(String type,Path... roots){
+        for(Path root:roots)try{
+            Path property=profile(root,type).resolve("oplus_spec,smooth_strategy_name");
+            // Device-tree strings include a trailing NUL.
+            String name=new String(Files.readAllBytes(property),StandardCharsets.US_ASCII).trim();
+            if(!name.isEmpty())return "bs".equals(name);
+        }catch(IOException|SecurityException ignored){/* Try the other device-tree mount. */}
+        return false;
+    }
+
+    // The bs driver's proc read reports strategy metadata, but writes change an unrelated setting.
+    boolean refreshStrategy(){
+        return checkStrategy(BatteryService.readBatteryType(),true);
+    }
+
+    private boolean checkStrategy(String type,boolean refresh){
+        // Keep a confirmed strategy if the battery type is temporarily unreadable.
+        if(bsManaged&&(type==null||type.isEmpty()||type.equals(checkedType)))return true;
+        if(refresh||checkedType==null||!checkedType.equals(type)){
+            bsManaged=usesBs(type,roots);
+            checkedType=type;
+        }
+        if(bsManaged)verifiedZero=false;
+        return bsManaged;
+    }
 
     boolean verifiedZero(){return verifiedZero;}
+    boolean bsManaged(){return bsManaged;}
     void restoreVerifiedZero(){verifiedZero=true;}
 
     private String read() throws IOException {
@@ -51,19 +94,22 @@ final class ReserveSoc {
         return first=='0'?verifiedZero:first>='1'&&first<='5';
     }
 
-    JSONObject snapshot() throws JSONException {
+    JSONObject snapshot() throws JSONException {return snapshot(BatteryService.readBatteryType(),true);}
+
+    JSONObject snapshot(String type,boolean refresh) throws JSONException {
         JSONObject out=new JSONObject();
         try{
             String pair=read();
+            boolean managed=checkStrategy(type,refresh);
             return out.put("display",pair.substring(0,1))
-                .put("editable",editable(pair)&&Files.isWritable(path))
+                .put("editable",!managed&&editable(pair)&&Files.isWritable(path))
                 .put("zeroVerified",verifiedZero);
         }catch(IOException|SecurityException unavailable){return out.put("editable",false);}
     }
 
     private String editablePair()throws IOException {
         String current=read();
-        if(!editable(current))throw new IOException("当前策略不支持设置预留电量");
+        if(refreshStrategy()||!editable(current))throw new IOException("当前策略不支持设置预留电量");
         return current;
     }
 
@@ -81,7 +127,7 @@ final class ReserveSoc {
     void restoreLegacySecond(String legacyTarget,String original)throws IOException {
         String before=read();
         // Only undo a second argument left by the old n,n writer. Keep the live first value.
-        if(!editable(before)||before.charAt(2)!=legacyTarget.charAt(0))return;
+        if(refreshStrategy()||!editable(before)||before.charAt(2)!=legacyTarget.charAt(0))return;
         Integer stock=stock(true);
         String fallback=stock!=null?stock.toString():original;
         if(fallback==null||fallback.equals(legacyTarget))return;
@@ -108,8 +154,7 @@ final class ReserveSoc {
     static Integer stock(){return stock(false);}
 
     private static Integer stock(boolean second){
-        return stockValue(second,BatteryService.readBatteryType(),Paths.get("/proc/device-tree/soc/oplus,comm"),
-            Paths.get("/sys/firmware/devicetree/base/soc/oplus,comm"));
+        return stockValue(second,BatteryService.readBatteryType(),COMM_ROOTS);
     }
 
     static Integer stock(String batteryType,Path... roots){
@@ -118,10 +163,8 @@ final class ReserveSoc {
 
     static Integer stockValue(boolean second,String batteryType,Path... roots){
         String property=second?"oplus,reserve_dis_soc":"oplus,reserve_chg_soc";
-        boolean named=batteryType!=null&&batteryType.matches("[a-zA-Z0-9_-]+");
         for(Path root:roots)try{
-            Path specific=named?root.resolve(batteryType):root;
-            Path node=Files.isDirectory(specific)?specific:root;
+            Path node=profile(root,batteryType);
             try(DataInputStream source=new DataInputStream(Files.newInputStream(node.resolve(property)))){
                 int value=source.readInt();
                 if(value>=(second?0:1)&&value<=5&&source.read()==-1)return value;

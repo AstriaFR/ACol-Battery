@@ -43,8 +43,8 @@ final class ChargingTemperatureRegion {
             Integer region=readRegion();
             if(region!=null)live=layout.policy(region);
         }
-        // Cache only the driver region. Recheck the hotter sensor on every control sample.
-        return live==Handoff.WARM?Handoff.WARM:Handoff.at(hot);
+        // A verified driver region takes precedence. Use measured temperature only as a fallback.
+        return live!=null?live:Handoff.at(hot);
     }
 
     private Integer readRegion(){

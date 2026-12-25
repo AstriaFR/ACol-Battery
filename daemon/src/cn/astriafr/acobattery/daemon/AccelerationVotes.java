@@ -30,7 +30,9 @@ final class AccelerationVotes {
         boolean permitsControl(boolean previousOverride){
             // An empty Min vote is valid for initial negotiation only. Never
             // round a real driver restriction up to the controller's 1 A floor.
+            // Only our verified low cold-start vote is allowed below 1 A.
             return effective>=ChargingCurrentControl.MIN_CURRENT||
+                previousOverride&&forced&&effective>=ChargingCurrentControl.HIGH_SOC_START_CURRENT||
                 !previousOverride&&effective==-22&&"none".equals(effectiveVoter);
         }
     }

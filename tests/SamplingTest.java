@@ -622,6 +622,10 @@ public final class SamplingTest {
             AccelerationVotes.CurrentVotes driver=AccelerationVotes.parseCurrentVotes(prefix+"DRIVER type=Min v="+ma);
             check(!driver.forced&&driver.permitsControl(true)==(ma>=1000)&&driver.permitsControl(false)==(ma>=1000));
         }
+        for(int ma:new int[]{799,800,900,999,1000}){
+            AccelerationVotes.CurrentVotes forced=AccelerationVotes.parseCurrentVotes(prefix+"DEBUG_FORCE_CLIENT type=Min v="+ma);
+            check(forced.forced&&forced.permitsControl(true)==(ma>=800)&&forced.permitsControl(false)==(ma>=1000));
+        }
         check(AccelerationVotes.parseCurrentVotes(prefix+"DEBUG_FORCE_CLIENT type=Min v=6000").forced);
         check(AccelerationVotes.hasUsbCoolDownVote("COOL_DOWN: USB_VOTER: en=1 v=2"));
         check(!AccelerationVotes.hasUsbCoolDownVote("COOL_DOWN: USB_VOTER: en=0 v=2"));

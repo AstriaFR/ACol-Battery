@@ -102,8 +102,8 @@ public final class DeviceProfileTest {
             check(late.halfRiseMv==limit-120&&late.rampEndMv==limit-80&&late.targetMv==limit-30
                 &&late.rapidMv==limit-15,"late offsets "+limit);
             for(VoltageLimits v:new VoltageLimits[]{early,late}){
-                check(v.limitMv==limit&&!v.atLimit(Double.NaN)&&!v.atLimit(limit-1)
-                    &&v.atLimit(limit)&&v.atLimit(limit+1),"shared clamp boundary "+limit);
+                check(v.limitMv==limit&&!v.atLimit(Double.NaN)&&!v.atLimit(limit-6)
+                    &&v.atLimit(limit-5)&&v.atLimit(limit+1),"shared clamp boundary "+limit);
             }
         }
     }
@@ -155,9 +155,9 @@ public final class DeviceProfileTest {
     private static void checkHandoff(Handoff policy,int temp,boolean expected){
         ChargingCurrentControl c=new ChargingCurrentControl();
         c.observe(0,temp,temp,4556,new VoltageLimits(4570,Stage.HIGH_SOC));
-        Decision d=c.decide(0,430,8000,2600,true,false,Stage.HIGH_SOC,2600,true,policy,2);
-        check(d.voltageHandoff==expected&&policy.bySoc(true,95,true,false)==expected
-            &&policy.bySoc(true,92,true,true)==expected,"consistent live handoff "+policy);
+        Decision d=c.decide(0,430,8000,1900,true,false,Stage.HIGH_SOC,1900,true,policy,2);
+        check(d.voltageHandoff==expected&&policy.bySoc(true,94,true,false)==expected
+            &&policy.bySoc(true,90,true,true)==expected,"consistent live handoff "+policy);
     }
 
     private static void temperatureRegion(Path dir)throws Exception{
@@ -175,8 +175,8 @@ public final class DeviceProfileTest {
         Files.writeString(id,"3\n");Files.writeString(value,"5\n");
         check("NORMAL".equals(region.currentLabel()),"literal live NORMAL enum");
         checkHandoff(region.policy(0,349),349,true);
-        checkHandoff(region.policy(1000,350),350,false);
-        checkHandoff(region.policy(2000,375),375,false);
+        checkHandoff(region.policy(1000,350),350,true);
+        checkHandoff(region.policy(2000,375),375,true);
         Files.writeString(value,"7");
         check("NORMAL_MID".equals(region.currentLabel()),"live NORMAL_MID enum is not translated");
         Files.writeString(value,"6");
@@ -195,9 +195,9 @@ public final class DeviceProfileTest {
         Files.writeString(value,"5");
         region.reset();
         check(region.policy(40001,349)==Handoff.NORMAL,"new session refreshes immediately");
-        check(region.policy(40002,400)==Handoff.WARM,"hot sensor overrides cached normal");
+        check(region.policy(40002,400)==Handoff.NORMAL,"cached verified NORMAL takes precedence");
         Files.writeString(value,"4");
-        check(region.policy(50001,350)==Handoff.WARM,"35 C also overrides a lower region");
+        check(region.policy(50001,350)==Handoff.NORMAL,"verified lower region takes precedence");
         check(region.policy(50002,349)==Handoff.NORMAL,"below 35 C in a lower region");
         check(new ChargingTemperatureRegion(dir,null).policy(0,349)==Handoff.NORMAL,"missing metadata");
     }

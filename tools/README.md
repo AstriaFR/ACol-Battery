@@ -6,7 +6,7 @@
 
 需要 Python 3、JDK 17、Android SDK 和 NDK。默认使用 Android 37 平台、Build Tools 37.0.0、NDK 29.0.14206865，可通过参数指定其他已安装版本。构建目标为 Android 13 及以上的 ARM64 设备。
 
-构建脚本使用 Python 标准库及本目录的 `font_checks.py`，无需安装字体处理依赖。脚本读取清单中已有的版本号，不自动递增编号，也不改写源码中的版本信息。
+构建脚本使用 Python 标准库。脚本读取清单中已有的版本号，不自动递增编号，也不改写源码中的版本信息。
 
 | 配置 | 环境变量 | 命令参数 |
 | --- | --- | --- |
@@ -33,23 +33,3 @@ python tools/build.py
 脚本按运行系统选择 Windows、Linux 或 macOS 的工具文件名及 NDK 主机目录。Windows 是项目已有的实际构建环境，其他主机环境需自行验证。
 
 APK 与 SHA-256 校验文件输出到 `dist/`，不自动安装或上传。
-
-## 可选字体处理
-
-仓库包含构建所需的字标字体资源。修改这些字体时，额外安装：
-
-```sh
-python -m pip install -r tools/requirements-fonts.txt
-```
-
-- `subset-brand-font.py`：输入 Nunito 原始字体，生成字标字体子集。
-- `subset-cjk-font.py`：输入源泉圆体原始粗体，生成中文标题字体子集。
-
-这些工具按脚本所在位置定位项目，不要求从项目上级目录执行。例如：
-
-```sh
-python tools/subset-brand-font.py /path/to/Nunito.ttf
-python tools/subset-cjk-font.py /path/to/GenSenRounded-Bold.otf
-```
-
-重新生成资源时保留原字体版权及 OFL 许可文件，相关来源见项目的 `THIRD_PARTY_NOTICES.md`。

@@ -10,29 +10,6 @@ import android.widget.*
 import java.time.*
 import kotlin.math.*
 
-/** The launcher A and the custom Col 电池 paths share an optical baseline. */
-private class HomeWordmark(private val ui:Design):View(ui.app){
-    private val mark=requireNotNull(context.getDrawable(R.drawable.acol_mark))
-    private val tail=requireNotNull(context.getDrawable(R.drawable.acol_wordmark_tail)).mutate()
-    init{
-        contentDescription="ACol 电池"
-        if(ui.dark)tail.setTint(color("D8F8EA"))
-    }
-    override fun onSizeChanged(w:Int,h:Int,oldw:Int,oldh:Int){
-        val scale=minOf(ui.unit,w/154f,h/32f)
-        val top=(h-32*scale)/2
-        // The 108-unit adaptive icon has a transparent safe zone around its 51 × 43 mark.
-        fun x(n:Int)=(scale*n).roundToInt()
-        fun y(n:Int)=(top+scale*n).roundToInt()
-        mark.setBounds(x(-16),y(-15),x(48),y(49))
-        tail.setBounds(x(33),y(0),x(154),y(32))
-    }
-    override fun onDraw(canvas:Canvas){
-        mark.draw(canvas)
-        tail.draw(canvas)
-    }
-}
-
 private class HomePalette {
     private var discharge=false
     private val listeners=ArrayList<(Boolean)->Unit>()
@@ -96,7 +73,7 @@ internal fun Front.homePage(warning:TextView){
         background=neutral
         setPadding(dp(16),dp(15),dp(16),dp(15))
         row{
-            put(HomeWordmark(this@homePage),36,0,1f)
+            put(BrandWordmark(app,dark,unit),36,0,1f)
             put(homeLink(palette,"电池信息"){open(Page.BATTERY)},33,82)
         }
         val overview=put(box(true),132,gap=12)

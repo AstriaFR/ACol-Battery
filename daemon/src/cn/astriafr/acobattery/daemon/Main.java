@@ -100,6 +100,16 @@ public final class Main {
     },error->{if(framework!=null)framework.observe(error);});}
     private boolean screenPollPending;
     private boolean connectedSignal;
+    // Handler delays use uptime: never program a wake alarm, bypass the quiet cutoff or hold a wake lock.
+    private final QuietPlugRetry quietPlug=new QuietPlugRetry(mutex,new QuietPlugRetry.Queue(){
+        public boolean post(Runnable r,long ms){return screenHandler!=null&&screenHandler.postDelayed(r,ms);}
+        public void remove(Runnable r){if(screenHandler!=null)screenHandler.removeCallbacks(r);}
+    },SystemClock::elapsedRealtime,this::quietPlugEligible,this::wakeCollector);
+    private PowerInputs.Result readQuietInput(){
+        SYSTEM_POWER.invalidate();POWER_INPUTS.invalidate();return online(ctx);
+    }
+    private boolean quietPlugEligible(){return !stopping&&requestsPaused()&&chargingAcceleration.enabled();}
+
     private volatile long pauseRequestsAt=Long.MAX_VALUE;
     boolean requestsPaused(){return SystemClock.elapsedRealtime()>=pauseRequestsAt;}
     private long screenQuietAt(){
@@ -263,7 +273,7 @@ public final class Main {
         // Supply both modes explicitly so a root app_process needs no app binding.
         store=new RecordStore(data);db=store.db;battery=new BatteryService(ctx);
         pd20w=new Pd20W(this);
-        chargingAcceleration=new ChargingThermal(this);
+        chargingAcceleration=new ChargingThermal(this,gaugeUpdate);
         batteryCompensationFloor="1".equals(runtimeValue(BATTERY_COMPENSATION_FLOOR));
         advancedRestore=new AdvancedRestore(db,boot,gaugeUpdate,chargingAcceleration,pd20w,runtimeValue(AdvancedRestore.KEY),()->{if(!stopping)wakeCollector();});
         recordNotification=new RecordNotification(ctx,db,data,this::requestsPaused);
@@ -559,6 +569,7 @@ public final class Main {
     }
     void screenChanged(long now,boolean first,boolean changed){
         pauseRequestsAt=screenState.known?screenQuietAt():Long.MAX_VALUE;
+        if(!requestsPaused()){connectedSignal=false;quietPlug.clear();}
         syncGameSampling();
         if(first||changed)performance.screenChanged();
         boolean monitorChanged=powerIndicator.screen(normalTrack.sampling.interactive);
@@ -604,6 +615,9 @@ public final class Main {
                         if(requestsPaused()&&!connectedSignal){connectedSignal=true;wakeCollector();}
                         return;
                     }
+                    if(Intent.ACTION_POWER_DISCONNECTED.equals(action)){
+                        connectedSignal=false;quietPlug.clear();return;
+                    }
                     if(!Intent.ACTION_SCREEN_ON.equals(action)&&!Intent.ACTION_SCREEN_OFF.equals(action))return;
                     boolean on=Intent.ACTION_SCREEN_ON.equals(action);
                     if(screenState.known&&normalTrack.sampling.interactive==on&&screenState.available)return;
@@ -615,7 +629,7 @@ public final class Main {
             }};
             try{
                 IntentFilter filter=new IntentFilter();filter.addAction(Intent.ACTION_SCREEN_ON);filter.addAction(Intent.ACTION_SCREEN_OFF);
-                filter.addAction(Intent.ACTION_POWER_CONNECTED);
+                filter.addAction(Intent.ACTION_POWER_CONNECTED);filter.addAction(Intent.ACTION_POWER_DISCONNECTED);
                 ctx.registerReceiver(receiver,filter,null,screenHandler,Context.RECEIVER_EXPORTED);screenReceiver=receiver;
             }catch(Throwable e){if(framework!=null)framework.observe(e);}
         }
@@ -887,15 +901,13 @@ public final class Main {
                     boolean connected=connectedSignal;
                     connectedSignal=false;
                     PowerInputs.Result input=null;
+                    if(!quietPlugEligible())quietPlug.clear();
                     if(requestsPaused()){
                         boolean sampleDue=dispatchedAt>=dischargeWakeDeadline();
                         if(sampleDue||fastEnabled&&dispatchedAt>=gameTrack.fastStatsNext)recoverScreenOn();
                         if(requestsPaused()){
-                            if(connected||screenReceiver==null&&(event&WAIT_INPUT_ACTIVE)!=0){
-                                SYSTEM_POWER.invalidate();
-                                POWER_INPUTS.invalidate();
-                                input=online(ctx);
-                            }
+                            input=quietPlug.check(dispatchedAt,connected,(event&WAIT_INPUT_ACTIVE)!=0,
+                                chargingAcceleration.enabled(),screenReceiver!=null,this::readQuietInput);
                             if(input==null||!input.known||!input.online){
                                 if(fastEnabled){
                                     // Run just the recording pipeline, leaving other requests paused.
@@ -906,6 +918,7 @@ public final class Main {
                                 if(!sampleDue||!sampleQuietDischarge(dispatchedAt))continue;
                                 input=new PowerInputs.Result(true,false);
                             }
+                            quietPlug.clear();
                             externalPower=true;
                             pauseRequestsAt=Long.MAX_VALUE;
                             powerEvent=true;
@@ -957,6 +970,7 @@ public final class Main {
                 }finally{wakeLock.release();}
             }
         }
+        synchronized(mutex){quietPlug.clear();}
         stopScreenFallback();
         if(screenReceiver!=null){try{ctx.unregisterReceiver(screenReceiver);}catch(Throwable ignored){}screenReceiver=null;}
         if(displays!=null&&displayListener!=null)try{displays.unregisterDisplayListener(displayListener);}catch(RuntimeException ignored){}

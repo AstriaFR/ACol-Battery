@@ -5,6 +5,18 @@ import java.util.Map;
 
 /** Vendor battery log. Tail data applies only when external power is confirmed. */
 final class ChargingLog {
+    /** Unknown status must not start another charging session. */
+    static Boolean isCharging(Map<String,String> log){
+        if("1".equals(log.get("batt_full")))return false;
+        String status=log.get("prop_status");
+        if("1".equals(status))return true;
+        if("2".equals(status)||"3".equals(status)||"4".equals(status))return false;
+        String supply=BatteryService.read(BatteryService.PS+"battery/status");
+        if("Charging".equals(supply))return true;
+        if("Full".equals(supply)||"Discharging".equals(supply)||"Not charging".equals(supply))return false;
+        return null;
+    }
+
     interface Reader {String read(String path)throws Exception;}
     private static String read(Reader reader,String path){
         try{String value=reader.read(path);return value==null?"":value;}catch(Exception ignored){return "";}

@@ -176,7 +176,7 @@ static int remaining_timeout(int64_t deadline) {
 }
 
 static int power_event(const char *message,size_t length) {
-    int power=0,topology=0,active=0;
+    int power=0,topology=0,online_seen=0,online=0,charging=0,remove=0,device_scope=0;
     for(size_t i=0;i<length;){
         const char *field=message+i;
         size_t size=strnlen(field,length-i);
@@ -184,10 +184,17 @@ static int power_event(const char *message,size_t length) {
         if(!strcmp(field,"SUBSYSTEM=power_supply")||!strcmp(field,"SUBSYSTEM=oplus_chg")||
             (!strncmp(field,"DEVPATH=",8)&&(strstr(field,"/power_supply/")||strstr(field,"/oplus_chg/"))))power=1;
         if(!strcmp(field,"ACTION=add")||!strcmp(field,"ACTION=remove")||!strcmp(field,"ACTION=move"))topology=1;
-        if((!strncmp(field,"POWER_SUPPLY_ONLINE=",20)&&strcmp(field+20,"0"))||
-           !strcmp(field,"POWER_SUPPLY_STATUS=Charging")||!strcmp(field,"POWER_SUPPLY_STATUS=Full"))active=1;
+        if(!strncmp(field,"POWER_SUPPLY_ONLINE=",20)){
+            online_seen=1;
+            online=!strcmp(field+20,"1")||!strcmp(field+20,"2");
+        }
+        if(!strcmp(field,"POWER_SUPPLY_STATUS=Charging"))charging=1;
+        if(!strcmp(field,"ACTION=remove"))remove=1;
+        if(!strcmp(field,"POWER_SUPPLY_SCOPE=Device"))device_scope=1;
         i+=size+1;
     }
+    // Full alone may persist after unplug; an explicitly offline/invalid ONLINE wins over stale status.
+    int active=!remove&&!device_scope&&(online_seen?online:charging);
     return power?(WAIT_POWER|(topology?WAIT_SUPPLIES_CHANGED:0)|(active?WAIT_INPUT_ACTIVE:0)):0;
 }
 

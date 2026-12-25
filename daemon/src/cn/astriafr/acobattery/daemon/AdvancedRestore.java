@@ -67,10 +67,11 @@ final class AdvancedRestore {
     }
 
     AdvancedRestore(Consumer<String> persist,LongSupplier elapsed,Path reserveNode,Supplier<Integer> reserveStock,
-                    String boot,GaugeUpdate gaugeUpdate,ChargingThermal chargingAcceleration,Pd20W pd20w,String saved,Runnable wake){
+                    String boot,GaugeUpdate gaugeUpdate,ChargingThermal chargingAcceleration,Pd20W pd20w,String saved,Runnable wake,
+                    Path... reserveRoots){
         this.chargingAcceleration=chargingAcceleration;
         this.pd20w=pd20w;
-        this.persist=persist;this.elapsed=elapsed;this.reserve=new ReserveSoc(reserveNode);this.reserveStock=reserveStock;
+        this.persist=persist;this.elapsed=elapsed;this.reserve=new ReserveSoc(reserveNode,reserveRoots);this.reserveStock=reserveStock;
         this.boot=boot;this.gaugeUpdate=gaugeUpdate;this.wake=wake;
         if(saved.isEmpty())return;
         try{
@@ -105,6 +106,7 @@ final class AdvancedRestore {
             boolean sameBoot=Core.sameBoot(state.optString("boot"),boot);
             if(sameBoot&&state.optBoolean("reserveZeroVerified")&&("0".equals(reserveTarget)||reserveResetPending))
                 reserve.restoreVerifiedZero();
+            if(reserveTarget!=null)reserve.refreshStrategy();
             if(enabled&&hasTargets()){
                 long now=elapsed.getAsLong();
                 boolean currentFormat=state.has("bootAt");
@@ -126,7 +128,7 @@ final class AdvancedRestore {
     }
 
     boolean enabled(){return schedule.enabled;}
-    synchronized boolean hasTargets(){return reserveTarget!=null||!targets.isEmpty();}
+    synchronized boolean hasTargets(){return !targets.isEmpty()||(reserveTarget!=null&&!reserve.bsManaged());}
     boolean screen(boolean on){
         if(screenOn==on)return false;
         screenOn=on;
@@ -273,8 +275,12 @@ final class AdvancedRestore {
     }
 
     synchronized JSONObject reserveSnapshot()throws JSONException{
+        return reserveSnapshot(BatteryService.readBatteryType(),true);
+    }
+
+    synchronized JSONObject reserveSnapshot(String batteryType,boolean enteringSettings)throws JSONException{
         boolean verified=reserve.verifiedZero();
-        JSONObject reading=reserve.snapshot();
+        JSONObject reading=reserve.snapshot(batteryType,enteringSettings);
         if(verified&&!reserve.verifiedZero())saveQuietly();
         return reading;
     }
@@ -299,6 +305,11 @@ final class AdvancedRestore {
     }
 
     private void restoreReserveStock()throws IOException,JSONException{
+        if(reserve.refreshStrategy()){
+            // Discard a stale override on explicit reset without touching strategy-owned values.
+            if(reserveTarget!=null||reserveOriginal!=null||reserveResetPending)rememberReserve(null,null,false);
+            return;
+        }
         // Stop reapplying the override, but keep the rollback information until readback succeeds.
         if(reserveTarget!=null||reserveOriginal!=null||reserveResetPending)
             rememberReserve(null,reserveOriginal,true);
@@ -452,7 +463,7 @@ final class AdvancedRestore {
             saveQuietly();
         }
         synchronized(this){
-            if(reserveTarget!=null&&mayRestore(next,allowScreenOff,paused)){
+            if(reserveTarget!=null&&!reserve.bsManaged()&&mayRestore(next,allowScreenOff,paused)){
                 try{applyReserve(reserveTarget);}
                 catch(IOException|JSONException|RuntimeException ignored){/* Unavailable or strategy-controlled; wait for next scheduled check. */}
             }

@@ -21,6 +21,13 @@ python -B tests/front-jvm/run.py      # 完整前端测试，含导出、迁移�
 node tests/frontend-import-test.cjs   # 单独验证旧版数据导出与清理
 ```
 
+**息屏接电回归**　运行 Java 测试 `QuietPlugRetryTest`。Linux 主机可用 JDK JNI 头文件直接验证原生事件过滤及实际静默等待入口：
+
+```sh
+cc -std=gnu11 -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" tests/QuietPlugEventTest.c -pthread -o /tmp/acol-quiet-plug-test
+timeout 5 /tmp/acol-quiet-plug-test
+```
+
 ## Android 设备测试
 
 使用隔离环境验证 Android 资源、SQLite 和原生监护。下表中的 `<id>` 使用唯一的字母数字串，传入的测试目录须尚未创建。

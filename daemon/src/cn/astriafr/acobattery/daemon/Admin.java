@@ -240,7 +240,7 @@ public final class Admin {
                 try(Cursor row=db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='runtime'",null)){
                     hasRuntime=row.moveToFirst();
                 }
-                ChargingThermal acceleration=hasRuntime?new ChargingThermal(db,Owner.BASE,boot,()->{}):null;
+                ChargingThermal acceleration=hasRuntime?new ChargingThermal(db,Owner.BASE,boot,()->{},gaugeUpdate):null;
                 failed=AdvancedRestore.restoreHardwareDefaults(acceleration,pd20w,gaugeUpdate);
             }catch(SQLiteDatabaseCorruptException damaged){
                 // An acceleration owner may have registered a callback that writes to the broken database.

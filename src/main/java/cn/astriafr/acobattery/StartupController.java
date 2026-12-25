@@ -9,11 +9,7 @@ import android.content.Intent;
 import android.content.pm.PackageInfo;
 import android.graphics.Color;
 import android.graphics.Typeface;
-import android.graphics.BitmapFactory;
 import android.graphics.drawable.GradientDrawable;
-import android.graphics.fonts.Font;
-import android.graphics.fonts.FontFamily;
-import android.graphics.fonts.FontStyle;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -124,20 +120,9 @@ final class StartupController {
         boolean dark=app.launchDark();
         initialized=false;errorPage=null;errorPageDark=null;errorText=null;errorScroll=null;errorTitle=null;errorCopy=null;errorRebuild=null;canRebuild=false;showingFallbackReport=false;openedReport="";
         LinearLayout layout=new LinearLayout(app);initializationContent=layout;layout.setOrientation(LinearLayout.VERTICAL);layout.setGravity(Gravity.CENTER_VERTICAL);layout.setPadding(app.dp(28),app.dp(32),app.dp(28),app.dp(32));layout.setBackgroundColor(MainActivity.surface(dark));
-        LinearLayout title=new LinearLayout(app);title.setGravity(Gravity.CENTER_VERTICAL);
-        ImageView icon=new ImageView(app);try(InputStream in=app.getAssets().open("branding/acol-icon.png")){icon.setImageBitmap(BitmapFactory.decodeStream(in));}catch(IOException ignored){}
-        title.addView(icon,new LinearLayout.LayoutParams(app.dp(58),app.dp(58)));
-        LinearLayout names=new LinearLayout(app);names.setOrientation(LinearLayout.VERTICAL);names.setPadding(app.dp(14),0,0,0);
-        TextView name=new TextView(app);name.setText("ACol 电池");name.setTextSize(32);
-        try{
-            Font latin=new Font.Builder(app.getAssets(),"branding/acol-brand.ttf").setWeight(700).build();
-            Font chinese=new Font.Builder(app.getAssets(),"branding/acol-cjk.otf").setWeight(700).build();
-            name.setTypeface(new Typeface.CustomFallbackBuilder(new FontFamily.Builder(latin).build())
-                .addCustomFallback(new FontFamily.Builder(chinese).build())
-                .setStyle(new FontStyle(700,FontStyle.FONT_SLANT_UPRIGHT)).build());
-        }catch(Exception ignored){name.setTypeface(null,Typeface.BOLD);}
-        name.setTextColor(dark?Color.rgb(230,237,232):Color.rgb(24,38,56));names.addView(name);
-        TextView version=new TextView(app);try{version.setText(app.getPackageManager().getPackageInfo(app.getPackageName(),0).versionName+" · AstriaFR");}catch(Exception ignored){version.setText("3.2.2 · AstriaFR");}version.setTextColor(dark?Color.rgb(165,183,172):Color.rgb(96,113,133));version.setTextSize(13);names.addView(version);title.addView(names);layout.addView(title);
+        BrandWordmark wordmark=new BrandWordmark(app,dark,app.dp(190)/154f);
+        layout.addView(wordmark,new LinearLayout.LayoutParams(-1,app.dp(40)));
+        TextView version=new TextView(app);try{version.setText(app.getPackageManager().getPackageInfo(app.getPackageName(),0).versionName+" · AstriaFR");}catch(Exception ignored){version.setText("3.2.2 · AstriaFR");}version.setTextColor(dark?Color.rgb(165,183,172):Color.rgb(96,113,133));version.setTextSize(13);layout.addView(version);
         stage=new TextView(app);stage.setTextSize(20);stage.setMinLines(1);stage.setIncludeFontPadding(false);stage.setTypeface(null,Typeface.BOLD);stage.setTextColor(dark?Color.rgb(117,223,164):Color.rgb(7,130,103));stage.setPadding(0,app.dp(32),0,app.dp(12));layout.addView(stage);
         detail=new TextView(app);detail.setTextSize(14);detail.setIncludeFontPadding(false);detail.setMinLines(2);detail.setMinHeight(app.dp(48));detail.setGravity(Gravity.TOP);detail.setTextColor(dark?Color.rgb(165,183,172):Color.rgb(96,113,133));detail.setLineSpacing(app.dp(5),1);layout.addView(detail);
         progress=new ProgressBar(app,null,android.R.attr.progressBarStyleHorizontal);progress.setIndeterminate(true);LinearLayout.LayoutParams line=new LinearLayout.LayoutParams(-1,app.dp(4));line.topMargin=app.dp(24);layout.addView(progress,line);

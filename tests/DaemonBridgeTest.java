@@ -40,6 +40,9 @@ public final class DaemonBridgeTest {
         check(ChargingThermal.restoreTarget(470)==470);
         check(ChargingThermal.restoreTarget(null)==430);
         check(ChargingThermal.restoreTarget(480)==430);
+        check(ChargingCurrentControl.Stage.fromPercentage(74.99,ChargingThermal.HIGH_SOC_PERCENT)==ChargingCurrentControl.Stage.PRIMARY);
+        check(ChargingCurrentControl.Stage.fromPercentage(75,ChargingThermal.HIGH_SOC_PERCENT)==ChargingCurrentControl.Stage.HIGH_SOC);
+        check(ChargingCurrentControl.Stage.fromPercentage(80,ChargingThermal.HIGH_SOC_PERCENT)==ChargingCurrentControl.Stage.HIGH_SOC);
         check(!ChargingThermal.targetLocked(false,true,true));
         check(!ChargingThermal.targetLocked(true,false,false));
         check(ChargingThermal.targetLocked(true,true,false));
@@ -97,6 +100,7 @@ public final class DaemonBridgeTest {
             "set_oplus_vote GAUGE_TERM_VOLTAGE 3000","set_oplus_vote GAUGE_SHUTDOWN_VOLTAGE stock",
             "set_oplus_vote WIRED_FCC 4400","set_oplus_vote WIRED_ICL 2200",
             "set_charge_thermal temperature 0","set_charge_thermal 1","set_charge_thermal 0",
+            "set_charge_thermal stable 1","set_charge_thermal stable 0",
             "set_charge_thermal reset originalMaxCurrent","set_charge_thermal reset thirdPartyMaxCurrent",
             "set_charge_thermal reset originalVoltage","set_charge_thermal reset thirdPartyVoltage",
             "set_charge_thermal 1 420 8500",thermal+"4570 4500",thermal+"keep 4400",
@@ -119,6 +123,7 @@ public final class DaemonBridgeTest {
             "set_oplus_vote TARGET_TERM_VOLTAGE 3000","oplus_votes 2",
             "set_oplus_vote VOOC_CURR 5000","set_oplus_vote VOOC_CURR stock",
             "set_charge_thermal temperature 2",thermal+"keep",thermal+"4500 keep",
+            "set_charge_thermal stable 2","set_charge_thermal stable","set_charge_thermal stable 1 0",
             "set_charge_thermal reset target","set_charge_thermal reset","set_charge_thermal reset originalVoltage 4500",
             "set_charge_thermal","set_charge_thermal 2","set_charge_thermal 1 8500",
             "pd20w 1","set_pd20w","set_pd20w 2","set_pd20w 1 2200",
@@ -793,6 +798,46 @@ public final class DaemonBridgeTest {
         }finally{Files.delete(node);}
     }
 
+    private static void reserveBatterySmooth()throws Exception{
+        Path root=Files.createTempDirectory("acol-reserve-bs"),node=root.resolve("reserve");
+        Path battery=Files.createDirectory(root.resolve("silicon_1"));
+        String name="oplus_spec,smooth_strategy_name";
+        Path common=root.resolve(name),specific=battery.resolve(name);
+        java.util.concurrent.atomic.AtomicReference<String> state=new java.util.concurrent.atomic.AtomicReference<>("");
+        try{
+            Files.writeString(node,"3,0");
+            Files.writeString(specific,"bs\0");
+            check(ReserveSoc.usesBs("silicon_1",root.resolve("missing"),root));
+            check(!ReserveSoc.usesBs("silicon_2",root));
+            ReserveSoc control=new ReserveSoc(node,root);
+            check(!control.snapshot("silicon_1",true).getBoolean("editable"));
+            check(!control.snapshot("silicon_1",false).getBoolean("editable"));
+            check(control.snapshot("silicon_2",false).getBoolean("editable"));
+            Files.writeString(common,"bs\0");
+            Files.writeString(specific,"other\0");
+            check(!ReserveSoc.usesBs("silicon_1",root));
+            check(ReserveSoc.usesBs("silicon_2",root));
+            String saved=new JSONObject().put("reserveSoc",1).put("reserveSocOriginal",3)
+                .put("boot","old").put("appVersionCode",1).toString();
+            try(Closer a=new Closer(new AdvancedRestore(state::set,()->100L,node,()->4,"boot",null,null,null,saved,()->{},root))){
+                AdvancedRestore restore=a.restore;
+                JSONObject reading=restore.reserveSnapshot();
+                check(reading.getString("display").equals("3")&&!reading.getBoolean("editable"));
+                check(!restore.hasTargets()&&!restore.watchesPower());
+                try{restore.setReserveSoc("1");throw new AssertionError("bs manual write");}
+                catch(IOException expected){check(Files.readString(node).equals("3,0"));}
+                Files.writeString(node,"3,1");
+                restore.restoreUpgradeDefaults(2,true);
+                check(Files.readString(node).equals("3,1"));
+                check(!restore.reset().contains("预留电量")&&Files.readString(node).equals("3,1"));
+                check(!new JSONObject(state.get()).has("reserveSoc"));
+            }
+        }finally{
+            Files.deleteIfExists(node);Files.deleteIfExists(common);Files.deleteIfExists(specific);
+            Files.delete(battery);Files.delete(root);
+        }
+    }
+
     private static void reserveUpgrade()throws Exception{
         Path root=Files.createTempDirectory("acol-reserve-upgrade");
         Path node=root.resolve("reserve"),dt=root.resolve("oplus,reserve_dis_soc");
@@ -845,6 +890,7 @@ public final class DaemonBridgeTest {
         reserveSoc();
         reserveLifecycle();
         reserveZeroLifecycle();
+        reserveBatterySmooth();
         reserveUpgrade();
         shutdown();
         gameScreenOff();
