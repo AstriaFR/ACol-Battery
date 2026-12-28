@@ -3,6 +3,24 @@ package cn.astriafr.acobattery
 import org.json.JSONObject
 
 private fun recordSummary(){
+    val usb=JSONObject().put("usbInputVoltage",9000).put("targetInputCurrentSource","WIRED_ICL")
+    check(!LiveCharge(usb).showUsbMeasurements)
+    usb.put("chargingProtocol","USB PD").put("usbInputCurrent",2250)
+    check(LiveCharge(usb).showUsbMeasurements)
+    for(vote in listOf("PPS_CURR","UFCS_CURR","VOOC_CURR")){
+        usb.put("targetInputCurrentSource",vote).put("usbInputVoltage",5401)
+        check(!LiveCharge(usb).showUsbMeasurements)
+    }
+    usb.put("usbInputVoltage",5400).put("usbInputCurrent",0).put("targetInputCurrentSource","WIRED_ICL")
+    check(LiveCharge(usb).showUsbMeasurements)
+    usb.remove("targetInputCurrentSource")
+    check(LiveCharge(usb).showUsbMeasurements)
+    usb.put("usbInputVoltage",5401)
+    check(!LiveCharge(usb).showUsbMeasurements)
+    usb.put("usbInputVoltage",5000).put("wirelessRx",true)
+    check(!LiveCharge(usb).showUsbMeasurements)
+    usb.put("wirelessRx",false).put("wirelessOverlap",true)
+    check(!LiveCharge(usb).showUsbMeasurements)
     val adapter=JSONObject().put("chargingProtocol","USB PD PPS").put("usbInputVoltage",11000)
     val profile=JSONObject().put("source","profile").put("mw",55000).put("mv",11000).put("ma",5000)
     adapter.put("handshake",profile)
@@ -21,6 +39,13 @@ private fun recordSummary(){
     check(LiveCharge(adapter).powerLabel=="驱动参考功率")
     adapter.put("handshake",JSONObject().put("source","wireless").put("mw",15000))
     with(LiveCharge(adapter)){check(protocol=="无线充电"&&powerLabel=="无线档位功率"&&watts=="15")}
+    val receiver=JSONObject().put("wirelessRx",true).put("wirelessProtocol","Qi EPP+")
+    with(LiveCharge(receiver)){check(protocol=="Qi EPP+"&&watts==null&&this.receiver&&powerLabel=="无线档位功率")}
+    check(LiveCharge(receiver.put("wirelessHolding",true)).protocol=="无线连接保持")
+    val tx=JSONObject().put("wirelessTx","enable").put("wirelessTxMw",3500)
+    check(LiveCharge(tx).reverse=="等待连接")
+    with(LiveCharge(tx.put("wirelessTx","charging"))){check(reverse=="正在反充 · 3.5 W"&&!this.receiver)}
+    check(LiveCharge(JSONObject().put("wirelessOverlap",true)).protocol=="有线 / 无线接入")
     with(LiveCharge(JSONObject())){check(protocol=="—"&&fullPower=="—")}
     check(ChargeProtocolText.format(null,55000)=="—")
     check(ChargeProtocolText.format("—",55000)=="—")

@@ -8,7 +8,7 @@ final class MonitorAppearance {
     static final int CPU=CPU_CHART|CPU_FREQUENCY, GPU=GPU_CHART|GPU_FREQUENCY;
     static final int PERFORMANCE=FPS|CPU|GPU, BATTERY=POWER|TEMPERATURE|VOLTAGE;
     static final String DEFAULT_ORDER="12345678", ORDER_KEY="monitor_metric_order";
-    private static final int DEFAULT_OPACITY=55, DEFAULT_SIZE_PERCENT=100;
+    private static final int DEFAULT_OPACITY=30, DEFAULT_SIZE_PERCENT=100;
     static final MonitorAppearance DEFAULT=new MonitorAppearance(PERFORMANCE|POWER|TEMPERATURE,DEFAULT_OPACITY,DEFAULT_OPACITY,DEFAULT_SIZE_PERCENT,true,false,false,false,
         new Thresholds(60,75,90),new Thresholds(8,12,15),new Thresholds(42,45,48),DEFAULT_ORDER);
     final int metrics, whiteOpacity, blackOpacity, sizePercent;

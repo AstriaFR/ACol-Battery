@@ -43,12 +43,17 @@ internal class BarPager<K:Any,T:Any>(
     private val pages=mutableMapOf<K,BarPage>()
     private val requests=mutableMapOf<K,Int>()
     private var serial=0
+    // A zero direction is a same-period metric selection, never a horizontal turn.
     private var waiting:Pair<K,Int>?=null
     private var refresh:K?=null
     init{
         graph.preview={dir->current?.let{adjacent(it,dir)}?.let{pages[it]}}
         graph.swipe={dir->move(dir)}
         graph.idle={
+            val pending=waiting
+            if(pending!=null&&pending.second==0&&pending.first in pages&&!graph.interacting){
+                move(0,pending.first)
+            }
             val target=refresh
             if(target!=null&&!graph.interacting&&waiting==null){refresh=null;reset(target)}
         }
@@ -115,24 +120,44 @@ internal class BarPager<K:Any,T:Any>(
         if(graph.interacting||waiting!=null){refresh=current;return}
         request(key,update=key in pages)
     }
-    fun move(direction:Int,destination:K?=null){
+    // False only before the caller has supplied an initial period.
+    fun selectInPlace(change:(K)->K):Boolean{
+        val from=current?:return false
+        if(!graph.turning){
+            graph.ui.dismissUsage()
+            move(0,change(from))
+        }
+        return true
+    }
+    private fun move(direction:Int,destination:K?=null){
         val from=current?:return
         if(graph.turning)return
-        if(from !in pages){graph.bounce();return}
+        val inPlace=direction==0
+        if(!inPlace&&from !in pages){graph.bounce();return}
         val key=destination?:adjacent(from,direction)
-        if(key==null||key==from){waiting=null;graph.bounce();return}
+        if(key==null||key==from){
+            waiting=null
+            if(inPlace)graph.idle() else graph.bounce()
+            return
+        }
         val next=pages[key]
-        if(next==null){
+        if(next==null||inPlace&&graph.interacting){
             waiting=key to direction
-            graph.bounce();request(key)
+            if(!inPlace)graph.bounce()
+            request(key)
             return
         }
         waiting=null
-        graph.turn(direction,next){
+        fun commit(){
             current=key
             if(refresh!=null)refresh=key
             selected(key)
             warm(key)
         }
+        if(inPlace){
+            graph.show(next)
+            commit()
+            graph.idle()
+        }else graph.turn(direction,next,::commit)
     }
 }

@@ -23,6 +23,7 @@ internal enum class Page(val title:String) {
 }
 internal data class Route(val page:Page,val id:Long=0,var scroll:Int=0,var usage:UsageRoute?=null,val report:LogReport?=null){
     var archive:LogArchive?=null
+    var history:HistoryPosition?=null
 }
 internal data class UsageRoute(var date:LocalDate,val period:Int,val pkg:String?,val label:String,var follow:Boolean)
 // Share the remaining viewport after measuring the record tile, captions and any warnings.
@@ -48,6 +49,30 @@ internal class HomeScroll(app:MainActivity):ScrollView(app){
         resize(meter,overviewHeight)
         resize(bars,graphHeight)
         super.onMeasure(widthMeasureSpec,heightMeasureSpec)
+    }
+}
+// The performance chart and batches of app rows can arrive after the first layout.
+private class DetailScroll(app:MainActivity,target:Int):ScrollView(app){
+    private var pendingY=target
+    val position get()=maxOf(pendingY,scrollY)
+
+    override fun onLayout(changed:Boolean,l:Int,t:Int,r:Int,b:Int){
+        super.onLayout(changed,l,t,r,b)
+        if(pendingY<=0)return
+        scrollTo(0,pendingY)
+        if(scrollY>=pendingY)pendingY=0
+    }
+    override fun dispatchTouchEvent(event:MotionEvent):Boolean{
+        if(event.actionMasked==MotionEvent.ACTION_DOWN)pendingY=0
+        return super.dispatchTouchEvent(event)
+    }
+    override fun dispatchGenericMotionEvent(event:MotionEvent):Boolean{
+        if(event.actionMasked==MotionEvent.ACTION_SCROLL)pendingY=0
+        return super.dispatchGenericMotionEvent(event)
+    }
+    override fun dispatchKeyEvent(event:KeyEvent):Boolean{
+        if(event.action==KeyEvent.ACTION_DOWN)pendingY=0
+        return super.dispatchKeyEvent(event)
     }
 }
 internal class Front(app:MainActivity):Design(app) {
@@ -86,6 +111,12 @@ internal class Front(app:MainActivity):Design(app) {
     lateinit var body:LinearLayout
     private var manual:Boolean?=null
     private var themeStep="auto"
+    @Volatile var curveStyle=CurveStyle()
+        private set
+    fun saveCurveStyle(style:CurveStyle){
+        store.save(CurveStyle.KEY,style.encode())
+        curveStyle=style
+    }
     @Volatile var showChartExtrema=true
         private set
     fun saveChartExtrema(enabled:Boolean){
@@ -99,13 +130,15 @@ internal class Front(app:MainActivity):Design(app) {
         homeDischargeOnly=enabled
     }
     var live:((JSONObject)->Unit)?=null
+    var wirelessHelpAvailable=false
     var refresh:(()->Unit)?=null
     var usageRefresh:((LocalDate)->Unit)?=null
     var mode=-1
     var after=-1L
     private var stream=""
     private var pid=0
-    private var busy=false
+    var busy=false
+        private set
     var applyingPreset=false
         private set
     val filter=Filter()
@@ -114,7 +147,7 @@ internal class Front(app:MainActivity):Design(app) {
         return (if(u.pkg!=null)"应用" else "")+when(u.period){1->"周使用时间";2->"月使用时间";else->"使用时间"}
     }
     fun openUsage(date:LocalDate,period:Int=0,pkg:String?=null,label:String=""){
-        route.scroll=scroll.scrollY
+        saveScroll()
         val u=UsageRoute(date,period,pkg,label,date==LocalDate.now())
         stack.add(Route(Page.USAGE,usage=u));render(1)
     }
@@ -128,6 +161,7 @@ internal class Front(app:MainActivity):Design(app) {
         io.execute {
             try {
                 migration.run(store)
+                curveStyle=CurveStyle.decode(store.pref(CurveStyle.KEY))
                 showChartExtrema=store.chartExtrema
                 homeDischargeOnly=store.homeDischargeOnly
                 val pref=store.pref("acol.theme.preference")?.let { runCatching{JSONObject(it)}.getOrNull() }
@@ -236,8 +270,9 @@ internal class Front(app:MainActivity):Design(app) {
         val direction=i.compareTo(stack.first().page.ordinal)
         stack.clear();stack.add(Route(Page.entries[i]));render(direction)
     }
-    fun open(page:Page,id:Long=0,report:LogReport?=null){
-        route.scroll=scroll.scrollY;stack.add(Route(page,id,report=report));render(1)
+    fun open(page:Page,id:Long=0,report:LogReport?=null,preview:JSONObject?=null){
+        saveScroll()
+        stack.add(Route(page,id,report=report));render(1,preview=preview)
     }
     fun back():Boolean{
         if(!ready)return false
@@ -247,8 +282,39 @@ internal class Front(app:MainActivity):Design(app) {
         if(route.page!=Page.HOME){tab(0);return true}
         return false
     }
-    fun reload(top:Boolean=false){route.scroll=if(top)0 else scroll.scrollY;render()}
-    private fun render(direction:Int=0){
+    private var refreshCover:View?=null
+    private var loadingContent=false
+    private fun clearCover(){
+        refreshCover?.let{stage.overlay.remove(it)}
+        refreshCover=null
+    }
+    private fun saveScroll(){
+        if(!loadingContent)route.scroll=(scroll as? DetailScroll)?.position?:scroll.scrollY
+    }
+    fun reload(top:Boolean=false){
+        if(top)route.scroll=0 else saveScroll()
+        render(reloading=true)
+    }
+    // Finish the initial load in the same UI callback that populates the page.
+    fun contentReady(){
+        if(!loadingContent)return
+        val y=route.scroll
+        if(y<=0&&refreshCover==null){loadingContent=false;return}
+        scroll.addOnLayoutChangeListener(object:View.OnLayoutChangeListener{
+            override fun onLayoutChange(v:View,l:Int,t:Int,r:Int,b:Int,ol:Int,ot:Int,or:Int,ob:Int){
+                v.removeOnLayoutChangeListener(this)
+                if(v!==scroll||closed)return
+                if(y>0&&v !is DetailScroll)v.scrollTo(0,y)
+                loadingContent=false
+                clearCover()
+            }
+        })
+        scroll.requestLayout()
+    }
+    private fun render(direction:Int=0,reloading:Boolean=false,preview:JSONObject?=null){
+        if(!reloading)clearCover()
+        val previous=if(reloading&&refreshCover==null&&pagePanel.isLaidOut)pagePanel else null
+        loadingContent=true
         dismissUsage()
         reveal=null;generation++;pendingNames.clear();stopWatch();live=null;refresh=null;usageRefresh=null;busy=false;mode=-1;after=-1
         val current=route
@@ -318,7 +384,14 @@ internal class Front(app:MainActivity):Design(app) {
             visibility=View.GONE
             panel.put(this)
         }
-        scroll=if(page==Page.HOME)HomeScroll(app) else ScrollView(app).apply { isVerticalScrollBarEnabled=true;isScrollbarFadingEnabled=false;scrollBarSize=dp(3);verticalScrollbarThumbDrawable=round(if(dark)color("556558") else color("B4BFCA"),2);verticalScrollbarTrackDrawable=ColorDrawable(0);overScrollMode=View.OVER_SCROLL_IF_CONTENT_SCROLLS }
+        scroll=if(page==Page.HOME)HomeScroll(app) else {
+            val view=if(page==Page.DETAIL)DetailScroll(app,current.scroll) else ScrollView(app)
+            view.apply {
+                isVerticalScrollBarEnabled=true;isScrollbarFadingEnabled=false;scrollBarSize=dp(3)
+                verticalScrollbarThumbDrawable=round(if(dark)color("556558") else color("B4BFCA"),2)
+                verticalScrollbarTrackDrawable=ColorDrawable(0);overScrollMode=View.OVER_SCROLL_IF_CONTENT_SCROLLS
+            }
+        }
         body=box()
         val inset=gutter+dp(when(page){Page.HOME,Page.USAGE->14;Page.METRICS,Page.MONITOR,Page.COOL->20;Page.DETAIL,Page.TREND->0;else->16})
         body.setPadding(inset,0,inset,dp(when(page){Page.HOME->8;Page.DETAIL->12;Page.SETTINGS->4;Page.BATTERY->13;Page.COOL->6;else->18}))
@@ -326,28 +399,28 @@ internal class Front(app:MainActivity):Design(app) {
         panel.put(scroll,0,-1,1f)
         panel.setBackgroundColor(if(page==Page.DETAIL)surface else paper)
         stage.swap(panel,direction,stack.size==1&&footerWasVisible,unit)
+        // An overlay retains the last frame without routing input to obsolete controls.
+        if(previous!=null){
+            previous.alpha=1f;previous.translationX=0f
+            stage.overlay.add(previous)
+            refreshCover=previous
+        }
         when(page){
             Page.LOGS->logList()
-            Page.REPORT->logReport(requireNotNull(current.report))
-            Page.HOME->homePage(statusText)
+            Page.REPORT->{logReport(requireNotNull(current.report));contentReady()}
+            Page.HOME->{homePage(statusText);contentReady()}
             Page.RECORDS->records()
-            Page.DETAIL->detail()
+            Page.DETAIL->detail(preview)
             Page.USAGE->usagePage()
             Page.BATTERY,Page.HISTORY,Page.TREND,Page.SNAPSHOT->battery()
-            else->settings()
-        }
-        if(current.scroll>0){
-            val target=scroll
-            val listener=View.OnLayoutChangeListener { _,_,_,_,_,_,_,_,_->target.scrollTo(0,current.scroll) }
-            body.addOnLayoutChangeListener(listener)
-            val content=body
-            main.postDelayed({content.removeOnLayoutChangeListener(listener)},420)
+            else->settings(entering=direction>0)
         }
         if(!app.startup.rootReady)phase(app.startup.connectionStatus)
         else watch()
     }
     fun phase(s:String){
         if(!ready||closed)return
+        if(s.isNotBlank())clearCover()
         statusText.update(s);statusText.visibility=if(s.isBlank())View.GONE else View.VISIBLE
         if(app.startup.rootReady && s.isEmpty()){
             syncRecords()
@@ -383,6 +456,7 @@ internal class Front(app:MainActivity):Design(app) {
             android.util.Log.w("ACol","首页辅助数据加载失败",error)
             return
         }
+        clearCover()
         statusText.text=if(route.page==Page.HOME)"实时数据读取失败，点按重试" else error.message?:"操作未能完成，请重试。"
         statusText.visibility=View.VISIBLE
         statusText.press { if(app.startup.rootReady)reload() else {app.browser.destroy();app.startup.showInitialization();app.startup.initialize()} }
@@ -562,6 +636,15 @@ internal class Front(app:MainActivity):Design(app) {
         val ticket=generation
         main.postDelayed({if(!closed&&generation==ticket&&foreground)action()},delay)
     }
+    // After the next traversal, not inside the current frame's input/animation callbacks.
+    fun afterPageFrame(action:()->Unit){
+        val ticket=generation
+        app.window.decorView.postOnAnimation{
+            if(!closed&&ticket==generation)main.post {
+                if(!closed&&ticket==generation)runCatching(action).onFailure{fail(it)}
+            }
+        }
+    }
     fun startWatch()=watch()
     private fun watch(){
         if(mode<0||!foreground||!ready||closed||stream.isNotEmpty()||!app.startup.rootReady)return
@@ -659,6 +742,7 @@ internal class Front(app:MainActivity):Design(app) {
     }
     fun close():CountDownLatch {
         dismissUsage()
+        clearCover()
         closed=true;generation++;pendingNames.clear();migration.close();main.removeCallbacksAndMessages(null)
         stopWatch();calls.shutdownNow();iconWorker.shutdownNow()
         val latch=CountDownLatch(1)

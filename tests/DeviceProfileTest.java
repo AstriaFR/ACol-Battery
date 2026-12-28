@@ -8,9 +8,12 @@ import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.Objects;
+import org.json.JSONObject;
 import static cn.astriafr.acobattery.daemon.AdapterVoltage.Group.*;
 import static cn.astriafr.acobattery.daemon.ChargingCurrentControl.*;
 import static cn.astriafr.acobattery.daemon.ChargingTemperatureRegion.*;
+import static cn.astriafr.acobattery.daemon.OplusVotes.Node.PPS_CURR;
+import static cn.astriafr.acobattery.daemon.OplusVotes.Node.UFCS_CURR;
 
 /** Driver inputs use separate fixture directories. Optional module paths are read-only. */
 public final class DeviceProfileTest {
@@ -94,6 +97,181 @@ public final class DeviceProfileTest {
         }
     }
 
+    private static void writeCells(Path file,int... values)throws Exception{
+        ByteBuffer bytes=ByteBuffer.allocate(values.length*4);
+        for(int value:values)bytes.putInt(value);
+        Files.write(file,bytes.array());
+    }
+
+    private static void protocolWarmBoundaries(Path soc)throws Exception{
+        Path ufcs=Files.createDirectories(soc.resolve("oplus,ufcs_charge/ufcs_oplus_lcf_strategy")).resolve("oplus,temp_range");
+        Path pps=Files.createDirectories(soc.resolve("oplus,pps_charge")).resolve("oplus,pps_charge_strategy_temp");
+        writeCells(ufcs,0,50,120,160,210,380,440);
+        check(ProtocolVoltageCurve.warmBoundary(soc,UFCS_CURR,"")==440,"UFCS LCF upper edge");
+        check(ProtocolVoltageCurve.warmBoundary(soc,PPS_CURR,"")==null,"no PPS table");
+        writeCells(pps,0,50,120,160,350,435,510);
+        check(ProtocolVoltageCurve.warmBoundary(soc,PPS_CURR,"other")==435,"PPS warm entry, not hot limit");
+        Path specific=Files.createDirectory(pps.getParent().resolve("silicon_test")).resolve(pps.getFileName());
+        writeCells(specific,0,50,120,160,350,445,510);
+        check(ProtocolVoltageCurve.warmBoundary(soc,PPS_CURR,"silicon_test")==445,"battery-specific PPS");
+        Files.write(specific,new byte[]{1,2});
+        check(ProtocolVoltageCurve.warmBoundary(soc,PPS_CURR,"silicon_test")==null,"truncated property");
+        writeCells(ufcs,0,50,120,160,210,380,350);
+        check(ProtocolVoltageCurve.warmBoundary(soc,UFCS_CURR,"")==null,"invalid order");
+        writeCells(ufcs,420);
+        check(ProtocolVoltageCurve.warmBoundary(soc,UFCS_CURR,"")==null,"missing ranges");
+        writeCells(ufcs,0,380,Integer.MAX_VALUE);
+        check(ProtocolVoltageCurve.warmBoundary(soc,UFCS_CURR,"")==null,"invalid temperature");
+        java.util.Map<String,String> log=new java.util.HashMap<>();
+        log.put("charge_type","8");log.put("wired_online","1");log.put("prop_status","1");
+        check(ChargingThermal.ppsCharging(log),"active PPS");
+        log.put("prop_status","3");
+        check(!ChargingThermal.ppsCharging(log),"paused PPS");
+        log.put("prop_status","1");log.put("wired_online","0");
+        check(!ChargingThermal.ppsCharging(log),"stale PPS after unplug");
+        log.put("wired_online","1");log.put("charge_type","15");
+        check(!ChargingThermal.ppsCharging(log),"UFCS");
+    }
+
+    private static void ppsCurve(Path root)throws Exception{
+        int none=Integer.MAX_VALUE;
+        Path node=Files.createDirectory(root.resolve("silicon_test"));
+        Files.writeString(node.resolve("oplus,curve_strategy_name"),"pps_ufcs_curve_v2\0");
+        for(String name:new String[]{"third","oplus"}){
+            Path dir=Files.createDirectories(node.resolve("pps_charge_"+name+"_strategy"));
+            writeCells(dir.resolve("oplus,temp_range"),0,50,120,160,210,350,440,510);
+            writeCells(dir.resolve("oplus,temp_type"),name.equals("third")?1:0);
+            Path row=Files.createDirectories(dir.resolve("strategy_soc_range_high"));
+            writeCells(row.resolve("strategy_temp_normal_low"),11000,4500,1000,1,0);
+            writeCells(row.resolve("strategy_temp_normal_high"),11000,4430,5000,0,0,
+                11000,4465,1500,0,0,11000,name.equals("third")?4475:4500,1000,1,0);
+        }
+        ProtocolVoltageCurve curve=new ProtocolVoltageCurve(root,PPS_CURR,"silicon_test");
+        check(curve.ceiling("2",414,209)==none&&curve.ceiling("2",414,210)==4485,"PPS normal lower bound");
+        check(curve.ceiling("2",414,349)==4485&&curve.ceiling("2",414,350)==4460,"PPS normal to high");
+        check(curve.ceiling("2",300,439)==4460&&curve.ceiling("2",300,440)==none,"PPS shell upper bound");
+        check(curve.ceiling("1",350,300)==4485&&curve.ceiling("1",209,410)==none,"PPS battery sensor");
+        check(curve.ceiling("",300,300)==4485,"matching normal ceilings without adapter ID");
+        check(curve.ceiling("2",400,null)==none&&curve.ceiling("",400,400)==none,"unconfirmed PPS inputs");
+        check(new ProtocolVoltageCurve(root,PPS_CURR,"other").ceiling("2",400,410)==none,"wrong battery");
+        Path last=node.resolve("pps_charge_third_strategy/strategy_soc_range_high/strategy_temp_normal_high");
+        for(int[] bad:new int[][]{{},{11000,4475,1000,1},{11000,4475,1000,0,0},{11000,0,1000,1,0}}){
+            writeCells(last,bad);
+            ProtocolVoltageCurve partial=new ProtocolVoltageCurve(root,PPS_CURR,"silicon_test");
+            check(partial.ceiling("2",400,410)==none&&partial.ceiling("2",400,300)==4485,"bad PPS high tail");
+        }
+        Files.writeString(node.resolve("oplus,curve_strategy_name"),"pps_ufcs_curve\0");
+        writeCells(node.resolve("pps_charge_oplus_strategy/oplus,temp_range"),0,50,120,180,330,430,510);
+        ProtocolVoltageCurve legacy=new ProtocolVoltageCurve(root,PPS_CURR,"silicon_test");
+        check(legacy.ceiling("1",179,300)==none&&legacy.ceiling("1",180,300)==4485,"v1 normal lower bound");
+        check(legacy.ceiling("1",329,300)==4485&&legacy.ceiling("1",430,300)==none,"v1 temperature bounds");
+    }
+
+    private static void ufcsCurve(Path root)throws Exception{
+        int none=Integer.MAX_VALUE;
+        Files.writeString(root.resolve("oplus,curve_strategy_name"),"pps_ufcs_curve_v2\0");
+        for(String name:new String[]{"third","oplus"}){
+            Path dir=Files.createDirectories(root.resolve("ufcs_charge_"+name+"_strategy"));
+            writeCells(dir.resolve("oplus,temp_range"),0,50,120,160,210,350,440,510);
+            writeCells(dir.resolve("oplus,temp_type"),1);
+            for(String band:new String[]{"min","high"}){
+                Path row=Files.createDirectory(dir.resolve("strategy_soc_range_"+band));
+                int tail=name.equals("oplus")?4570:band.equals("min")?4500:4475;
+                writeCells(row.resolve("strategy_temp_normal_low"),11000,4450,2000,0,0,
+                    11000,name.equals("oplus")?4570:band.equals("min")?4520:4500,1400,1,0);
+                writeCells(row.resolve("strategy_temp_normal_high"),11000,tail,2400,1,0);
+            }
+        }
+        ProtocolVoltageCurve curve=new ProtocolVoltageCurve(root,UFCS_CURR,"silicon_test");
+        check(curve.ceiling("4",300,350)==4555&&curve.ceiling("3",300,439)==4460,"UFCS always uses high SOC row");
+        check(curve.ceiling("3",400,349)==4485&&curve.ceiling("4",400,210)==4555,"UFCS normal tails");
+        check(curve.ceiling("3",400,209)==none&&curve.ceiling("4",400,440)==none,"missing UFCS regions");
+        check(curve.ceiling("",400,300)==none&&curve.ceiling("3",400,null)==none,"unconfirmed UFCS normal inputs");
+        check(curve.ceiling("",400,410)==none&&curve.ceiling("2",400,410)==none,"ambiguous UFCS profile");
+        int cap=curve.ceiling("4",400,410);
+        check(new VoltageLimits(4570,Stage.HIGH_SOC,false,cap).targetMv==4540,"UFCS keeps lower target");
+        check(new VoltageLimits(4610,Stage.HIGH_SOC,false,cap).targetMv==4555,"UFCS caps higher target");
+        Files.delete(root.resolve("ufcs_charge_third_strategy/strategy_soc_range_high/strategy_temp_normal_high"));
+        Files.delete(root.resolve("ufcs_charge_oplus_strategy/strategy_soc_range_high/strategy_temp_normal_low"));
+        ProtocolVoltageCurve partial=new ProtocolVoltageCurve(root,UFCS_CURR,"silicon_test");
+        check(partial.ceiling("4",400,410)==4555&&partial.ceiling("3",400,410)==none,"missing UFCS third row");
+        check(partial.ceiling("4",400,300)==none&&partial.ceiling("3",400,300)==4485,"independent UFCS normal fallback");
+    }
+
+    private static void allCurveRegions(Path root)throws Exception{
+        Path dir=Files.createDirectories(root.resolve("pps_charge_third_strategy"));
+        Path row=Files.createDirectory(dir.resolve("strategy_soc_range_high"));
+        String[] names={"little_cold","cool","little_cool","little_cool_high","normal_low","normal_high","warm"};
+        int[] tails={4150,4400,4420,4450,4500,4475,4130};
+        for(int i=0;i<names.length;i++)
+            writeCells(row.resolve("strategy_temp_"+names[i]),11000,tails[i],1000,1,0);
+        for(boolean v2:new boolean[]{false,true}){
+            Files.writeString(root.resolve("oplus,curve_strategy_name"),v2?"pps_ufcs_curve_v2":"pps_ufcs_curve");
+            int[] edges=v2?new int[]{0,50,120,160,210,350,440,510}:new int[]{0,50,120,180,330,430,500};
+            int[] expected=v2?new int[]{4135,4385,4405,4435,4485,4460,4115}:new int[]{4135,4385,4405,4485,4460,4115};
+            writeCells(dir.resolve("oplus,temp_range"),edges);
+            ProtocolVoltageCurve curve=new ProtocolVoltageCurve(root,PPS_CURR,null);
+            for(int i=0;i<expected.length;i++){
+                check(curve.ceiling("2",300,edges[i])==expected[i]&&curve.ceiling("2",300,edges[i+1]-1)==expected[i],
+                    "temperature bounds v2="+v2+" region="+i);
+            }
+            check(curve.ceiling("2",300,-1)==Integer.MAX_VALUE&&
+                curve.ceiling("2",300,edges[expected.length])==Integer.MAX_VALUE,"outside curve");
+            for(boolean stable:new boolean[]{false,true}){
+                ChargingCurrentControl c=new ChargingCurrentControl();
+                c.setStableMode(stable);
+                int shell=edges[expected.length-1];
+                VoltageLimits limits=new VoltageLimits(4510,Stage.PRIMARY,false,curve.ceiling("2",300,shell));
+                check(c.observe(0,300,shell,4200,limits,true).targetMv==4115&&c.voltageNeedsReduction(),
+                    "warm cap below ramp threshold, stable="+stable);
+            }
+        }
+    }
+
+    private static void currentSources(Path root)throws Exception{
+        JSONObject nodes=new JSONObject();
+        for(String key:new String[]{"WIRED_ICL","WIRED_FCC","PPS_CURR","UFCS_CURR","VOOC_CURR"})
+            nodes.put(key,new JSONObject());
+        Path pps=Files.createDirectory(root.resolve("PPS_CURR")).resolve("status");
+        Files.writeString(pps,"PPS_CURR: MAX_VOTER: en=1 v=5000\nPPS_CURR: effective=COOL_DOWN_VOTER type=Min v=3000");
+        JSONObject limit=nodes.getJSONObject("PPS_CURR");
+        OplusVotes.describeVote(pps,limit);
+        check(limit.getInt("effective")==3000&&"COOL_DOWN_VOTER".equals(limit.getString("source")),"effective voter");
+        for(String row:new String[]{"PPS_DISABLE: effective=CP_OFFLINE_VOTER type=Set_any v=0",
+                "PPS_NOT_ALLOW: effective=none type=Min v=-22","WIRED_CHARGE_SUSPEND: effective=PPS_VOTER type=Set_any v=1",
+                "VOOC_DISABLE: effective=USER_VOTER type=Set_any v=1","WIRED_CHARGING_DISABLE: unreadable"}){
+            Path dir=Files.createDirectory(root.resolve(row.substring(0,row.indexOf(':'))));
+            Files.writeString(dir.resolve("status"),row);
+        }
+        nodes.put("UFCS_DISABLE",new JSONObject().put("source","DEBUG_FORCE_CLIENT").put("effective",1));
+        OplusVotes.currentBlocks(nodes,root);
+        check(!limit.has("disabledBy")&&!nodes.getJSONObject("WIRED_FCC").has("disabledBy"),"inactive or unknown gates");
+        check(nodes.getJSONObject("UFCS_CURR").getString("disabledBy").contains("DEBUG_FORCE_CLIENT"),"forced UFCS disable");
+        check(nodes.getJSONObject("WIRED_ICL").getString("disabledBy").contains("PPS_VOTER"),"wired input suspended");
+        check(nodes.getJSONObject("VOOC_CURR").getString("disabledBy").contains("USER_VOTER"),"VOOC disable");
+        Files.writeString(root.resolve("PPS_NOT_ALLOW/status"),"PPS_NOT_ALLOW: effective=USER_VOTER type=Min v=1");
+        OplusVotes.currentBlocks(new JSONObject().put("PPS_CURR",limit),root);
+        check(limit.getString("disabledBy").contains("PPS_NOT_ALLOW")&&limit.getInt("effective")==3000,"block preserves raw vote");
+
+        // RMX5010, unplugged after PPS exited. The full-charge vote remains until renegotiation.
+        Files.writeString(pps,"PPS_CURR: effective=LIMIT_FCL_VOTER type=Min v=1000");
+        Path disable=root.resolve("PPS_DISABLE/status");
+        String full="PPS_DISABLE: CHG_FULL_VOTER: en=1 v=1\nPPS_DISABLE: effective=CHG_FULL_VOTER type=Set_any v=1";
+        Files.writeString(disable,full+"\nPPS_DISABLE: USER_VOTER: en=0 v=1");
+        Files.writeString(root.resolve("PPS_NOT_ALLOW/status"),"PPS_NOT_ALLOW: effective=none type=Min v=-22");
+        JSONObject idle=new JSONObject();
+        OplusVotes.describeVote(pps,idle);
+        JSONObject snapshot=new JSONObject().put("PPS_CURR",idle).put("UFCS_CURR",new JSONObject())
+            .put("UFCS_DISABLE",new JSONObject().put("effective",1).put("source","CHG_FULL_VOTER"));
+        OplusVotes.currentBlocks(snapshot,root);
+        check(!idle.has("disabledBy")&&idle.getInt("effective")==1000&&"LIMIT_FCL_VOTER".equals(idle.getString("source"))
+            &&"CHG_FULL_VOTER".equals(idle.getString("fullVote")),"PPS full vote preserves current limit");
+        check(!snapshot.getJSONObject("UFCS_CURR").has("disabledBy"),"UFCS full is not manual disable");
+        Files.writeString(disable,full+"\nPPS_DISABLE: USER_VOTER: en=1 v=1");
+        OplusVotes.currentBlocks(snapshot,root);
+        check(idle.getString("disabledBy").contains("USER_VOTER"),"simultaneous non-full block still shown");
+    }
+
     private static void voltageThresholds(){
         for(int limit:new int[]{4400,4450,4500,4550,4570,4600,4610}){
             VoltageLimits early=new VoltageLimits(limit,Stage.PRIMARY),late=new VoltageLimits(limit,Stage.HIGH_SOC);
@@ -156,8 +334,8 @@ public final class DeviceProfileTest {
         ChargingCurrentControl c=new ChargingCurrentControl();
         c.observe(0,temp,temp,4556,new VoltageLimits(4570,Stage.HIGH_SOC));
         Decision d=c.decide(0,430,8000,1900,true,false,Stage.HIGH_SOC,1900,true,policy,2);
-        check(d.voltageHandoff==expected&&policy.bySoc(true,94,true,false)==expected
-            &&policy.bySoc(true,90,true,true)==expected,"consistent live handoff "+policy);
+        check(d.voltageHandoff==expected&&policy.bySoc(true,95,true,false)==expected
+            &&policy.bySoc(true,92,true,true)==expected,"consistent live handoff "+policy);
     }
 
     private static void temperatureRegion(Path dir)throws Exception{
@@ -208,6 +386,11 @@ public final class DeviceProfileTest {
         Path root=Files.createTempDirectory("acol-profile-");
         try{
             adapterLimits(Files.createDirectory(root.resolve("adapter")));
+            protocolWarmBoundaries(Files.createDirectory(root.resolve("warm")));
+            ppsCurve(Files.createDirectory(root.resolve("pps")));
+            ufcsCurve(Files.createDirectory(root.resolve("ufcs")));
+            allCurveRegions(Files.createDirectory(root.resolve("all-regions")));
+            currentSources(Files.createDirectory(root.resolve("current-sources")));
             fastDropVoltage(Files.createDirectory(root.resolve("battery")));
             temperatureRegion(Files.createDirectory(root.resolve("region")));
         }finally{

@@ -102,7 +102,8 @@ internal fun Front.records(){
         fun fetchBatch():Batch?{
             var rev=version;var total=0;var all=0
             val result=mutableListOf<JSONObject>()
-            val groups=if(f.favorites)stars.chunked(200) else listOf(emptyList())
+            // ID 0 matches no session but still returns the current list version and total.
+            val groups=if(f.favorites)stars.chunked(200).ifEmpty{listOf(listOf(0L))} else listOf(emptyList())
             for(ids in groups){
                 val param=if(f.favorites||cursor!=null)" $rev ${cursor?.rank?:0}" else ""
                 val data=api(query+param+(if(f.favorites)" "+ids.joinToString(",") else ""))
@@ -120,6 +121,7 @@ internal fun Front.records(){
                 next.update("重试")
                 next.press{if(retryWhenLive)load(stars,true) else reload()}
                 if(!retryWhenLive)fail(error)
+                contentReady()
                 return@read
             }
             if(batch==null){reload();return@read}
@@ -144,6 +146,7 @@ internal fun Front.records(){
             counter.update("${batch.total}/共${batch.all}条")
             next.update(when{count==0->"暂无记录";count<batch.total->"加载更多   $count / ${batch.total}";else->""})
             if(count<batch.total&&batch.rows.isNotEmpty())next.press{load(stars)} else {next.isClickable=false;if(count>0)next.visibility=android.view.View.GONE}
+            if(cursor==null)contentReady()
         }
     }
     scroll.setOnScrollChangeListener { _,_,y,_,_->
@@ -164,11 +167,12 @@ internal fun Front.records(){
     }
 }
 
-private fun JSONArray.samples(record:JSONObject?=null,high:Boolean=false)=rows().map { arr->
-    DoubleArray(maxOf(16,arr.length())) { i->arr.optDouble(i) }.also { row->
-        if(record!=null)ReadingRules.display(row,record.optInt("cell_count"),record.kind,high)
-    }
+private fun JSONArray.sample(record:JSONObject?,high:Boolean):DoubleArray{
+    val row=DoubleArray(maxOf(16,length())){optDouble(it)}
+    if(record!=null)ReadingRules.display(row,record.optInt("cell_count"),record.kind,high)
+    return row
 }
+private fun JSONArray.samples(record:JSONObject?=null,high:Boolean=false)=List(length()){getJSONArray(it).sample(record,high)}
 // CSV export uses samples() directly and keeps the original charge-positive current.
 private fun List<DoubleArray>.forPlot(kind:String):List<DoubleArray> = when(kind){
     "discharge"->filter{!it[7].isFinite()||it[7]>=20000}.onEach{if(it[5] !in 0.0..15.0)it[5]=Double.NaN}
@@ -180,49 +184,129 @@ private fun JSONObject.copyWalls(into:MutableMap<Long,Long>){
 }
 private fun JSONObject.snapshotEndExclusive()=optLong("performanceThrough",getLong("end"))+1L
 
-private class Dataset(val record:JSONObject,val rows:MutableList<DoubleArray>,val signals:List<Signal>,val high:Boolean,var cursor:Long=0,val profile:JSONObject?=null,val interval:Long=0,val walls:MutableMap<Long,Long> = mutableMapOf())
-private fun Front.fetch(id:Long,perf:Boolean):Dataset {
-    val ticket=generation
-    var cursor=0L;var end=0L
-    val rows=mutableListOf<DoubleArray>()
-    var dataset:Dataset?=null
-    do {
+private data class Dataset(val record:JSONObject,val rows:MutableList<DoubleArray>,val signals:List<Signal>,
+                      val high:Boolean,var cursor:Long,val profile:JSONObject?,val interval:Long,
+                      val walls:MutableMap<Long,Long>,val plotted:MutableList<DoubleArray>,
+                      val bounds:CurveBounds,val liveSnapshot:Boolean)
+
+private fun Front.fetch(id:Long,perf:Boolean,ticket:Int):Dataset {
+    fun page(cursor:Long,end:Long):JSONObject{
         check(ticket==generation&&!closed)
-        val page=if(perf)api("performance $id $cursor 2400") else api("export_points $id $cursor $end")
-        if(dataset==null){
-            end=page.snapshotEndExclusive()
-            val record=page.optJSONObject("record")?:JSONObject()
-            val signals=if(perf)performanceSignals(page.optJSONObject("meta")) else batterySignals.filter {
-                when(it.key){"current"->record.kind!="discharge";"energy"->record.kind!="charge";"ram"->record.kind=="discharge";else->true}
-            }
-            dataset=Dataset(record,rows,signals,page.optBoolean("highDesignCapacity"),profile=page.optJSONObject("meta"),interval=page.optLong("intervalMs"))
+        val result=if(perf)api("performance $id $cursor 2400") else api("export_points $id $cursor $end")
+        check(ticket==generation&&!closed)
+        return result
+    }
+    var cursor=0L
+    var packet=page(cursor,0)
+    val end=packet.snapshotEndExclusive()
+    val record=packet.optJSONObject("record")?:JSONObject()
+    val kind=if(perf)"performance" else record.kind
+    val profile=packet.optJSONObject("meta")
+    val interval=packet.optLong("intervalMs")
+    val liveSnapshot=if(perf)packet.optBoolean("active") else record.active
+    val high=packet.optBoolean("highDesignCapacity")
+    val signals=if(perf)performanceSignals(profile) else batterySignals.filter {
+        when(it.key){"current"->kind!="discharge";"energy"->kind!="charge";"ram"->kind=="discharge";else->true}
+    }
+    val rows=ArrayList<DoubleArray>()
+    val walls=mutableMapOf<Long,Long>()
+    while(true){
+        if(perf)packet.copyWalls(walls)
+        val points=packet.getJSONArray("points")
+        rows.ensureCapacity(rows.size+points.length())
+        for(i in 0 until points.length()){
+            val point=points.getJSONArray(i)
+            if(point.optDouble(0)>=end)break
+            rows.add(point.sample(if(perf)null else record,high))
         }
-        if(perf)page.copyWalls(dataset.walls)
-        rows+=page.getJSONArray("points").samples(if(perf)null else dataset.record,dataset.high).takeWhile{it[0]<end}
-        val next=if(perf)page.getLong("cursor") else page.optLong("nextAfter",-1)+1
-        if(perf&&!page.optBoolean("more")||!perf&&page.isNull("nextAfter"))break
+        val more=if(perf)packet.optBoolean("more") else !packet.isNull("nextAfter")
+        if(!more)break
+        val next=if(perf)packet.getLong("cursor") else packet.getLong("nextAfter")+1
         check(next>cursor)
+        if(next>=end)break
         cursor=next
-    }while(cursor<end)
-    dataset.cursor=rows.lastOrNull()?.get(0)?.toLong()?.plus(1)?:0L
-    return dataset
+        packet=page(cursor,end)
+    }
+    check(ticket==generation&&!closed)
+    val after=rows.lastOrNull()?.get(0)?.toLong()?.plus(1)?:0L
+    // A discharge rebase must still update the same sample arrays in both lists.
+    val plotted=if(kind=="discharge")rows.forPlot(kind).toMutableList() else rows.apply{
+        if(kind=="game")forPlot(kind)
+    }
+    val bounds=CurveBounds(signals,kind).apply{scan(plotted)}
+    return Dataset(record,rows,signals,high,after,profile,interval,walls,plotted,bounds,liveSnapshot)
 }
 
-internal fun Front.detail(){
+private fun fpsMethod(sources:Int)=when(sources){
+    0->"帧率：暂无有效采样"
+    1->"帧率：单图层，SurfaceFlinger 前台图层实际呈现时间。静止画面可为 0，不代表屏幕刷新率"
+    2->"帧率：多图层，WindowManager 任务帧率回调（TaskFpsCallback）"
+    3->"帧率：混合，使用过 SurfaceFlinger 单图层呈现时间和 WindowManager 多图层任务帧率回调"
+    else->"帧率：旧记录未区分 SurfaceFlinger 单图层和 WindowManager 多图层来源"
+}
+
+// Both publication and consumption happen on the main thread. A slow auxiliary
+// request never holds up the first chart, and an early response is applied only once.
+internal class DetailPart<T>{
+    private var ready:(()->T)?=null
+    private var listener:((T)->Unit)?=null
+    fun publish(value:T){
+        val next=listener
+        listener=null
+        if(next==null)ready={value} else next(value)
+    }
+    fun receive(next:(T)->Unit){
+        val result=ready
+        ready=null
+        if(result==null)listener=next else next(result())
+    }
+}
+
+internal fun <T> Front.loadDetailPart(load:()->T):DetailPart<T>{
+    val ticket=generation
+    val result=DetailPart<T>()
+    read({check(!closed&&ticket==generation);load()},result::publish)
+    return result
+}
+
+private fun Front.loadSections(id:Long)=loadDetailPart{
+    runCatching{
+        val pkt=api("screen_off_spans $id")
+        val transitions=pkt.optJSONArray("transitions")
+        val spans=pkt.optJSONArray("spans")?.rows().orEmpty().map{it.getLong(0)..it.getLong(1)}
+        ScreenSections(spans,List(transitions?.length()?:0){transitions!!.getLong(it)})
+    }.getOrNull()
+}
+
+internal fun Front.detail(preview:JSONObject?){
     val id=route.id
-    val loading=body.label("正在加载…",15,muted,gap=12)
-    read({fetch(id,false)}){data->
+    val ticket=generation
+    val hint=preview?.takeIf{it.optLong("id")==id&&it.has("start_wall")}
+    val battery=loadDetailPart{fetch(id,false,ticket)}
+    val settings=loadDetailPart{api("settings")}
+    val legend=hint?.let{loadLegend(it.kind)}
+    val finished=hint?.takeUnless{it.active}
+    val performance=if(hint?.kind=="game")loadDetailPart{fetch(id,true,ticket)} else null
+    var perfLegend=if(hint?.kind=="game")loadLegend("performance") else null
+    val stats=if(finished!=null&&finished.kind!="charge")loadDetailPart{api("settle_usage $id")} else null
+    val header=hint?.let{r->
+        detailHeader(r).also{
+            val end=r.optLong("end_wall")
+            it.bind(RecordSummaryValues(r,null,emptyList(),false),r.elapsed,false,false,end)
+        }
+    }
+    val loading=body.label("正在加载…",15,muted,gap=12).apply{setPadding(dp(16),0,dp(16),0)}
+    fun showChart(data:Dataset,summary:(JSONObject,JSONObject?)->Unit){
         body.removeView(loading)
         val record=data.record
         val kind=record.kind
-        val summary=summary(record,data.high,data.rows)
         val origin=record.optLong("start_wall")
-        val plotted=data.rows.forPlot(kind).toMutableList()
-        val chart=plot(plotted,data.signals,kind,{export(id,false,data.signals)},record.active){
+        val plotted=data.plotted
+        val chart=plot(plotted,data.signals,kind,{export(id,false,data.signals)},record.active,
+            initial=data.bounds,duration=record.elapsed,settings=settings,legendData=legend?.takeIf{hint.kind==kind}){
             if(kind=="charge")"${it/3600000}:"+((it/60000)%60).toString().padStart(2,'0') else (origin+it).stamp("HH:mm")
         }
         chart.startWall=origin
-        chart.recordDuration=record.elapsed;chart.update(plotted,chart.keys)
         chart.cellCount=record.optInt("cell_count")
         var overlayKey=""
         var appsCursor=0L
@@ -230,27 +314,25 @@ internal fun Front.detail(){
         var loadingOverlay=false
         var latestRecord=record
         var latestVersion=-1L
+        fun overlayKeyFor(r:JSONObject,version:Long)="${r.optLong("app_revision")}:$version:${r.elapsed/60000}:${r.active}"
         fun overlays(r:JSONObject,version:Long){
             if(kind=="charge")return
             latestRecord=r;latestVersion=version
             val rev=r.optLong("app_revision")
-            val key="$rev:$version:${r.elapsed/60000}:${r.active}"
+            val key=overlayKeyFor(r,version)
             if(loadingOverlay||key==overlayKey)return
             loadingOverlay=true
+            fun finishedRead(success:Boolean){
+                loadingOverlay=false
+                if(success)overlayKey=key
+                if(overlayKeyFor(latestRecord,latestVersion)!=key)overlays(latestRecord,latestVersion)
+            }
             val from=if(rev!=revision)0L else appsCursor
-            read({
-                runCatching{
-                    val pkt=api("screen_off_spans $id")
-                    val transitions=pkt.optJSONArray("transitions")
-                    val spans=pkt.optJSONArray("spans")?.rows().orEmpty().map{it.getLong(0)..it.getLong(1)}
-                    ScreenSections(spans,List(transitions?.length()?:0){transitions!!.getLong(it)})
-                }.getOrNull()
-            }){sections->
+            loadSections(id).receive{sections->
                 if(sections!=null)chart.screen=sections
                 if(kind=="game"){
-                    loadingOverlay=false
-                    if(sections!=null){overlayKey=key;overlays(latestRecord,latestVersion)}
-                    return@read
+                    finishedRead(sections!=null)
+                    return@receive
                 }
                 // Preload names by interval. Dragging the marker never issues a request.
                 read({
@@ -258,6 +340,7 @@ internal fun Front.detail(){
                         val names=mutableMapOf<Long,String?>()
                         var cursor=from;var retry=Long.MAX_VALUE
                         do{
+                            check(ticket==generation&&!closed)
                             val page=api("interval_apps $id $cursor")
                             val labels=page.optJSONObject("labels")
                             val rows=page.optJSONArray("apps")?.rows().orEmpty()
@@ -285,22 +368,26 @@ internal fun Front.detail(){
                         names to minOf(cursor,retry)
                     }.getOrNull()
                 }){result->
-                    loadingOverlay=false
                     if(result!=null){
                         if(revision!=rev)chart.intervalNames.clear()
                         revision=rev;appsCursor=result.second
                         chart.intervalNames.putAll(result.first);chart.refreshInspection()
-                        if(sections!=null){overlayKey=key;overlays(latestRecord,latestVersion)}
                     }
+                    finishedRead(sections!=null&&result!=null)
                 }
             }
         }
-        overlays(record,-1L)
+        // Finished records use the settlement reply as the read barrier for screen and app spans.
+        if(record.active)overlays(record,-1L)
         var refreshPerf:(()->Unit)?=null
+        var attachPerformance:(()->Unit)?=null
         if(kind=="game"){
             val panel=body.put(box())
-            read({fetch(id,true)}){perf->
-                val graph=plot(perf.rows,perf.signals,"performance",{export(id,true,perf.signals)},record.active,panel){(origin+it).stamp("HH:mm:ss")}
+            val perfData=performance?:loadDetailPart{fetch(id,true,ticket)}
+            fun showPerformance(perf:Dataset){
+                val graph=plot(perf.rows,perf.signals,"performance",{export(id,true,perf.signals)},record.active,panel,
+                    initial=perf.bounds,legendData=perfLegend){(origin+it).stamp("HH:mm:ss")}
+                perfLegend=null
                 graph.startWall=origin;graph.wallTimes=perf.walls
                 val notes=panel.put(box(),gap=4).apply{setPadding(dp(16),0,dp(16),dp(8))}
                 val info=notes.put(box(true))
@@ -311,70 +398,114 @@ internal fun Front.detail(){
                         else if(record.active)"等待下一次游戏模式采样；不可用指标留空" else "此记录没有性能采样数据")
                 }
                 hint()
-                perf.profile?.let{meta->
+                var displayedSources:Int?=null
+                fun showMethod(meta:JSONObject){
+                    val sources=meta.optInt("fpsSources",-1)
+                    if(displayedSources==sources)return
                     source.text=buildList{
-                        if(!meta.isNull("method"))add(meta.getString("method"))
+                        if(!meta.isNull("method"))add(meta.getString("method").replace("；帧率按前台画面最近的实际呈现帧计算",""))
                         add("CPU 频率："+meta.optJSONArray("clusters")?.objects().orEmpty().joinToString("；"){it.optString("frequencySource","不可用")})
                         add("GPU 频率："+meta.optString("gpuFrequencySource","不可用"))
                         add("GPU 负载："+meta.optString("gpuUsageSource","不可用"))
                         add("CPU/GPU 温度："+meta.optJSONArray("temperatureSources")?.objects().orEmpty().joinToString("；"){it.str("label")+"（"+it.str("path")+"）"}.ifEmpty{"未发现可读取的温度节点"})
                         if(!meta.isNull("memoryIndex"))add("RAM：/proc/meminfo，已用 = MemTotal − MemAvailable；量程 = MemTotal；1 GB = 1,000,000,000 字节")
-                        add("帧率：SurfaceFlinger 前台图层实际呈现时间；静止画面可为 0，不代表屏幕刷新率")
+                        add(fpsMethod(sources))
                     }.joinToString("\n")
+                    val initial=displayedSources==null
+                    displayedSources=sources
+                    if(!initial)return
                     info.put(Space(app),1,6)
                     info.put(action("读取方式",size=10){
                         source.visibility=if(source.visibility==View.GONE)View.VISIBLE else View.GONE
                     }.apply{setPadding(0,0,0,0);setTextColor(ink);background=outline(surface,8,hair)},28,55)
                 }
+                perf.profile?.let(::showMethod)
                 if(record.active){
                     var epoch=0
                     fun poll(){
                         val token=++epoch
-                        request("performance $id ${perf.cursor} 1200"){packet->
-                            if(epoch!=token)return@request
+                        val cursor=perf.cursor
+                        read({
+                            val packet=api("performance $id $cursor 1200")
+                            packet to packet.getJSONArray("points").samples()
+                        }){(packet,next)->
+                            if(epoch!=token)return@read
                             packet.copyWalls(perf.walls)
-                            val next=packet.getJSONArray("points").samples()
-                            if(next.isNotEmpty()){perf.rows+=next;graph.update(perf.rows,graph.keys);hint()}
                             perf.cursor=packet.getLong("cursor")
+                            perf.rows+=next
+                            val meta=packet.optJSONObject("meta")
+                            // The profile is stored atomically with the first performance sample.
+                            // A parallel read can arrive earlier. Keep the cursor and all rows.
+                            if(perf.profile==null&&meta!=null&&!expanded){
+                                val signals=performanceSignals(meta)
+                                graph.clearPoint()
+                                panel.removeAllViews()
+                                showPerformance(perf.copy(profile=meta,signals=signals,bounds=CurveBounds(signals,"performance")))
+                                return@read
+                            }
+                            meta?.let(::showMethod)
+                            if(next.isNotEmpty()){graph.update(perf.rows,graph.keys);hint()}
                             later(if(packet.optBoolean("more"))50 else 1000){if(epoch==token)poll()}
                         }
                     }
                     refreshPerf=::poll;poll()
                 }
             }
-        }
-        val updateEnergy=if(kind!="charge")energyPanel(record,chart) else null
-        val note=body.label("",10,muted,gap=7).apply{setPadding(dp(16),0,dp(16),dp(3))}
-        fun sampleCount(r:JSONObject){
-            note.update(String.format(java.util.Locale.US,"%,d 个采样点 · 缺样 %d · 异常 %d",data.rows.size,r.optInt("missed"),r.optInt("anomalies")))
-        }
-        sampleCount(record)
-        refresh={refreshPerf?.invoke();updateEnergy?.invoke(null)}
-        if(record.active){
-            mode=0;after=data.cursor-1
-            live={pkt->
-                if(pkt.has("record")&&pkt.isNull("record")){
-                    // A short session can be pruned in the same transaction that ends it.
-                    chart.closeLandscape?.invoke()
-                    dismissUsage()
-                    back()
-                    message("记录不存在或已删除")
-                }
-                pkt.optJSONObject("record")?.let { r->
-                    overlays(r,pkt.optLong("statsVersion",latestVersion))
-                    val more=pkt.optJSONArray("points")?.samples(r,data.high).orEmpty().filter{it[0]>after}
-                    if(more.isNotEmpty()){
-                        val corrected=kind=="discharge"&&ReadingRules.reconcileRebase(data.rows,more)
-                        data.rows+=more;after=more.last()[0].toLong()
-                        plotted+=more.forPlot(kind)
-                        chart.recordDuration=r.elapsed;chart.update(plotted,chart.keys,corrected)
-                    }
-                    summary(r,pkt)
-                    sampleCount(r)
-                    if(!r.active)reload() else updateEnergy?.invoke(pkt)
+            attachPerformance={
+                perfData.receive{perf->
+                    // The performance request can precede the final battery snapshot. A closed
+                    // record has no polling loop to recover samples written between the two.
+                    if(!record.active&&perf.liveSnapshot)
+                        loadDetailPart{fetch(id,true,ticket)}.receive(::showPerformance)
+                    else afterPageFrame{showPerformance(perf)}
                 }
             }
-            startWatch()
+        }
+        fun showRemaining(){
+            val updateEnergy=if(kind!="charge")energyPanel(record,chart,stats,::overlays) else null
+            val note=body.label("",10,muted,gap=7).apply{setPadding(dp(16),0,dp(16),dp(3))}
+            fun sampleCount(r:JSONObject){
+                note.update(String.format(java.util.Locale.US,"%,d 个采样点 · 缺样 %d · 异常 %d",data.rows.size,r.optInt("missed"),r.optInt("anomalies")))
+            }
+            sampleCount(record)
+            contentReady()
+            refresh={refreshPerf?.invoke();updateEnergy?.invoke(null)}
+            if(record.active){
+                mode=0;after=data.cursor-1
+                live={pkt->
+                    if(pkt.has("record")&&pkt.isNull("record")){
+                        // A short session can be pruned in the same transaction that ends it.
+                        chart.closeLandscape?.invoke()
+                        dismissUsage()
+                        back()
+                        message("记录不存在或已删除")
+                    }
+                    pkt.optJSONObject("record")?.let { r->
+                        overlays(r,pkt.optLong("statsVersion",latestVersion))
+                        val more=pkt.optJSONArray("points")?.samples(r,data.high).orEmpty().filter{it[0]>after}
+                        if(more.isNotEmpty()){
+                            val corrected=kind=="discharge"&&ReadingRules.reconcileRebase(data.rows,more)
+                            val visible=more.forPlot(kind)
+                            data.rows+=more;after=more.last()[0].toLong()
+                            if(plotted!==data.rows)plotted+=visible
+                            chart.recordDuration=r.elapsed;chart.update(plotted,chart.keys,corrected)
+                        }
+                        summary(r,pkt)
+                        sampleCount(r)
+                        if(!r.active)reload() else updateEnergy?.invoke(pkt)
+                    }
+                }
+                startWatch()
+            }
+            attachPerformance?.invoke()
+        }
+        if(route.scroll>0||kind=="charge")showRemaining() else afterPageFrame(::showRemaining)
+    }
+    battery.receive{data->
+        val update=summary(data.record,data.high,data.rows,header)
+        if(route.scroll>0)showChart(data,update) else {
+            loading.bringToFront()
+            afterPageFrame{showChart(data,update)}
         }
     }
 }

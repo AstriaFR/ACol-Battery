@@ -20,10 +20,14 @@ internal fun Front.cooling(){
         status.visibility=View.GONE
         for(group in groups){
             body.put(text(group.title,13,mint,true),-2,gap=12).layoutParams.height=lineHeight
-            note(group.description,3)
+            if(group.description.isNotBlank())note(group.description,3)
             if(group.columns.isEmpty())continue
             val header=listOf("档位")+group.columns.map{it.title}
-            val weights=if(header.size==2)floatArrayOf(24f,76f) else floatArrayOf(14f,45f,41f)
+            val weights=when(header.size){
+                2->floatArrayOf(24f,76f)
+                3->floatArrayOf(14f,45f,41f)
+                else->FloatArray(header.size){if(it==0)16f else 84f/group.columns.size}
+            }
             fun row(cells:List<String>,heading:Boolean){
                 val line=body.put(box(true),-2)
                 line.layoutParams.height=px(27.8f)

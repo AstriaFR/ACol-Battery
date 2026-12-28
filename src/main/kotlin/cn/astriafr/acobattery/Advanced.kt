@@ -1,8 +1,45 @@
 package cn.astriafr.acobattery
 
 import org.json.JSONObject
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Typeface
+import android.text.TextPaint
+import android.text.TextUtils
 import android.view.Gravity
+import android.view.View
 import android.widget.*
+
+internal fun Front.bindCurrentLimits(view:android.view.View,key:String?=null){
+    view.setOnLongClickListener{
+        read({runCatching{currentLimits(api("oplus_votes"))}.getOrNull()}){limits->
+            if(limits.isNullOrEmpty()){
+                message(if(limits==null)"限流来源读取失败" else "暂无限流来源")
+                return@read
+            }
+            val card=box().apply{setPadding(dp(18),dp(16),dp(18),dp(14))}
+            val dialog=modal(card)
+            card.row{
+                put(text("限流来源",16,ink,true),32,0,1f)
+                put(action("关闭",size=12){dialog.dismiss()},32,58)
+            }
+            val rows=box()
+            card.put(ScrollView(app).apply{addView(rows)},-2,-1,1f,gap=6)
+            for(limit in limits){
+                if(rows.childCount>0)rows.line()
+                rows.space(8)
+                rows.row{
+                    put(text(currentNames.getValue(limit.key),14,if(limit.key==key)mint else ink,true),-2,0,1f)
+                    put(text(limit.value,14,if(limit.disabled)muted else ink,true),-2,-2)
+                }
+                rows.label(limit.key+if(limit.source.isBlank())"" else " · "+limit.source,11,muted,gap=3)
+                rows.space(8)
+            }
+            dialog.show()
+        }
+        true
+    }
+}
 
 private data class Field(val name:String,val unit:String="mV",val limit:Int=0,val dischargeVoltage:Boolean=false)
 private val overrides=linkedMapOf(
@@ -13,28 +50,108 @@ private val overrides=linkedMapOf(
     "WIRED_FCC" to Field("普通有线电池电流","mA",6000),"WIRED_ICL" to Field("普通有线输入电流","mA",3000),
     "PPS_CURR" to Field("PPS 电流","mA",7000),"UFCS_CURR" to Field("UFCS 电流","mA",12000)
 )
-internal fun Front.advanced(data:JSONObject){
+// Each fixed-height reading is one accessible, independently invalidated cell.
+private class ReadingCell(ui:Design,private val name:String,private val profile:Boolean,
+                          private val divider:Boolean):View(ui.app){
+    private val label=TextPaint(Paint.ANTI_ALIAS_FLAG).apply{
+        textSize=11f*ui.unit
+        color=ui.muted
+        fontFeatureSettings="tnum"
+    }
+    private val number=TextPaint(Paint.ANTI_ALIAS_FLAG).apply{
+        typeface=Typeface.create(Typeface.SANS_SERIF,500,false)
+        fontFeatureSettings="tnum"
+        textAlign=Paint.Align.RIGHT
+    }
+    private val labelWidth=label.measureText(name)
+    private val gap=ui.dp(4).toFloat()
+    private val minSize=ui.dp(9).toFloat()
+    private val normalSize=12f*ui.unit
+    private val textHeight=ui.dp(23).toFloat()
+    private val rule=ui.hair
+    private var value=""
+    private var shown=""
+    private var labelEnd=0f
+
+    fun bind(text:String,tone:Int){
+        if(value==text&&number.color==tone)return
+        number.color=tone
+        if(value!=text){
+            value=text
+            contentDescription="$name $text"
+            fit(width)
+        }
+        invalidate()
+    }
+
+    private fun fit(w:Int){
+        if(w<=0)return
+        number.textSize=normalSize
+        if(profile){
+            val available=(w-labelWidth-gap).coerceAtLeast(0f)
+            while(number.textSize>minSize&&number.measureText(value)>available)
+                number.textSize=maxOf(minSize,number.textSize-1f)
+            shown=TextUtils.ellipsize(value,number,available,TextUtils.TruncateAt.MIDDLE).toString()
+        }else shown=value
+        labelEnd=(w-number.measureText(shown)-gap).coerceAtLeast(0f)
+    }
+
+    override fun onSizeChanged(w:Int,h:Int,oldw:Int,oldh:Int){fit(w)}
+    override fun onDraw(canvas:Canvas){
+        canvas.save()
+        canvas.clipRect(0f,0f,labelEnd,textHeight)
+        canvas.drawText(name,0f,(textHeight-label.ascent()-label.descent())/2,label)
+        canvas.restore()
+        canvas.drawText(shown,width.toFloat(),(textHeight-number.ascent()-number.descent())/2,number)
+        if(divider){
+            val tone=label.color
+            label.color=rule
+            canvas.drawRect(0f,textHeight,width.toFloat(),height.toFloat(),label)
+            label.color=tone
+        }
+    }
+}
+
+internal fun protocolWarmNote(data:JSONObject,ppsCharging:Boolean):String?{
+    val ufcs=data.optInt("ufcsWarmDeciC")
+    val pps=data.optInt("ppsWarmDeciC")
+    val usePps=pps>0&&(ppsCharging||ufcs<=0)
+    val boundary=if(usePps)pps else ufcs
+    if(boundary<=0)return null
+    val protocol=if(usePps)"PPS" else "UFCS"
+    val warm=(boundary/10.0).f(1).removeSuffix(".0")
+    return "还可能受到系统温控限制而降流，$protocol 暖区界限为 ${warm}℃。"
+}
+
+internal fun Front.advanced(data:JSONObject,entering:Boolean){
     val nodes=data.getJSONObject("nodes")
     val thermal=data.getJSONObject("chargeThermal")
+    // The help button is available before the wireless card is attached.
+    wirelessHelpAvailable=(data.optJSONObject("wireless")?.length()?:0)>0
+    val sections=ArrayDeque<()->Unit>()
+    fun section(build:LinearLayout.()->Unit){
+        sections.addLast{body.card(13,build=build)}
+    }
     val fields=overrides+mapOf("TARGET_TERM_VOLTAGE" to Field("厂商截止"),"TARGET_SHUTDOWN_VOLTAGE" to Field("厂商关机"),"FV_DEC" to Field("FV_DEC"),"VOOC_CURR" to Field("VOOC_CURR","mA"))
     val modes=listOf("","CHG_DISABLE","WIRED_CHARGE_SUSPEND","PLC")
     val modeNames=listOf("无","暂停","禁止","旁路")
     fun modeIndex(n:JSONObject)=modes.indexOfFirst{n.optJSONObject(it)?.optBoolean("forced")==true}.coerceAtLeast(0)
     val accents=mapOf("GAUGE_TERM_VOLTAGE" to "截止电压","GAUGE_SHUTDOWN_VOLTAGE" to "关机电压","GAUGE_UPDATE" to "电流采样间隔","mode" to "限制充电")
-    val effective=mutableMapOf<String,TextView>()
+    val effective=mutableMapOf<String,ReadingCell>()
     fun show(key:String,v:Int)=if(key=="GAUGE_UPDATE")(v/1000.0).f(1).removeSuffix(".0") else v.toString()
     fun paintReadings(n:JSONObject){
         for((key,value) in effective){
             val node=n.optJSONObject(key)
             val missing=node==null||node.optBoolean("missing")
+            val disabled=node?.optString("disabledBy","")?.isNotBlank()==true
             val highlight=if(key=="FV_DEC")floatDecrementAdjusted(n) else node?.optBoolean("forced")==true
-            value.setTextColor(if(highlight)mint else ink)
-            value.update(when{
+            value.bind(when{
                 key=="mode"->if(modes.drop(1).none{n.has(it)})"接口缺失" else modeNames[modeIndex(n)]
                 missing->"接口缺失"
+                disabled->"禁用"
                 node.isNull("effective")->"—"
                 else->(show(key,node.getInt("effective"))+" "+fields.getValue(key).unit).trim()
-            })
+            },if(highlight&&!disabled)mint else ink)
         }
     }
     val fastDropMv=data.optInt("fastDropSocMv").takeIf{it>0}
@@ -46,7 +163,7 @@ internal fun Front.advanced(data:JSONObject){
     fun regionText(packet:JSONObject)=if(packet.isNull("currentTempRegion"))"—" else packet.getString("currentTempRegion")
     val profile=mapOf("预留电量" to reserveText(data),"欠压电压" to (fastDropMv?.let{"$it mV"}?:"—"),
         "当前温区" to regionText(data),"电池类型" to data.str("batteryType"))
-    val profileViews=mutableMapOf<String,TextView>()
+    val profileViews=mutableMapOf<String,ReadingCell>()
     val voltageKeys=listOf("GAUGE_TERM_VOLTAGE","TARGET_TERM_VOLTAGE","GAUGE_SHUTDOWN_VOLTAGE","TARGET_SHUTDOWN_VOLTAGE",
         "DEC_DELTA","FV_DEC","FV_MAX","FV_MIN","预留电量","欠压电压")
     val otherKeys=listOf("WIRED_FCC","WIRED_ICL","PPS_CURR","UFCS_CURR","VOOC_CURR","COOL_DOWN","mode","GAUGE_UPDATE","当前温区","电池类型")
@@ -63,24 +180,14 @@ internal fun Front.advanced(data:JSONObject){
                 row{
                     pair.forEachIndexed{j,key->
                         if(j==1)put(Space(app),1,10)
-                        val cell=put(box(),24,0,1f)
-                        val values=cell.put(box(true),23)
                         val name=accents[key]?:fields[key]?.takeIf{key.startsWith("TARGET")}?.name?:key
                         val fixed=profile[key]
-                        if(fixed==null){
-                            values.put(text(name,11,muted).apply{setSingleLine()},-1,0,1f)
-                            effective[key]=values.put(text("",12,ink,true).apply{setSingleLine()},-1,-2)
-                        }else{
-                            values.put(text(name,11,muted),-1,-2)
-                            profileViews[key]=values.put(text(fixed,12,if(key=="预留电量")reserveColor(fixed,data) else ink,true).apply{
-                                gravity=Gravity.END or Gravity.CENTER_VERTICAL
-                                setPadding(dp(4),0,0,0)
-                                setSingleLine()
-                                ellipsize=android.text.TextUtils.TruncateAt.MIDDLE
-                                setAutoSizeTextTypeUniformWithConfiguration(dp(9),dp(12),1,android.util.TypedValue.COMPLEX_UNIT_PX)
-                            },-1,0,1f)
+                        val cell=put(ReadingCell(this@advanced,name,fixed!=null,!capacity||i*2+2<group.size),24,0,1f)
+                        if(key in currentNames)bindCurrentLimits(cell,key)
+                        if(fixed==null)effective[key]=cell else{
+                            profileViews[key]=cell
+                            cell.bind(fixed,if(key=="预留电量")reserveColor(fixed,data) else ink)
                         }
-                        if(!capacity||i*2+2<group.size)cell.line()
                     }
                 }
             }
@@ -109,7 +216,7 @@ internal fun Front.advanced(data:JSONObject){
     val enabled=thermal.optBoolean("enabled")
     val temperatureControl=thermal.optBoolean("temperatureControl",true)
     val stableMode=thermal.optBoolean("stableMode")
-    val managesCoolDown=thermal.optBoolean("managesCoolDown",enabled&&temperatureControl)
+    val managesCoolDown=thermal.optBoolean("managesCoolDown",enabled)
     val available=thermal.optBoolean("available")
     val startIssue=thermal.optString("startIssue")
     val fieldPainters=mutableListOf<(JSONObject)->Unit>()
@@ -158,7 +265,7 @@ internal fun Front.advanced(data:JSONObject){
     lateinit var reserveButton:TextView
     lateinit var paintPreset:(JSONObject)->Unit
     var reserveDisplay=reserveText(data)
-    body.card(13){
+    section{
         label("常规解容",16,mint,true)
         row{
             val summary=put(text("",12,muted),30,0,1f)
@@ -180,7 +287,8 @@ internal fun Front.advanced(data:JSONObject){
             paintPreset(data)
         }
         field("GAUGE_TERM_VOLTAGE");field("GAUGE_SHUTDOWN_VOLTAGE")
-        val note="进入超级省电取决于电量计截止电压\n若要追求极致可继续下调截止电压，但低电量可能突然关机"
+        val cutoffMv=if(data.optBoolean("highDesignCapacity"))2500 else 2700
+        val note="进入超级省电取决于电量计截止电压\n截止电压可继续下调，可能直接关机，推荐${cutoffMv}mV"
         label(note,11,muted,gap=3).setLineSpacing(0f,1.35f)
         space(6);line();field("DEC_DELTA");line();field("FV_MAX")
         data.optJSONObject("fullChargeThreshold")?.let{threshold->
@@ -230,34 +338,14 @@ internal fun Front.advanced(data:JSONObject){
         values[2].update(v("batteryCurrent",1000,2,"A")+" / "+v("setCurrent",1000,2,"A"))
         values[3].update(v("batteryPower",1,2,"W"))
     }
-    body.card(13){
-        row {
-            val heading=put(box(),-2,0,1f)
-            heading.label("充电加速",16,mint,true);heading.put(status,18)
-            val toggle=put(switchView(enabled),24,42)
-            if((enabled||available&&startIssue.isEmpty())&&thermal.has("target"))toggle.press{
-                write("set_charge_thermal "+(!enabled).bit)
-            }else toggle.alpha=.45f
-        }
-        if(enabled)for(pair in listOf("电池温度 / 壳温",null,"电池电流 / 设定电流","充电功率").chunked(2)){
-            space(6)
-            row{
-                for(name in pair){
-                    if(childCount>0)put(Space(app),1,6)
-                    val cell=put(box(),47,0,1f)
-                    cell.background=outline(paper,8,hair);cell.setPadding(dp(8),dp(6),dp(6),0)
-                    cell.put(if(name==null)voltageTitle else buttonText(name,10,muted),14)
-                    values+=cell.put(buttonText("",13,ink),18,gap=2)
-                }
-            }
-        }
-        readings(thermal)
+    var warmLabel:TextView?=null
+    var ppsCharging=thermal.optBoolean("ppsCharging")
+    fun LinearLayout.chargeControls(){
         val showTarget=available&&temperatureControl&&!thermal.isNull("target")
         fun warmNote(){
-            if(thermal.has("temperatureControl")&&!data.isNull("warmBoundaryDeciC")){
-                val warm=(data.getInt("warmBoundaryDeciC")/10.0).f(1).removeSuffix(".0")
-                label("还可能受到系统温控限制而降流，暖区界限：${warm}℃。",11,muted)
-            }
+            if(!thermal.has("temperatureControl"))return
+            val note=protocolWarmNote(data,ppsCharging)?:return
+            warmLabel=label(note,11,muted)
         }
         if(enabled&&thermal.has("temperatureControl")){
             toggle("额外温度控制",temperatureControl){write("set_charge_thermal temperature "+it.bit)}
@@ -339,17 +427,106 @@ internal fun Front.advanced(data:JSONObject){
         }
         field("WIRED_FCC");field("WIRED_ICL")
     }
-    if(enabled){
-        mode=7
-        live={packet->packet.optJSONObject("chargeThermal")?.let(::readings)}
-        startWatch()
+    val wirelessHost=box()
+    section{
+        row {
+            val heading=put(box(),-2,0,1f)
+            heading.label("充电加速",16,mint,true);heading.put(status,18)
+            val toggle=put(switchView(enabled),24,42)
+            if((enabled||available&&startIssue.isEmpty())&&thermal.has("target"))toggle.press{
+                write("set_charge_thermal "+(!enabled).bit)
+            }else toggle.alpha=.45f
+        }
+        if(enabled)for(pair in listOf("电池温度 / 壳温",null,"电池电流 / 设定电流","充电功率").chunked(2)){
+            space(6)
+            row{
+                for(name in pair){
+                    if(childCount>0)put(Space(app),1,6)
+                    val cell=put(box(),47,0,1f)
+                    if(values.size==2)bindCurrentLimits(cell)
+                    cell.background=outline(paper,8,hair);cell.setPadding(dp(8),dp(6),dp(6),0)
+                    cell.put(if(name==null)voltageTitle else buttonText(name,10,muted),14)
+                    values+=cell.put(buttonText("",13,ink),18,gap=2)
+                }
+            }
+        }
+        readings(thermal)
+        if(enabled&&available&&entering)sections.addFirst{chargeControls()} else chargeControls()
+        body.put(wirelessHost)
+        if(enabled){
+            mode=7
+            live={packet->packet.optJSONObject("chargeThermal")?.let(::readings)}
+            startWatch()
+        }
     }
+    var wirelessState:String?=null
+    fun paintWireless(packet:JSONObject){
+        val wls=packet.optJSONObject("wireless")
+        wirelessHelpAvailable=wls!=null&&wls.length()>0
+        val state=wls?.toString()
+        if(state==wirelessState)return
+        wirelessState=state
+        wirelessHost.removeAllViews()
+        if(!wirelessHelpAvailable||wls==null)return
+        wirelessHost.card(13){
+            label("无线充电",16,mint,true)
+            fun current(key:String,title:String){
+                val node=wls.optJSONObject(key)?:return
+                val limit=CurrentLimit(key,node)
+                row{
+                    bindCurrentLimits(this,key)
+                    minimumHeight=dp(46)
+                    val name=put(box(),-2,0,1f)
+                    name.label(title,14,ink,true)
+                    val source=if(limit.disabled)"" else node.optString("source")
+                    name.label(key+if(source.isBlank())"" else " · $source",10,muted)
+                    put(text(limit.value,14,ink,true).apply{gravity=Gravity.CENTER},34,108)
+                }
+            }
+            current("WLS_NOR_ICL","普通无线输入电流")
+            current("WLS_NOR_FCC","普通无线电池电流")
+            current("WLS_FCC","无线快充目标电流")
+            fun reason(key:String,title:String){
+                val sources=wls.optString(key)
+                if(sources.isBlank())return
+                val causes=sources.split(", ").mapNotNull{source->
+                    when(source){
+                        "CHG_FULL_VOTER"->"已充满"
+                        "CHG_LIMIT_CHG_VOTER"->"充电限制"
+                        "COOL_DOWN_VOTER"->"温控限流"
+                        "SKIN_VOTER"->"壳温"
+                        "CEP_VOTER","STARTUP_CEP_VOTER"->"功率反馈"
+                        "BATT_VOL_VOTER"->"电池电压"
+                        "BATT_CURR_VOTER"->"电池电流"
+                        "QUIET_VOTER"->"静音模式"
+                        "HW_ERR_VOTER"->"硬件异常"
+                        else->null
+                    }
+                }.distinct().joinToString("、")
+                label(if(causes.isEmpty())title else "$title · $causes",14,ink,true,gap=5)
+                label(sources,11,muted,gap=2)
+            }
+            reason("fastReason","无线快充受限")
+            reason("rxReason","无线接收已禁用")
+            fun control(key:String,title:String){
+                val checked=wls.opt(key) as? Boolean?:return
+                toggle(title,checked){write("set_wireless $key "+it.bit)}
+            }
+            control("rx","允许无线接收")
+            control("quiet","无线静音模式")
+        }
+    }
+    if(wirelessHelpAvailable)sections.addLast{paintWireless(data)}
     lateinit var paintMode:(JSONObject)->Unit
     var pollId=0
     fun poll(){
         val check=++pollId
         request("oplus_votes"){fresh->
             if(check!=pollId||applyingPreset)return@request
+            if(busy){
+                later(2000){if(check==pollId)poll()}
+                return@request
+            }
             val t=fresh.getJSONObject("chargeThermal")
             val voltageChanged=listOf("originalVoltage","thirdPartyVoltage","originalVoltageMax","thirdPartyVoltageMax",
                 "originalVoltageDefault","thirdPartyVoltageDefault")
@@ -357,22 +534,24 @@ internal fun Front.advanced(data:JSONObject){
             val updatedNodes=fresh.getJSONObject("nodes")
             val floatChanged=t.optBoolean("floatVoltageOwned")!=thermal.optBoolean("floatVoltageOwned")||
                 updatedNodes.optJSONObject("FV_MAX")?.optInt("forceValue")!=nodes.optJSONObject("FV_MAX")?.optInt("forceValue")
-            reserveDisplay=reserveText(fresh)
-            reserveButton.update(reserveDisplay)
-            profileViews["预留电量"]?.apply{
-                setTextColor(reserveColor(reserveDisplay,fresh))
-                update(reserveDisplay)
-            }
-            profileViews["当前温区"]?.update(regionText(fresh))
             val reserveEditable=fresh.optJSONObject("reserveSoc")?.optBoolean("editable")==true
             val initialReserveEditable=reserve?.optBoolean("editable")==true
             if(fresh.optBoolean("advancedAutoRestore")!=data.optBoolean("advancedAutoRestore")||
-                reserveEditable!=initialReserveEditable||t.optBoolean("managesCoolDown",enabled&&temperatureControl)!=managesCoolDown||
+                reserveEditable!=initialReserveEditable||t.optBoolean("managesCoolDown",t.optBoolean("enabled"))!=managesCoolDown||
                 t.optString("startIssue")!=startIssue||fresh.str("batteryType")!=data.str("batteryType")||floatChanged||voltageChanged||pdState(fresh)!=pd||ufcsDisabled(updatedNodes)!=ufcs||
                 t.optBoolean("stableMode")!=stableMode||t.optBoolean("temperatureControl",true)!=temperatureControl||t.optBoolean("enabled")!=enabled||t.optBoolean("targetLocked")!=thermal.optBoolean("targetLocked")||t.optBoolean("voltageLocked")!=thermal.optBoolean("voltageLocked")||t.optBoolean("available")!=available)reload()
             else {
+                reserveDisplay=reserveText(fresh)
+                reserveButton.update(reserveDisplay)
+                profileViews["预留电量"]?.bind(reserveDisplay,reserveColor(reserveDisplay,fresh))
+                profileViews["当前温区"]?.bind(regionText(fresh),ink)
                 paintPreset(fresh)
                 paintMode(updatedNodes)
+                paintWireless(fresh)
+                if(ppsCharging!=t.optBoolean("ppsCharging")){
+                    ppsCharging=t.optBoolean("ppsCharging")
+                    warmLabel?.update(protocolWarmNote(data,ppsCharging).orEmpty())
+                }
                 paintReadings(updatedNodes)
                 fieldPainters.forEach{it(updatedNodes)}
                 readings(t)
@@ -380,8 +559,7 @@ internal fun Front.advanced(data:JSONObject){
             }
         }
     }
-    later(2000){if(pollId==0)poll()};refresh=::poll
-    body.card(13){
+    section{
         label("其他",16,mint,true)
         space(10)
         val modeHost=put(box())
@@ -415,7 +593,7 @@ internal fun Front.advanced(data:JSONObject){
             }
         }else item("禁用 UFCS","接口缺失")
     }
-    body.card(13){
+    section{
         fun warning(s:String){
             val split=s.indexOf('，').coerceAtLeast(0)
             val value=android.text.SpannableString(s)
@@ -427,6 +605,26 @@ internal fun Front.advanced(data:JSONObject){
         space(7);line()
         field("FV_MIN");warning("不建议强行设定，可能导致无法充满")
     }
+
+    // Only stage a fresh push. Reloads and back navigation restore the complete
+    // layout in one pass so that scrolling and hit targets stay aligned.
+    fun attachNext(){
+        do{
+            sections.removeFirst().invoke()
+        }while(!entering&&sections.isNotEmpty())
+        if(sections.isNotEmpty()){
+            afterPageFrame(::attachNext)
+            return
+        }
+        // All field painters and buttons referenced by poll() are now bound.
+        later(2000){if(pollId==0)poll()}
+        refresh=::poll
+        if(!entering)contentReady()
+    }
+    if(entering){
+        contentReady()
+        afterPageFrame(::attachNext)
+    }else attachNext()
 }
 internal fun Front.resetVotes(){
         confirm("恢复默认？","参数设置"){write("reset_oplus_votes"){reply->

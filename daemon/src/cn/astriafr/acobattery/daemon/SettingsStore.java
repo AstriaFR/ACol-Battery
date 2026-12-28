@@ -212,7 +212,7 @@ final class SettingsStore {
         try {
             persistValues(nextValues, manual);
             if (reset) {
-                host.db.delete("runtime", "key=?", new String[]{RecordNotification.RUNTIME_KEY});
+                host.db.delete("runtime", "key IN (?,?)", new String[]{RecordNotification.RUNTIME_KEY, MonitorPosition.SHIFT_KEY});
                 host.savePowerDisplayEnabled(false);
                 host.store.retention.resetLimit();
             }
@@ -233,6 +233,8 @@ final class SettingsStore {
         if (reset) {
             host.recordNotification.clear();
             host.powerIndicator.enabled(false);
+            host.powerIndicator.burnInShift(MonitorPosition.DEFAULT_SHIFT);
+            host.notifySettingsChanged();
         }
         host.configureSampling(true);
         host.powerIndicator.state.refresh();

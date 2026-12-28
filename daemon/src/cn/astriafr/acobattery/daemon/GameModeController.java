@@ -26,6 +26,7 @@ final class GameModeController {
         host.configureSampling(false);
         syncFpsSource();
         if (enabled) host.updateGaugeInterval();
+        host.notifySettingsChanged();
     }
 
     void syncFpsSource() {
@@ -35,12 +36,13 @@ final class GameModeController {
     }
 
     JSONObject metricsResult(JSONObject out) throws JSONException {
-        return out.put("battery", host.gameMetrics.battery).put("performance", host.gameMetrics.performance)
+        return out.put("fastEnabled", host.fastEnabled).put("battery", host.gameMetrics.battery).put("performance", host.gameMetrics.performance)
             .put("taskFpsCallback", host.powerIndicator.appearance().taskFpsCallback);
     }
 
     JSONObject setMetrics(JSONObject out, JSONArray args) throws Exception {
         if (host.stopping) throw new IOException("后台正在结束，请稍后重试。");
+        if (host.fastEnabled) throw new IOException("请先结束游戏记录再修改采集项目。");
         String battery = args.optString(0), perf = args.optString(1), source = args.optString(2);
         if (args.length() < 2 || args.length() > 3 || !battery.matches("[0-9]{1,3}") || !perf.matches("[0-9]{1,3}")
             || args.length() == 3 && !source.matches("[01]")) throw new IOException("游戏记录项目无效");
@@ -54,13 +56,12 @@ final class GameModeController {
         } finally {
             host.db.endTransaction();
         }
-        boolean startCurrent = !host.gameMetrics.battery(GameMetrics.CURRENT | GameMetrics.WATTS) && next.battery(GameMetrics.CURRENT | GameMetrics.WATTS);
-        if (host.gameMetrics.performance == 0 && next.performance != 0) host.performanceCadence.reset();
         host.gameMetrics = next;
-        if (sourceChanged) host.powerIndicator.appearance(host.powerIndicator.appearance().withTaskFpsCallback(source.equals("1")));
-        syncFpsSource();
-        if (startCurrent) host.updateGaugeInterval();
-        host.wakeCollector();
+        if (sourceChanged) {
+            host.powerIndicator.appearance(host.powerIndicator.appearance().withTaskFpsCallback(source.equals("1")));
+            syncFpsSource();
+            host.wakeCollector();
+        }
         return metricsResult(out);
     }
 

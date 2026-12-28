@@ -41,7 +41,7 @@ final class OplusVotes {
     static final Path CHARGING_ENABLE=Paths.get("/sys/class/oplus_chg/battery/mmi_charging_enable");
     static final Path BCC_CURRENT=Paths.get(BatteryService.BAT,"bcc_current");
     private static final Path PLC_CONTROL=Paths.get("/sys/class/oplus_chg/common/plc");
-    private static final Pattern EFFECTIVE=Pattern.compile("^\\w+: effective=(\\S+) .* v=(-?\\d{1,10})[ \\t]*$",Pattern.MULTILINE);
+    static final Pattern EFFECTIVE=Pattern.compile("^\\w+: effective=(\\S+) .* v=(-?\\d{1,10})[ \\t]*$",Pattern.MULTILINE);
     static final Pattern CURRENT_CLIENT=Pattern.compile("^\\w+: ([^:\\r\\n]+):[ \\t]*en=([01]) v=(-?\\d{1,9})[ \\t]*$",Pattern.MULTILINE);
     private static final Pattern FV_DEC_VALUE=Pattern.compile("\\bfv_dec=(\\d{1,5})(?:,|$)");
     private static final Pattern DEC_DELTA_VALUE=Pattern.compile("^delta=(-?\\d{1,5})$");
@@ -102,7 +102,43 @@ final class OplusVotes {
         }
         JSONObject result=new JSONObject();
         for(int i=0;i<nodes.length;i++)result.put(nodes[i].name(),readings[i]);
+        currentBlocks(result,Node.WIRED_ICL.directory.getParent());
         return result;
+    }
+
+    // These flags describe the individual charging paths. Keep the raw mA for control and editing.
+    static void currentBlocks(JSONObject nodes,Path root)throws JSONException {
+        blockedBy(nodes,Node.WIRED_ICL,root,"WIRED_CHARGE_SUSPEND");
+        blockedBy(nodes,Node.WIRED_FCC,root,"WIRED_CHARGING_DISABLE");
+        for(Node node:new Node[]{Node.PPS_CURR,Node.UFCS_CURR,Node.VOOC_CURR}){
+            for(String suffix:new String[]{"_DISABLE","_NOT_ALLOW"})
+                blockedBy(nodes,node,root,ChargingCompatibility.protocolVote(node,suffix).getFileName().toString());
+        }
+    }
+
+    private static void blockedBy(JSONObject nodes,Node current,Path root,String gate)throws JSONException {
+        JSONObject item=nodes.optJSONObject(current.name());
+        if(item==null||item.optBoolean("missing"))return;
+        JSONObject state;
+        if(gate.equals(Node.UFCS_DISABLE.name()))state=nodes.optJSONObject(gate);
+        else{
+            Path file=root.resolve(gate).resolve("status");
+            try{
+                if(Files.notExists(file))return;
+                state=new JSONObject();
+                describeVote(file,state);
+            }catch(IOException|SecurityException unavailable){return;}
+        }
+        if(state==null||state.optLong("effective",0)<=0)return;
+        String reason=state.optString("source","");
+        // PPS/UFCS reset full-charge votes on the next negotiation. They can outlive unplug.
+        if((current==Node.PPS_CURR||current==Node.UFCS_CURR)&&fullVote(reason)){
+            item.put("fullVote",reason);
+            reason=state.optString("otherBlock","");
+            if(reason.isEmpty())return;
+        }
+        String prior=item.optString("disabledBy","");
+        item.put("disabledBy",(prior.isEmpty()?"":prior+"\n")+gate+(reason.isEmpty()?"":" · "+reason));
     }
 
     private static void readSnapshotRows(Node[] nodes,JSONObject[] readings,int from,int to)throws JSONException {
@@ -142,8 +178,7 @@ final class OplusVotes {
         Path activePath=node.directory.resolve("force_active"),valuePath=node.directory.resolve("force_val");
         if(Files.notExists(status))return result.put("missing",true);
         if(node.maximum>0&&(Files.notExists(activePath)||Files.notExists(valuePath)))result.put("controlMissing",true);
-        Long effective=effectiveValue(status);
-        if(effective!=null)result.put("effective",effective);
+        describeVote(status,result);
         try{
             String active=read(activePath);
             if(active.equals("0")||active.equals("1")){
@@ -156,7 +191,10 @@ final class OplusVotes {
     }
 
     static Long readEffectiveValue(Node node){
-        try{return effectiveValue(node.directory.resolve("status"));}
+        try{
+            Matcher vote=effectiveVote(read(node.directory.resolve("status")));
+            return vote==null?null:Long.valueOf(vote.group(2));
+        }
         catch(IOException unreadable){return null;}
     }
 
@@ -211,11 +249,31 @@ final class OplusVotes {
         if(readSwitch(CHARGING_ENABLE)==pause)throw new IOException("充电暂停状态读回不一致。");
     }
 
-    private static Long effectiveValue(Path status)throws IOException {
-        Matcher vote=EFFECTIVE.matcher(read(status));
-        if(!vote.find())return null;
-        long value=Long.parseLong(vote.group(2));
-        return value>=0?value:null;
+    private static boolean fullVote(String voter){
+        return "CHG_FULL_VOTER".equals(voter)||"CHG_FULL_COOL_VOTER".equals(voter);
+    }
+
+    static void describeVote(Path status,JSONObject row)throws IOException,JSONException {
+        String text=read(status);
+        Matcher vote=effectiveVote(text);
+        if(vote==null)return;
+        row.put("effective",Long.parseLong(vote.group(2)));
+        if(!"none".equals(vote.group(1)))row.put("source",vote.group(1));
+        // A Set_any winner may hide an independent user or protection vote.
+        if(fullVote(vote.group(1))){
+            Matcher client=CURRENT_CLIENT.matcher(text);
+            while(client.find()){
+                if("1".equals(client.group(2))&&Integer.parseInt(client.group(3))>0&&!fullVote(client.group(1))){
+                    row.put("otherBlock",client.group(1));
+                    break;
+                }
+            }
+        }
+    }
+
+    private static Matcher effectiveVote(String text){
+        Matcher vote=EFFECTIVE.matcher(text);
+        return vote.find()&&!vote.group(2).startsWith("-")?vote:null;
     }
 
     static synchronized void apply(Node node,Integer value,GaugeUpdate gaugeUpdate)throws IOException {
@@ -545,6 +603,7 @@ final class OplusVotes {
 
     static JSONObject coolDownDetails()throws JSONException {
         JSONObject result=new JSONObject();
+        result.put("wireless",ChargingHandshake.SYSTEM.wls.cooling(BatteryService.readBatteryType()));
         if(!Files.isReadable(Node.COOL_DOWN.directory.resolve("status")))return result;
         Path wired=DEVICE_TREE.resolve(WIRED_DT);
         String type=BatteryService.readBatteryType();

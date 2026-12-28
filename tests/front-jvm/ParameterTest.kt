@@ -4,6 +4,27 @@ import java.io.File
 import org.json.JSONArray
 import org.json.JSONObject
 
+private fun limitSources(){
+    val pps=JSONObject().put("effective",3000).put("source","COOL_DOWN_VOTER")
+    val ufcs=JSONObject().put("effective",8000).put("disabledBy","UFCS_DISABLE · DEBUG_FORCE_CLIENT")
+    val nodes=JSONObject().put("PPS_CURR",pps).put("UFCS_CURR",ufcs)
+        .put("WIRED_ICL",JSONObject().put("effective",0)).put("WIRED_FCC",JSONObject())
+        .put("VOOC_CURR",JSONObject().put("missing",true))
+    val packet=JSONObject().put("nodes",nodes)
+    val rows=currentLimits(packet).associateBy{it.key}
+    check(rows.size==4&&rows.getValue("WIRED_ICL").value=="0 mA"&&rows.getValue("WIRED_FCC").value=="—")
+    check(rows.getValue("PPS_CURR").let{it.value=="3000 mA"&&it.source.contains("COOL_DOWN_VOTER")})
+    check(rows.getValue("UFCS_CURR").let{it.value=="禁用"&&it.source.contains("UFCS_DISABLE")})
+    pps.put("effective",1000).put("source","LIMIT_FCL_VOTER").put("fullVote","CHG_FULL_VOTER")
+    check(currentLimits(packet).single{it.key=="PPS_CURR"}.let{
+        !it.disabled&&it.value=="1000 mA"&&it.source.contains("LIMIT_FCL_VOTER")&&it.source.contains("CHG_FULL_VOTER")
+    })
+    ufcs.remove("disabledBy")
+    packet.put("wireless",JSONObject().put("WLS_FCC",JSONObject().put("ma",1350).put("source","SKIN_VOTER")))
+    val next=currentLimits(packet).associateBy{it.key}
+    check(next.getValue("UFCS_CURR").value=="8000 mA"&&next.getValue("WLS_FCC").source=="SKIN_VOTER")
+}
+
 private fun floatDecrement(){
     val actual=JSONObject()
     val setting=JSONObject()
@@ -176,6 +197,15 @@ private fun capacityPreset(){
 }
 
 private fun coolingTables(file:File){
+    val wls=JSONObject()
+    for(key in listOf("bpp","epp","epp-plus","airvooc","airsvooc"))
+        wls.put(key,JSONArray("[9999,500,750]"))
+    val wireless=coolingSections(JSONObject().put("wireless",wls))
+    check(wireless.map{it.columns.size}==listOf(3,2))
+    check(wireless.first().rows()[0]==listOf("0","—","—","—"))
+    check(wireless.first().rows()[1]==listOf("1","500","500","500"))
+    check(wireless.last().rows()[2]==listOf("2","750","750"))
+    check(coolingSections(JSONObject().put("wireless",JSONObject())).isEmpty())
     val samples=JSONArray(file.readText())
     var rows=0
     for(sample in samples.objects()){
@@ -192,6 +222,7 @@ private fun coolingTables(file:File){
 }
 
 fun main(args:Array<String>){
+    limitSources()
     floatDecrement()
     capacityPreset()
     coolingTables(File(args.single()))

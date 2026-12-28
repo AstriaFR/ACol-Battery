@@ -19,6 +19,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.IBinder;
 import android.os.Process;
+import android.os.SystemClock;
 import android.util.DisplayMetrics;
 import android.view.Display;
 import android.view.WindowManager;
@@ -46,6 +47,8 @@ final class PowerIndicator implements AutoCloseable {
     private int foreground=FOREGROUND;
     private final Context context;
     private final MonitorTint tint;
+    private final MonitorPosition position=new MonitorPosition();
+    private volatile boolean burnInShift;
     private volatile MonitorAppearance appearance;
     private Path background;
     private float backgroundWidth;
@@ -68,7 +71,7 @@ final class PowerIndicator implements AutoCloseable {
     private float layerX,layerY,drawnScaleX,drawnScaleY;
     private MonitorAppearance drawnAppearance;
     private String drawnContent;
-    private final DisplayManager displays;
+    private DisplayManager displays;
     private final DisplayManager.DisplayListener displayListener;
 
     static final class BatteryValues {
@@ -84,12 +87,12 @@ final class PowerIndicator implements AutoCloseable {
         }
     }
 
-    PowerIndicator(Context context,boolean enabled,MonitorAppearance appearance){
+    PowerIndicator(Context context,boolean enabled,MonitorAppearance appearance,boolean burnInShift){
         state=new PowerDisplayState(enabled);
+        this.burnInShift=burnInShift;
         this.context=context;
         this.appearance=appearance;
         tint=new MonitorTint(new MonitorTint.SystemBar(),()->!readSystemDark(),this::queue);
-        displays=context.getSystemService(DisplayManager.class);
         displayListener=new DisplayManager.DisplayListener(){
             public void onDisplayAdded(int id){}
             public void onDisplayRemoved(int id){}
@@ -98,10 +101,34 @@ final class PowerIndicator implements AutoCloseable {
                 synchronized(PowerIndicator.this){displayChanged=true;if(state.enabled)queue();}
             }
         };
-        try{displays.registerDisplayListener(displayListener,ui);}catch(Exception failure){FallbackDiagnostics.record("功耗悬浮层屏幕监听",failure);}
         queue();
     }
+    // Screen sampling has its own listener. Track rotation only while the overlay is in use.
+    private synchronized Display overlayDisplay(){
+        if(!state.enabled)return null;
+        if(displays!=null)return displays.getDisplay(Display.DEFAULT_DISPLAY);
+        DisplayManager manager=context.getSystemService(DisplayManager.class);
+        if(manager==null)throw new IllegalStateException("显示服务不可用");
+        Display display=manager.getDisplay(Display.DEFAULT_DISPLAY);
+        if(display==null)return null;
+        try{manager.registerDisplayListener(displayListener,ui);}
+        catch(RuntimeException failure){FallbackDiagnostics.record("功耗悬浮层屏幕监听",failure);}
+        displays=manager;
+        displayChanged=true;
+        return display;
+    }
+    private void stopListening(){
+        if(displays==null)return;
+        try{displays.unregisterDisplayListener(displayListener);}catch(RuntimeException ignored){}
+        displays=null;
+    }
     String error(){return error;}
+    boolean burnInShift(){return burnInShift;}
+    synchronized void burnInShift(boolean enabled){
+        if(burnInShift==enabled)return;
+        burnInShift=enabled;
+        if(state.enabled&&interactive)queue();
+    }
     MonitorAppearance appearance(){return appearance;}
     synchronized void appearance(MonitorAppearance value){
         if(value.metrics!=appearance.metrics)resetSamples();
@@ -132,6 +159,7 @@ final class PowerIndicator implements AutoCloseable {
         }catch(Exception e){FallbackDiagnostics.record("清理旧功耗通知",FrameworkWatch.cause(e));}
     }
     private void removeLayer()throws Exception{
+        position.reset();
         tint.stop();
         drawnContent=null;drawnAppearance=null;
         releaseLandscapeBitmap();
@@ -172,7 +200,7 @@ final class PowerIndicator implements AutoCloseable {
         transaction.getMethod("setTrustedOverlay",SurfaceControl.class,boolean.class).invoke(tx,layer,true);
     }
     private void drawOverlay(MonitorAppearance appearance)throws Exception{
-        Display display=displays.getDisplay(Display.DEFAULT_DISPLAY);
+        Display display=overlayDisplay();
         if(display==null||display.getState()!=Display.STATE_ON){removeLayer();return;}
         if(paint==null)paint=new Paint(Paint.ANTI_ALIAS_FLAG);
         DisplayMetrics metrics=new DisplayMetrics();display.getRealMetrics(metrics);
@@ -203,25 +231,26 @@ final class PowerIndicator implements AutoCloseable {
         boolean landscape=metrics.widthPixels>metrics.heightPixels;
         boolean atBottom=appearance.landscapeBottom&&landscape;
         boolean newLayer=layer==null||width!=surfaceWidth||height!=surfaceHeight;
-        float x=(metrics.widthPixels-width)/2f,y=atBottom?Math.max(0,metrics.heightPixels-height):0;
-        // In landscape the compositor can otherwise sample the text at a half-pixel offset.
-        if(landscape)x=Math.round(x);
         int stack=layerStack;
         if(newLayer||displayChanged){
             stack=(Integer)Display.class.getMethod("getLayerStack").invoke(display);
             displayChanged=false;
         }
-        boolean positionChanged=newLayer||stack!=layerStack||x!=layerX||y!=layerY;
         if(newLayer){
             removeLayer();surfaceWidth=width;surfaceHeight=height;
             layer=new SurfaceControl.Builder().setName(LAYER_NAME).setBufferSize(width,height).setFormat(PixelFormat.TRANSLUCENT).setHidden(true).build();
             surface=Surface.class.getConstructor(SurfaceControl.class).newInstance(layer);
         }
+        boolean shift=burnInShift;
+        position.place(metrics.widthPixels-width,metrics.heightPixels-height,landscape,atBottom,shift,shift?SystemClock.uptimeMillis():0);
+        float x=position.x,y=position.y;
+        boolean positionChanged=newLayer||stack!=layerStack||x!=layerX||y!=layerY;
         if(!landscape)releaseLandscapeBitmap();
         PerformanceCollector.MonitorSample sample=performance;
         BatteryValues reading=battery;
         double fps=sample==null?Double.NaN:sample.fps;
-        boolean blackText=tint.blackText(appearance,Math.round(x),width);
+        // A small layer shift must not restart the status-bar tint listener.
+        boolean blackText=tint.blackText(appearance,Math.round(position.anchorX),width);
         foreground=blackText?Color.BLACK:FOREGROUND;
         String content=visibleContent(appearance,sample,reading,fps,scaleY,blackText);
         if(drawnAppearance!=appearance||!content.equals(drawnContent)||scaleX!=drawnScaleX||scaleY!=drawnScaleY
@@ -520,7 +549,10 @@ final class PowerIndicator implements AutoCloseable {
     }
     synchronized void enabled(boolean enabled){
         if(state.enabled==enabled)return;
-        state.enabled=enabled;resetSamples();queue();
+        state.enabled=enabled;
+        if(!enabled)stopListening();
+        displayState=readDisplayState();
+        resetSamples();queue();
     }
     synchronized boolean canSample(){
         return interactive&&(displayState==Display.STATE_ON||displayState==Display.STATE_UNKNOWN);
@@ -539,7 +571,9 @@ final class PowerIndicator implements AutoCloseable {
     }
     private int readDisplayState(){
         try{
-            Display display=displays==null?null:displays.getDisplay(Display.DEFAULT_DISPLAY);
+            if(!state.enabled)return Display.STATE_UNKNOWN;
+            DisplayManager manager=displays!=null?displays:context.getSystemService(DisplayManager.class);
+            Display display=manager==null?null:manager.getDisplay(Display.DEFAULT_DISPLAY);
             if(display!=null)return display.getState();
         }catch(RuntimeException ignored){}
         return Display.STATE_UNKNOWN;
@@ -566,7 +600,6 @@ final class PowerIndicator implements AutoCloseable {
     }
     @Override public void close(){
         tint.close();
-        try{displays.unregisterDisplayListener(displayListener);}catch(Exception ignored){}
         enabled(false);
     }
 }

@@ -20,6 +20,8 @@ final class UsageSettlement {
     final LinkedHashMap<Long, JSONObject> snapshots = new LinkedHashMap<>();
     private long homeSession = -1, homeRefreshAt, nextHomeRefresh;
     private Double homePower;
+    private long completedHomeId = -1;
+    private RetryGate homeRetry = new RetryGate();
 
     UsageSettlement(Main host) {
         this.host = host;
@@ -44,7 +46,36 @@ final class UsageSettlement {
         throw new IOException("应用统计正在更新，请稍后重试。");
     }
 
+    // Called under the sampler mutex. Explicit detail reads keep their on-demand behavior.
+    boolean homeRetryBlocked(long id) {
+        long now = SystemClock.elapsedRealtime();
+        boolean interactive = host.screenStateAvailable() && host.normalTrack.sampling.interactive;
+        return !host.deferred.captureSchedule.retry.ready(now, interactive)
+            || (completedHomeId == id && !homeRetry.ready(now, interactive));
+    }
+
+    boolean homeSettling(long id) {
+        if (queued.contains(id)) return true;
+        // The shared query can outlive the settlement worker's bounded wait.
+        if (host.deferred.eventRead == null || host.deferred.eventRead.isDone()) return false;
+        for (DeferredStats.Pending item : host.deferred.eventBatch) if (item.id == id) return true;
+        return false;
+    }
+
+    void requestHome(long id) {
+        if (homeRetryBlocked(id) || homeSettling(id)) return;
+        if (completedHomeId != id) {
+            completedHomeId = id;
+            homeRetry = new RetryGate();
+        }
+        request(id, homeRetry);
+    }
+
     void request(long id) {
+        request(id, null);
+    }
+
+    private void request(long id, RetryGate retry) {
         if (id < 1 || host.stopping || queued.contains(id) || queued.size() >= 8) return;
         long now = SystemClock.elapsedRealtime(), last = requested.getOrDefault(id, Long.MIN_VALUE / 2);
         if (now - last < 2000) return;
@@ -55,7 +86,7 @@ final class UsageSettlement {
         if (requested.size() > 64) requested.remove(requested.keySet().iterator().next());
         queued.add(id);
         try {
-            worker.execute(() -> settleViewed(id));
+            worker.execute(() -> settleViewed(id, retry));
         } catch (RejectedExecutionException shuttingDown) {
             queued.remove(id);
         }
@@ -110,7 +141,9 @@ final class UsageSettlement {
         if (sent.size() > 4) sent.remove(sent.keySet().iterator().next());
     }
 
-    void settleViewed(long id) {
+    private void settleViewed(long id, RetryGate retry) {
+        long startedWall = System.currentTimeMillis();
+        boolean incomplete = true;
         try {
             // One system event read is shared with periodic capture and other views.
             // Wait for it outside the sampler mutex, then plan attribution from SQLite.
@@ -119,6 +152,11 @@ final class UsageSettlement {
                 boolean includesRecord;
                 synchronized (host.mutex) {
                     if (host.stopping) return;
+                    if (retry != null && homeRetryBlocked(id)) {
+                        // A shared event read may have failed while this request was queued.
+                        retry = null;
+                        return;
+                    }
                     host.deferred.captureAsync(true, id);
                     task = host.deferred.eventRead;
                     if (task == null) break;
@@ -128,6 +166,8 @@ final class UsageSettlement {
                 try {
                     task.get(8, TimeUnit.SECONDS);
                 } catch (TimeoutException slow) {
+                    // Keep the read alive. Its eventual result determines success or backoff.
+                    retry = null;
                     break;
                 } catch (ExecutionException failed) {
                     /* Capture harvest reports the underlying cause. */
@@ -142,6 +182,10 @@ final class UsageSettlement {
             synchronized (host.mutex) {
                 if (host.stopping) return;
                 host.deferred.commit(result);
+                // Capture failures can be absorbed by DeferredStats. Check outstanding work,
+                // excluding the normal wait for late events at the end of a discharge.
+                if (retry != null) incomplete = host.deferred.pendingSamples(id)
+                    || host.deferred.readyTail(id, startedWall) && host.deferred.pending(id);
             }
             if (!host.stopping) host.deferred.legacyIntervalApps(id);
         } catch (InterruptedException interrupted) {
@@ -150,6 +194,10 @@ final class UsageSettlement {
             if (!host.stopping) FallbackDiagnostics.record("应用耗电结算", error);
         } finally {
             synchronized (host.mutex) {
+                if (retry != null && !host.stopping) {
+                    if (incomplete) retry.failed(SystemClock.elapsedRealtime(), 60_000);
+                    else retry.reset();
+                }
                 queued.remove(id);
             }
         }

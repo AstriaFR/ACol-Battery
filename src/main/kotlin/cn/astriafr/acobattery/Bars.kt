@@ -152,9 +152,10 @@ internal class Bars(val ui:Front,private val select:(Int)->Unit):View(ui.app){
         val tone=(ui.muted and 0xffffff) or ((255*opacity).roundToInt() shl 24)
         paint.strokeWidth=ui.unit*if(dashboard).7f else .9f;paint.pathEffect=grid
         paint.textSize=ui.unit*10;paint.textAlign=Paint.Align.RIGHT
-        for(i in 0..3){
-            val y=top+(base-top)*i/3
-            if(dashboard&&i==3)paint.pathEffect=null
+        val divisions=axis.labels.lastIndex
+        for(i in axis.labels.indices){
+            val y=top+(base-top)*i/divisions
+            if(dashboard&&i==divisions)paint.pathEffect=null
             paint.color=ui.hair
             c.drawLine(0f,y,w,y,paint)
             paint.color=tone;c.drawText(axis.labels[i],width-3*ui.unit,y+ui.unit*3,paint)

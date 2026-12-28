@@ -477,8 +477,7 @@ final class AdvancedRestore {
                     synchronized(OplusVotes.class){
                         if(Pd20W.uses(node)&&pd20w.ownsWiredVotes())continue;
                         if(node==OplusVotes.Node.FV_MAX&&chargingAcceleration.ownsFloatVoltage())continue;
-                        if(chargingAcceleration.enabled()&&ACCELERATION_CONFLICTS.contains(node)&&
-                            (node!=OplusVotes.Node.COOL_DOWN||chargingAcceleration.managesCoolDown()))continue;
+                        if(chargingAcceleration.enabled()&&ACCELERATION_CONFLICTS.contains(node))continue;
                         chargingAcceleration.beforeManualOverride(node);
                         OplusVotes.restoreIfUnforced(node,value,gaugeUpdate);
                     }

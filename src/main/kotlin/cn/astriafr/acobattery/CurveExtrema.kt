@@ -8,12 +8,11 @@ import android.graphics.Path
 import kotlin.math.ceil
 
 /** Cache both the measured text and its position while the inspection cursor moves. */
-internal class CurveExtrema(private val chart:Curve) {
-    private val u=chart.ui.unit
+internal class CurveExtrema(private val u:Float,private val kind:String,
+                            private val signals:List<Signal>,colors:List<Int>) {
     private val paint=Paint(Paint.ANTI_ALIAS_FLAG).apply{
         textSize=8f*u
         strokeJoin=Paint.Join.ROUND
-        strokeWidth=1.6f*u
     }
     private val layout=ExtremaLayout(u,paint.descent()-paint.ascent())
     private val maskPaint=Paint().apply{
@@ -28,10 +27,10 @@ internal class CurveExtrema(private val chart:Curve) {
         val high=ExtremumLabel(true,color)
         val low=if(both)ExtremumLabel(false,color) else null
     }
-    private val marks=chart.signals.mapIndexed { i,signal->
-        if(chart.kind=="performance")Marks(chart.colors[i],true) else when(signal.key){
-            "voltage","temp","power","ram"->Marks(chart.colors[i],true)
-            "current"->Marks(chart.colors[i],false)
+    private val marks=signals.mapIndexed { i,signal->
+        if(kind=="performance")Marks(colors[i],true) else when(signal.key){
+            "voltage","temp","power","ram"->Marks(colors[i],true)
+            "current"->Marks(colors[i],false)
             else->null
         }
     }
@@ -44,7 +43,7 @@ internal class CurveExtrema(private val chart:Curve) {
     fun bind(index:Int,sx:Double,dx:Double,sy:Double,dy:Double){
         dirty=true // Even an unmarked curve changes the available space.
         val pair=marks[index]?:return
-        val signal=chart.signals[index]
+        val signal=signals[index]
         fun bindPoint(label:ExtremumLabel,point:TraceExtrema.Point){
             label.x=(point.time*sx+dx).toFloat()
             label.y=(point.anchor*sy+dy).toFloat()
@@ -88,24 +87,30 @@ internal class CurveExtrema(private val chart:Curve) {
         layout.arrange(labels,left,right,top,bottom)
     }
 
-    fun draw(canvas:Canvas,left:Float,right:Float,top:Float,bottom:Float,paths:Array<Path?>){
+    fun prepare(keys:Set<String>,left:Float,right:Float,top:Float,bottom:Float,paths:Array<Path?>){
         for(i in active.indices){
-            val enabled=chart.signals[i].key in chart.keys
+            val enabled=signals[i].key in keys
             if(active[i]!=enabled){active[i]=enabled;dirty=true}
         }
         if(dirty){
             arrange(left,right,top,bottom,paths)
             dirty=false
         }
+    }
+
+    fun draw(canvas:Canvas,surface:Int,style:CurveStyle){
+        val scale=style.widthScale(kind=="performance")
+        paint.strokeWidth=1.6f*u*scale
+        val radius=1.15f*u*scale
         for(i in labels.indices){
             val label=labels[i]
             if(!label.left.isFinite())continue
             val baseline=label.top-paint.ascent()
-            paint.color=chart.ui.surface;paint.alpha=180;paint.style=Paint.Style.STROKE
+            paint.color=surface;paint.alpha=style.alpha;paint.style=Paint.Style.STROKE
             canvas.drawText(label.text,label.left,baseline,paint)
-            paint.color=label.color;paint.alpha=174;paint.style=Paint.Style.FILL
+            paint.color=label.color;paint.alpha=style.alpha;paint.style=Paint.Style.FILL
             canvas.drawText(label.text,label.left,baseline,paint)
-            canvas.drawCircle(label.x,label.y,1.15f*u,paint)
+            canvas.drawCircle(label.x,label.y,radius,paint)
         }
     }
 }

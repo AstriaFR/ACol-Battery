@@ -47,7 +47,6 @@ final class PerformanceCollector implements AutoCloseable {
     private long previousSession=-1,previousAt,recordFramesSince;
     private Map<Integer,long[]> previousCpu=Collections.emptyMap();
     private boolean previousScreen;
-    private boolean previousMinimumFps;
     private IBinder flinger;
     private FocusedTask.Lookup focusedTaskLookup;
     private FpsSource layerSource;
@@ -133,7 +132,7 @@ final class PerformanceCollector implements AutoCloseable {
                 if(same&&elapsed<=previousAt)return;
                 boolean gap=!same||elapsed-previousAt>Math.max(5000,interval*3);
                 boolean minimumFps=selection.performance(GameMetrics.MINIMUM_FPS);
-                if(gap||!previousScreen||minimumFps&&!previousMinimumFps)recordFramesSince=System.nanoTime();
+                if(gap||!previousScreen)recordFramesSince=System.nanoTime();
                 long fpsDeadline=System.nanoTime()+TimeUnit.MILLISECONDS.toNanos(FPS_WAIT_MS);
                 CompletableFuture<FpsSample> frames=screen&&selection.recordsFps()&&hardware.fpsSource==requestedSource
                     ?sampleFps(hardware,interval):null;
@@ -164,10 +163,14 @@ final class PerformanceCollector implements AutoCloseable {
                 }
                 row.put(number(maxTemperature));
                 row.put(memory==null?JSONObject.NULL:memory.usedGB());
-                row.put(number(minimumFps?frameSample.minimum(Math.max(recordFramesSince,screenChangedAtNanos)):Double.NaN,10));
+                double minimum=minimumFps?frameSample.minimum(Math.max(recordFramesSince,screenChangedAtNanos)):Double.NaN;
+                row.put(number(minimum,10));
                 previousCpu=selection.performance(CPU_CHART)?hardware.cpu:Collections.emptyMap();
-                previousAt=elapsed;previousSession=session;previousScreen=screen;previousMinimumFps=minimumFps;
-                if(!closed)sink.accept(session,start,wall,row,metadata());
+                previousAt=elapsed;previousSession=session;previousScreen=screen;
+                // Only attribute FPS values saved in this row, never a monitor-only read.
+                boolean recorded=selection.performance(FPS)&&Double.isFinite(fps)||Double.isFinite(minimum);
+                int source=recorded?(hardware.fpsSource.callback?2:1):0;
+                if(!closed)sink.accept(session,start,wall,row,metadata().put("fpsSources",source));
             }catch(Throwable e){System.err.println("Performance snapshot skipped: "+e.getClass().getSimpleName());}
         });
         if(!scheduled)sampleMonitorFps(shared,interval);
@@ -318,11 +321,11 @@ final class PerformanceCollector implements AutoCloseable {
         JSONArray thermal=new JSONArray();if(thermalSensors!=null)for(ThermalSensor sensor:thermalSensors)thermal.put(new JSONObject().put("label",sensor.label).put("path",sensor.path));
         meta=new JSONObject().put("clusters",list).put("gpuMaxMHz",number(currentGpu==null?Double.NaN:currentGpu.maxMHz))
             .put("gpuFrequencySource",currentGpu==null?"":String.join(" → ",currentGpu.clocks)).put("gpuUsageSource",currentGpu==null?"":currentGpu.load.isEmpty()?currentGpu.busy:currentGpu.load)
-            .put("fpsSource","SurfaceFlinger / actualPresentTime or WindowManager / TaskFpsCallback").put("cpuUsageSource","/proc/stat")
+            .put("cpuUsageSource","/proc/stat")
             .put("temperatureIndex",8+clusters.size()*2).put("temperatureSources",thermal)
             .put("memoryIndex",9+clusters.size()*2).put("memoryTotalGB",memoryTotalBytes>0?memoryTotalBytes/1e9:JSONObject.NULL)
             .put("minimumFpsIndex",10+clusters.size()*2)
-            .put("method","频率为采样时读数；CPU 使用率为相邻采样的忙闲计数差，GPU 使用率为驱动当前负载；CPU/GPU 温度取识别到的温度节点最大值；帧率按前台画面最近的实际呈现帧计算。缺失数据留空。");
+            .put("method","频率为采样时读数；CPU 使用率为相邻采样的忙闲计数差，GPU 使用率为驱动当前负载；CPU/GPU 温度取识别到的温度节点最大值。缺失数据留空。");
         metadataGpu=currentGpu;metadataSensors=thermalSensors;
         return meta;
     }

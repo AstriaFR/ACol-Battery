@@ -9,8 +9,11 @@ import android.widget.*
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** The text, tag boundaries and option lists come from advancedInfoPage. */
+internal fun parameterHelpSections(advanced:JSONArray,wireless:Boolean)=
+    advanced.objects().filter{wireless||!it.optBoolean("requiresWireless")}
+
 internal fun Front.parameterHelp(){
+    val wireless=wirelessHelpAvailable
     fun rich(parts:JSONArray):SpannableStringBuilder{
         val out=SpannableStringBuilder()
         for(i in 0 until parts.length()){
@@ -73,7 +76,9 @@ internal fun Front.parameterHelp(){
         }
     }
     read({
-        app.assets.open("frontend-help.json").bufferedReader().use{JSONObject(it.readText()).getJSONArray("advanced").objects()}
+        app.assets.open("frontend-help.json").bufferedReader().use{
+            parameterHelpSections(JSONObject(it.readText()).getJSONArray("advanced"),wireless)
+        }
     }){sections->
         sections.forEachIndexed{i,section->
             body.card(14,if(i==0)tint else surface){

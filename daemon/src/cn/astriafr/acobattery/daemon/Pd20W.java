@@ -68,6 +68,7 @@ final class Pd20W {
     private final String boot;
     private final Driver driver;
     private Session session;
+    private boolean maintenanceResume;
     private volatile long next=Long.MAX_VALUE;
     private volatile int retries;
     private String problem="";
@@ -100,6 +101,7 @@ final class Pd20W {
                     new ForceState(saved.getBoolean("batteryActive"),saved.getInt("batteryValue")),cells,icl,target,
                     enabled,saved.optBoolean("stock",enabled),bounded(saved.optInt("previousInput"),Node.WIRED_ICL),
                     bounded(saved.optInt("previousBattery"),Node.WIRED_FCC));
+                maintenanceResume=enabled&&saved.optBoolean("maintenance");
                 next=0;
             }
         }catch(IOException|JSONException ignored){}
@@ -169,15 +171,21 @@ final class Pd20W {
         return !interactive&&retries>=RetryGate.QUICK_RETRIES?Long.MAX_VALUE:next;
     }
 
+    private static void checkVote(ForceState current,int target)throws IOException{
+        if(current.active&&current.value!=target)
+            throw new IOException("普通有线电流已被其他设置更改");
+    }
+
     // Same-boot restart: the journal describes intent. Check both votes before repairing either.
     private void resumeVotes()throws IOException{
         ForceState input=driver.read(Node.WIRED_ICL,true);
         ForceState battery=driver.read(Node.WIRED_FCC,true);
-        if(input.active&&input.value!=session.inputTarget||battery.active&&battery.value!=session.batteryTarget)
-            throw new IOException("普通有线电流已被其他设置更改");
+        checkVote(input,session.inputTarget);
+        checkVote(battery,session.batteryTarget);
         if(!input.active)driver.writeIfUnchanged(Node.WIRED_ICL,new ForceState(true,session.inputTarget),input);
         if(!battery.active)driver.writeIfUnchanged(Node.WIRED_FCC,new ForceState(true,session.batteryTarget),battery);
         if(!votesMatch(session.cells))throw new IOException("普通充电加速电流未生效");
+        if(maintenanceResume)remember(session);
         next=Long.MAX_VALUE;
         problem="";
     }
@@ -188,6 +196,10 @@ final class Pd20W {
             try{
                 if(!parent.getAsBoolean()||optedOut){
                     release();
+                    return;
+                }
+                if(maintenanceResume&&session.cells!=cells){
+                    disable();
                     return;
                 }
                 if(session!=null&&(!session.enabled||cells!=1&&cells!=2||session.cells!=cells))release();
@@ -265,7 +277,10 @@ final class Pd20W {
         if(session==null)return;
         next=0;
         if(session.enabled)remember(session.state(false,true));
-        restore();
+        restoreVotes();
+        remember(null);
+        next=Long.MAX_VALUE;
+        retries=0;
     }
 
     void retry(long now,boolean interactive){
@@ -279,8 +294,20 @@ final class Pd20W {
         }
     }
 
-    void close(){
+    void close(){close(false);}
+
+    void close(boolean resume){
         synchronized(OplusVotes.class){
+            if(resume&&parent.getAsBoolean()){
+                // Release owned votes for a resumable stop. Keep the journal for conflict checks.
+                // Import clears the parent switch, so the next sync only finishes cleanup.
+                if(session!=null&&session.enabled)try{
+                    remember(session.committed(),true);
+                    restoreVotes();
+                    return;
+                }catch(IOException|RuntimeException conflict){/* Do not retry this as a fresh enable. */}
+                try{saveOff.accept(true);}catch(RuntimeException ignored){/* Still release owned votes. */}
+            }
             try{release();}catch(IOException|RuntimeException ignored){/* Keep the journal for the next daemon. */}
         }
     }
@@ -293,7 +320,9 @@ final class Pd20W {
             savedInput>0?savedInput:INPUT_CURRENT,battery>0?battery:cells==1?4400:2200,false,false,0,0);
     }
 
-    private void remember(Session value)throws IOException {
+    private void remember(Session value)throws IOException {remember(value,false);}
+
+    private void remember(Session value,boolean maintenance)throws IOException {
         try{
             if(value==null)Files.deleteIfExists(journal.toPath());
             else{
@@ -302,13 +331,15 @@ final class Pd20W {
                     .put("previousInput",value.previousInput).put("previousBattery",value.previousBattery)
                     .put("inputActive",value.input.active).put("inputValue",value.input.value)
                     .put("batteryActive",value.battery.active).put("batteryValue",value.battery.value);
+                if(maintenance)data.put("maintenance",true);
                 Owner.write(journal,data.toString());
             }
         }catch(IOException|JSONException|RuntimeException failure){throw new IOException("普通充电加速状态保存失败。",failure);}
         session=value;
+        maintenanceResume=maintenance;
     }
 
-    private void restore()throws IOException {
+    private void restoreVotes()throws IOException {
         IOException failure=null;
         try{restore(Node.WIRED_FCC,session.battery,session.batteryTarget,session.previousBattery);}catch(IOException error){failure=error;}
         try{restore(Node.WIRED_ICL,session.input,session.inputTarget,session.previousInput);}catch(IOException error){
@@ -316,13 +347,11 @@ final class Pd20W {
             else failure.addSuppressed(error);
         }
         if(failure!=null)throw failure;
-        remember(null);
-        next=Long.MAX_VALUE;
-        retries=0;
     }
 
     private void restore(Node node,ForceState original,int temporary,int previous)throws IOException {
-        ForceState current=driver.read(node,false);
+        ForceState current=driver.read(node,maintenanceResume);
+        if(maintenanceResume)checkVote(current,temporary);
         if(session.stock){
             // Release only our vote; do not overwrite a newer external value.
             if(current.active&&(current.value==temporary||previous>0&&current.value==previous))

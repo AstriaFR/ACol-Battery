@@ -21,6 +21,9 @@ final class PowerInputs {
     private List<File> supplies=Collections.emptyList();private long nextScan;
     PowerInputs(File directory,Reader read){this.directory=directory;this.read=read;}
     synchronized void invalidate(){nextScan=0;}
+    static boolean wireless(String name,String type){
+        return "wireless".equals(name)||"wls".equals(name)||"Wireless".equalsIgnoreCase(type);
+    }
     private String value(File node,StringBuilder details){
         try{String value=read.read(node.getPath());return value==null?"":value.trim();}
         catch(Exception error){if(details!=null)details.append(node).append(": ").append(error.getClass().getSimpleName()).append(": ").append(error.getMessage()).append('\n');return "";}
@@ -32,7 +35,7 @@ final class PowerInputs {
         }
         File[] entries=directory.listFiles();if(entries!=null)for(File supply:entries){
             String type=value(new File(supply,"type"),null);
-            if(type.equals("USB")||type.startsWith("USB_")||type.equals("Mains")||type.equals("UPS")||type.equals("Wireless")||type.equals("Dock"))selected.add(supply);
+            if(type.equals("USB")||type.startsWith("USB_")||type.equals("Mains")||type.equals("UPS")||wireless(supply.getName(),type)||type.equals("Dock"))selected.add(supply);
         }
         selected.removeIf(supply->"Device".equalsIgnoreCase(value(new File(supply,"scope"),null)));
         supplies=new ArrayList<>(selected);nextScan=System.nanoTime()+60000000000L;

@@ -12,7 +12,10 @@ internal class Bars {
     var swipe:(Int)->Unit={}
     var idle:()->Unit={}
     var turning=false
-    val interacting get()=turning
+    var dragging=false
+    val interacting get()=turning||dragging
+    var dismissed=0
+    fun dismissUsage(){dismissed++}
     val pending=ArrayDeque<()->Unit>()
     var visible:BarPage?=null
     lateinit var finish:()->Unit
@@ -145,8 +148,43 @@ private fun paging(){
     hourly.reset(today)
     while(hours.pending.isNotEmpty())hours.pending.removeFirst().invoke()
     check(hours.visible!!.labels.first()=="3.0")
-    hourly.move(-1);hours.finish()
+    hours.swipe(-1);hours.finish()
     check(hours.visible!!.labels.first()=="3.0")
+    // The last settlement can arrive while the finger is down or the day is turning.
+    hours.dragging=true
+    peak=4.5
+    axis=RecordEnergyScale(yesterday,today)
+    hourly.reset(yesterday)
+    check(hours.pending.isEmpty())
+    hours.dragging=false
+    hours.idle()
+    while(hours.pending.isNotEmpty())hours.pending.removeFirst().invoke()
+    check(hours.visible!!.labels.first()=="4.5")
+    hours.swipe(1)
+    peak=6.0
+    axis=RecordEnergyScale(yesterday,today)
+    hourly.reset(yesterday)
+    hours.finish()
+    while(hours.pending.isNotEmpty())hours.pending.removeFirst().invoke()
+    check(hours.visible!!.labels.first()=="6.0"&&hours.preview(1)==null)
+    // A pending metric selection must receive the final snapshot on the selected metric.
+    val metrics=Bars()
+    var snapshot=1L
+    var power=true
+    val selector=BarPager<Boolean,Long>(metrics,adjacent={_,_->null},extra={listOf(!it)},
+        fetch={key->
+            val captured=if(key)snapshot else -snapshot
+            val read={captured}
+            read
+        },prepare={_,n->BarPage(longArrayOf(n)){}},selected={power=it})
+    selector.reset(true)
+    metrics.pending.removeFirst().invoke()
+    check(selector.selectInPlace{false}&&metrics.dismissed==1&&power)
+    snapshot=2
+    selector.reset(true)
+    while(metrics.pending.isNotEmpty())metrics.pending.removeFirst().invoke()
+    check(!power&&!metrics.turning&&metrics.visible!!.values.single()==-2L)
+    check(selector.selectInPlace{true}&&power&&metrics.visible!!.values.single()==2L)
     println("Pager: neighbor reuse, deferred turn, stale callbacks, month boundary and opacity passed")
 }
 

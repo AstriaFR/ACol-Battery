@@ -156,7 +156,16 @@ public final class Main {
     final DeferredStats deferred;
     long performanceSession=-1,performanceMetaSession=-1;
     String performanceMetaText="";
+    private int performanceFpsSources;
     final Core.Cadence performanceCadence=new Core.Cadence(Math.round(DEFAULT_GAME_SECONDS*1000));
+
+    private int savedFpsSources(long id)throws JSONException{
+        if(performanceMetaSession==id)return performanceFpsSources;
+        // Restore once per session. A legacy profile cannot establish the earlier source.
+        try(Cursor c=db.rawQuery("SELECT meta FROM performance_profiles WHERE session=?",new String[]{""+id})){
+            return c.moveToFirst()?new JSONObject(c.getString(0)).optInt("fpsSources",-1):0;
+        }
+    }
 
     public static void main(String[] args) {
         boolean recorder=args.length==2&&!args[0].startsWith("--")&&new File(args[1]).getAbsoluteFile().equals(Owner.BASE.getAbsoluteFile());
@@ -171,8 +180,8 @@ public final class Main {
     static void run(String[] args,String attempt)throws Exception {
         if(android.os.Process.myUid()!=0) { System.err.println("root required");System.exit(1); }
         if(args.length>0 && args[0].equals("--client")) { DaemonServer.client(Arrays.copyOfRange(args,1,args.length));return; }
-        Context ctx=Admin.context();
         if(args.length>0 && args[0].equals("--probe")) {
+            Context ctx=Admin.context();
             System.load(args[1]+"/bin/libcurvewait.so");
             JSONObject report=new JSONObject();
             report.put("androidSdk",Build.VERSION.SDK_INT).put("androidVersion",Build.VERSION.RELEASE);
@@ -201,8 +210,13 @@ public final class Main {
             report.put("fallbackDiagnostics",FallbackDiagnostics.snapshot());System.out.println(report);System.exit(0);
         }
         if(args.length!=2)throw new IllegalArgumentException("module and data directory required");
+        File data=new File(args[1]);
+        if(new File(data,AllDataReset.PENDING).exists())throw new IOException("清除全部数据未完成，请重新打开应用继续清除。");
+        FallbackDiagnostics.setSink((title,report)->{try{new ErrorLogStore(new File(data,"error-logs")).append("runtime",title,report);}catch(Exception ignored){}});
+        FrameworkWatch.awaitReady();
+        Context ctx=Admin.context();
         System.err.println("BatteryCurves: opening database");
-        Main app=new Main(ctx,new File(args[0]),new File(args[1]));
+        Main app=new Main(ctx,new File(args[0]),data);
         System.load(args[0]+"/bin/libcurvewait.so");
         try{
             boolean allowed=startupHold(ctx);
@@ -248,11 +262,25 @@ public final class Main {
         },"curve-sampler");collector.start();
     }
 
+    private static String recorderBootId(){
+        String path="/proc/sys/kernel/random/boot_id";
+        String id=read(path);
+        for(int delay=50;id.length()!=36&&delay<=100;delay*=2){
+            SystemClock.sleep(delay);
+            id=read(path);
+        }
+        if(id.length()!=36)FallbackDiagnostics.record("充电监护启动","记录进程无法读取有效的 boot_id");
+        if(!"1".equals(System.getenv("ACO_CHARGING_WATCHDOG"))){
+            String issue=System.getenv("ACO_CHARGING_WATCHDOG_ERROR");
+            FallbackDiagnostics.record("原生充电监护启动",issue==null?"记录进程未收到原生监护就绪标志":issue);
+        }
+        return id;
+    }
+
     Main(Context ctx,File module,File data) throws Exception {
         this.ctx=ctx;this.module=module;this.data=data;data.mkdirs();
         wakeLock=new SamplerWakeLock(ctx,false);
         if(new File(data,AllDataReset.PENDING).exists())throw new IOException("清除全部数据未完成，请重新打开应用继续清除。");
-        FallbackDiagnostics.setSink((title,report)->{try{new ErrorLogStore(new File(data,"error-logs")).append("runtime",title,report);}catch(Exception ignored){}});
         screenState=createScreenState();
         recordingEnabled=!new File(data,"recording.disabled").exists();
         recordingProblem=read(new File(data,RecordingGate.PROBLEM).getPath());
@@ -267,7 +295,7 @@ public final class Main {
                 Files.deleteIfExists(new File(data,name).toPath());
             System.err.println("Previous curve records removed; starting a fresh database");
         }
-        boot=read("/proc/sys/kernel/random/boot_id");
+        boot=recorderBootId();
         gaugeUpdate=new GaugeUpdate(data,boot);
         // OPLUS Android 17's default sync-mode resolver expects an app-bound array.
         // Supply both modes explicitly so a root app_process needs no app binding.
@@ -302,12 +330,14 @@ public final class Main {
         boolean powerDisplayOn=restorePowerDisplayEnabled(savedPowerDisplay,boot);
         if(powerDisplayOn&&!"1".equals(savedPowerDisplay))savePowerDisplayEnabled(true);
         powerIndicator=new PowerIndicator(ctx,powerDisplayOn,
-            MonitorAppearance.load(runtimeValue("monitor_appearance"),"1".equals(runtimeValue("monitor_task_fps_callback")),runtimeValue(ORDER_KEY)));
+            MonitorAppearance.load(runtimeValue("monitor_appearance"),"1".equals(runtimeValue("monitor_task_fps_callback")),runtimeValue(ORDER_KEY)),
+            MonitorPosition.loadShift(runtimeValue(MonitorPosition.SHIFT_KEY)));
         if(reset)Files.delete(resetFlag.toPath());
         performance=new PerformanceCollector((id,start,wall,row,meta)->{
             synchronized(mutex){
                 if(stopping||!fastEnabled||gameTrack.session!=id||gameTrack.startElapsed!=start)return;
-                String metaText=meta.toString();
+                int sources=savedFpsSources(id)|meta.getInt("fpsSources");
+                String metaText=meta.put("fpsSources",sources).toString();
                 db.beginTransaction();try{
                     if(performanceMetaSession!=id||!metaText.equals(performanceMetaText))db.execSQL("INSERT INTO performance_profiles(session,meta) VALUES(?,?) ON CONFLICT(session) DO UPDATE SET meta=excluded.meta",new Object[]{id,metaText});
                     db.execSQL("INSERT OR IGNORE INTO performance_samples(session,x,data,wall) VALUES(?,?,?,?)",new Object[]{id,row.getLong(0),row.toString(),wall});
@@ -315,6 +345,7 @@ public final class Main {
                 }finally{db.endTransaction();}
                 performanceMetaSession=id;
                 performanceMetaText=metaText;
+                performanceFpsSources=sources;
             }
         },powerIndicator::updateFps);
         gameMode.syncFpsSource();
@@ -559,6 +590,10 @@ public final class Main {
         synchronized void pause(long ticket,long millis)throws InterruptedException{
             if(ticket==generation&&millis>0)wait(millis);
         }
+    }
+    // Settings can also be changed directly, outside the IPC dispatcher's synchronized block.
+    void notifySettingsChanged(){
+        synchronized(mutex){mutex.notifyAll();}
     }
     void wakeCollector(){
         waitRetry.signal();
@@ -978,12 +1013,15 @@ public final class Main {
         if(appMetadata!=null)appMetadata.close();
         advancedRestore.close();
         chargingAcceleration.close(stopReason);
-        pd20w.close();
+        boolean resume=Core.resumableStop(stopReason);
+        pd20w.close(resume&&chargingAcceleration.enabled()&&!"1".equals(runtimeValue(Pd20W.KEY)));
         synchronized(mutex) {
             // Updating code or reconnecting framework proxies suspends ownership,
             // not the charge/discharge session. Completed samples are already durable.
-            if(!Core.resumableStop(stopReason)){stopGame(null,stopReason);recorder.finish(normalTrack,stopReason);}
-            if(!Core.resumableStop(stopReason))deferred.capture(true,0);
+            if(!resume){
+                stopGame(null,stopReason);recorder.finish(normalTrack,stopReason);
+                deferred.capture(true,0);
+            }
             db.close();lock.release();lockFile.close();
         }
     }

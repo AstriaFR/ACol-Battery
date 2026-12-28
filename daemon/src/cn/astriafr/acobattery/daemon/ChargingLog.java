@@ -26,11 +26,21 @@ final class ChargingLog {
         if(head.length==values.length)for(int i=0;i<head.length;i++)result.put(head[i].trim(),values[i].trim());
         return result;
     }
+    // IBAT uses the same signed mA convention as BCC, including while discharging.
+    static void applyCurrent(Core.Reading r,Map<String,String> log){
+        if(Core.finite(r.current))return;
+        Integer ma=BatteryService.integer(log.get("ibat_ma"));
+        if(ma!=null&&Core.validGaugeCurrent(ma)){
+            r.current=ma;
+            r.currentSource="ibat_ma";
+        }
+    }
     static final class Sample {
         private final String[] header;
         private final Map<String,String> data;
         Sample(String[] header,Map<String,String> data){this.header=header;this.data=data;}
         String[] header(){return header;}
+        Map<String,String> data(){return data;}
         double temperature(){return Core.parse(data.getOrDefault("batt_temp",""))/10.0;}
         void applyCharging(Core.Reading r){
             r.chargingProtocol=null;

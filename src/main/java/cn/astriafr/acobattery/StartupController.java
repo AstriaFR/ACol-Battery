@@ -268,7 +268,7 @@ final class StartupController {
         Button cancel=ButtonText.create(app);cancel.setText("取消");cancel.setTextColor(Color.rgb(7,130,103));cancel.setBackgroundColor(Color.TRANSPARENT);buttons.addView(cancel,new LinearLayout.LayoutParams(-2,-1));
         buttons.addView(new View(app),new LinearLayout.LayoutParams(0,1,1));
         Button confirm=ButtonText.create(app);confirm.setText("确认重建");confirm.setTextColor(Color.rgb(190,65,65));confirm.setBackgroundColor(Color.TRANSPARENT);buttons.addView(confirm,new LinearLayout.LayoutParams(-2,-1));
-        AlertDialog dialog=new AlertDialog.Builder(app).setView(panel).create();cancel.setOnClickListener(v->dialog.dismiss());confirm.setOnClickListener(v->{dialog.dismiss();chooseDatabaseBackup();});dialog.show();
+        AlertDialog dialog=new AlertDialog.Builder(app).setView(panel).create();cancel.setOnClickListener(v->dialog.dismiss());confirm.setOnClickListener(v->{dialog.dismiss();chooseDatabaseBackup();});ButtonText.show(dialog);
     }
     private void chooseDatabaseBackup(){
         if(!canRebuild||awaitingDatabaseBackup||rebuilding||app.destroyed)return;
@@ -527,8 +527,7 @@ final class StartupController {
         Button acknowledge=ButtonText.create(app,16);acknowledge.setText("继续使用");acknowledge.setTextColor(green);acknowledge.setBackgroundColor(Color.TRANSPARENT);actions.addView(acknowledge,new LinearLayout.LayoutParams(-2,-1));
         AlertDialog dialog=new AlertDialog.Builder(app).setView(panel).create();startupNotice=dialog;
         dialog.setCanceledOnTouchOutside(false);report.setOnClickListener(v->{dialog.dismiss();openReport(downgradeReport,true);});acknowledge.setOnClickListener(v->dialog.dismiss());dialog.setOnDismissListener(v->{if(startupNotice==dialog)startupNotice=null;});
-        dialog.show();
-        if(dialog.getWindow()!=null){dialog.getWindow().setBackgroundDrawableResource(android.R.color.transparent);dialog.getWindow().setLayout(Math.min(app.getResources().getDisplayMetrics().widthPixels-app.dp(32),app.dp(600)),-2);}
+        ButtonText.showPanel(dialog,Math.min(app.getWindowManager().getCurrentWindowMetrics().getBounds().width()-app.dp(32),app.dp(600)));
         pendingNotices=java.util.Collections.emptyList();
     }
 }

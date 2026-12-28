@@ -24,22 +24,33 @@ internal fun coolingSections(data:JSONObject):List<CoolingSection> = buildList{
     fun section(title:String,description:String,vararg cols:Column){
         add(CoolingSection(title,description,cols.toList()))
     }
-    data.optJSONObject("wired")?.let{wired->
-        fun values(key:String):List<Int>{
-            val a=wired.optJSONArray(key)?:return emptyList()
-            return List(a.length()){i->
-                val number=(a.opt(i) as? Number)?.toDouble()
-                if(number!=null&&number>=0&&number%1.0==0.0)number.toInt() else -1
-            }
+    fun JSONObject.values(key:String):List<Int>{
+        val a=optJSONArray(key)?:return emptyList()
+        return List(a.length()){i->
+            val number=(a.opt(i) as? Number)?.toDouble()
+            if(number!=null&&number>=0&&number%1.0==0.0)number.toInt() else -1
         }
+    }
+    data.optJSONObject("wired")?.let{wired->
         for((key,title) in listOf("normal" to "普通有线","pdqc" to "PD / QC","vooc" to "VOOC 有线输入")){
-            val current=values(key)
+            val current=wired.values(key)
             if(current.isEmpty())continue
             val cols=mutableListOf(Column("输入限流（mA）",current))
-            val voltages=values("pdqcVoltage").take(current.size)
+            val voltages=wired.values("pdqcVoltage").take(current.size)
             if(key=="pdqc"&&voltages.isNotEmpty())cols+=Column("电压档（mV）",voltages)
             section(title,"设备树实读，上限 ${current.size} 档。更高档位按末档处理。",*cols.toTypedArray())
         }
+    }
+    data.optJSONObject("wireless")?.let{wireless->
+        fun wirelessGroup(title:String,vararg modes:Pair<String,String>){
+            val columns=modes.mapNotNull{(key,name)->
+                // WLS uses the level as the array index. Zero releases its vote.
+                wireless.values(key).drop(1).takeIf{it.isNotEmpty()}?.let{Column(name,it)}
+            }
+            if(columns.isNotEmpty())add(CoolingSection(title,"",columns))
+        }
+        wirelessGroup("普通无线（mA）","bpp" to "BPP","epp" to "EPP","epp-plus" to "EPP+")
+        wirelessGroup("无线快充（mA）","airvooc" to "AIRVOOC","airsvooc" to "AIRSVOOC")
     }
     val missing="未读到可匹配的快充档位配置。"
     data.optJSONObject("vooc")?.let{

@@ -5,26 +5,29 @@ final class ChargingCurrentControl {
     static final int MIN_CURRENT=1000, MAX_CURRENT=15000, FINE_CURRENT_STEP=100, HIGH_SOC_START_CURRENT=800;
     // Protocol-voltage feedback is finer than the stored configuration and thermal baseline.
     static final int VOLTAGE_CURRENT_STEP=50;
-    static final int INITIAL_SOC_MAX=95;
 
     enum Handoff {
-        NORMAL(94,90,"≤ 1.5 A"), WARM(96,92,"≤ 1.1 A");
+        // Each adapter has an inclusive initial maximum and a separate exit threshold.
+        NORMAL(92,95, 88,92,"≤ 1.5 A"), WARM(94,97, 90,94,"≤ 1.1 A");
 
-        private final int originalPercent,thirdPartyPercent;
+        private final int originalInitial,originalExit,thirdPartyInitial,thirdPartyExit;
         final String currentLabel;
-        Handoff(int originalPercent,int thirdPartyPercent,String currentLabel){
-            this.originalPercent=originalPercent;
-            this.thirdPartyPercent=thirdPartyPercent;
+        Handoff(int originalInitial,int originalExit,int thirdPartyInitial,int thirdPartyExit,String currentLabel){
+            this.originalInitial=originalInitial;
+            this.originalExit=originalExit;
+            this.thirdPartyInitial=thirdPartyInitial;
+            this.thirdPartyExit=thirdPartyExit;
             this.currentLabel=currentLabel;
         }
 
         static Handoff at(double measured){return measured>=350?WARM:NORMAL;}
 
-        int percent(boolean thirdParty){return thirdParty?thirdPartyPercent:originalPercent;}
+        int percent(boolean thirdParty){return thirdParty?thirdPartyExit:originalExit;}
+        int initialMaxPercent(boolean thirdParty){return thirdParty?thirdPartyInitial:originalInitial;}
 
         boolean bySoc(boolean connected,double percentage,boolean accelerated,boolean thirdParty){
-            // Never take over for one poll when the adapter's exit threshold is already met.
-            return connected&&percentage<=100&&(percentage>=percent(thirdParty)||!accelerated&&percentage>INITIAL_SOC_MAX);
+            return connected&&percentage<=100&&(accelerated
+                ?percentage>=percent(thirdParty):percentage>initialMaxPercent(thirdParty));
         }
 
         boolean byVoltage(int requested){return requested<=(this==WARM?1100:1500);}
@@ -35,6 +38,7 @@ final class ChargingCurrentControl {
     private static final int PRIMARY_START_CURRENT=1500, COLD_START_RISE=400, HIGH_SOC_RISE=200;
     private static final int HOT_CURRENT=2000, COOLING_CURRENT=3000;
     private static final int MAX_TRIM_STEPS=10, MAX_RAISE_STEPS=15;
+    private static final int PROBE_DELTA_TENTHS=-5;
 
     // These belong to a physical charge, not to a particular fast-charge protocol.
     private ThermalSession session=new ThermalSession();
@@ -79,6 +83,7 @@ final class ChargingCurrentControl {
 
     static final class VoltageLimits {
         final int halfRiseMv,rampEndMv,targetMv,rapidMv,limitMv,protectionMv;
+        final int targetCeilingMv,baseTargetMv;
         final Stage stage;
         final boolean raised;
 
@@ -87,24 +92,32 @@ final class ChargingCurrentControl {
         }
 
         VoltageLimits(int limitMv,Stage stage,boolean raised){
+            this(limitMv,stage,raised,Integer.MAX_VALUE);
+        }
+
+        VoltageLimits(int limitMv,Stage stage,boolean raised,int targetCeilingMv){
             this.stage=stage;
             this.raised=raised&&stage==Stage.PRIMARY;
             Stage profile=this.raised?Stage.HIGH_SOC:stage;
             halfRiseMv=limitMv-stage.halfRiseOffset;
             rampEndMv=limitMv-stage.rampEndOffset;
-            targetMv=limitMv-profile.targetOffset;
+            this.targetCeilingMv=targetCeilingMv;
+            baseTargetMv=limitMv-profile.targetOffset;
+            targetMv=Math.min(baseTargetMv,targetCeilingMv);
             rapidMv=limitMv-profile.rapidOffset;
             this.limitMv=limitMv;
             protectionMv=limitMv-5;
         }
 
-        VoltageLimits(int limitMv,Stage stage,int halfRiseMv,int rampEndMv,int targetMv,int rapidMv,int protectionMv){
-            this.stage=stage;
-            this.limitMv=limitMv;
+        VoltageLimits(VoltageLimits requested,int halfRiseMv,int rampEndMv,int targetMv,int rapidMv,int protectionMv){
+            stage=requested.stage;
+            limitMv=requested.limitMv;
             raised=false;
             this.halfRiseMv=halfRiseMv;
             this.rampEndMv=rampEndMv;
-            this.targetMv=targetMv;
+            targetCeilingMv=requested.targetCeilingMv;
+            baseTargetMv=targetMv;
+            this.targetMv=Math.min(targetMv,targetCeilingMv);
             this.rapidMv=rapidMv;
             this.protectionMv=protectionMv;
         }
@@ -197,7 +210,7 @@ final class ChargingCurrentControl {
         }
         if(limits.stage==Stage.HIGH_SOC)voltageLimitedSince=-1;
         if(stable!=null)limits=stable.observe(voltageLimits,limits,cell!=null);
-        else if(voltageRaised&&limits.stage==Stage.PRIMARY&&!limits.raised)limits=new VoltageLimits(limits.limitMv,limits.stage,true);
+        else if(voltageRaised&&limits.stage==Stage.PRIMARY&&!limits.raised)limits=new VoltageLimits(limits.limitMv,limits.stage,true,limits.targetCeilingMv);
         // A different stage/adapter target must earn its own stable voltage headroom before rising.
         if(voltageLimits!=null&&voltageLimits.targetMv!=limits.targetMv)roomSince=-1;
         if(voltageLimits!=null&&voltageLimits.halfRiseMv!=limits.halfRiseMv)halfStartupRise=false;
@@ -271,7 +284,7 @@ final class ChargingCurrentControl {
             boolean valid=ma>0&&Double.isFinite(ma);
             if(!triggered){
                 if(sampleAt<0||now<sampleAt||now-sampleAt>MAX_GAP_MS)baseline=Double.NaN;
-                if(pendingProbe||forecast>=-10){triggered=probing=true;pendingProbe=false;}
+                if(pendingProbe||forecast>=PROBE_DELTA_TENTHS){triggered=probing=true;pendingProbe=false;}
                 else if(valid){baseline=ma;sampleAt=now;}
             }
             if(probing&&valid){
@@ -298,7 +311,7 @@ final class ChargingCurrentControl {
             if(startup){
                 if(!triggered){
                     // Remember even a brief crossing. Startup readings are not a useful baseline.
-                    if(forecast>=-10)pendingProbe=true;
+                    if(forecast>=PROBE_DELTA_TENTHS)pendingProbe=true;
                     sampleAt=-1;
                 }
                 // Even during startup, retain real temperature reductions and
@@ -496,7 +509,7 @@ final class ChargingCurrentControl {
         // Check which limit actually won before switching. Reuse this sample's thermal decision
         // and commit just one current step, even on the boundary poll.
         if(stable==null&&stage==Stage.PRIMARY&&plan.voltageLimited()&&voltageLimitedSince>=0&&now-voltageLimitedSince>=VOLTAGE_CONTROL_MS){
-            voltageLimits=new VoltageLimits(voltageLimits.limitMv,stage,true);
+            voltageLimits=new VoltageLimits(voltageLimits.limitMv,stage,true,voltageLimits.targetCeilingMv);
             roomSince=-1;
             feedback=voltageBand();
             plan=regulate(now,maximum,effective,continuing,interrupted,restarting,stage,thermal,cool,feedback,handoff,initial,waiting);

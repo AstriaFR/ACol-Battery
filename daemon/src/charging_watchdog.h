@@ -36,17 +36,29 @@ static int boot_id(char id[37]) {
     return valid;
 }
 
-// 0 absent, 1 same boot, 2 previous boot, -1 unreadable/invalid.
+// One shared startup budget under the supervisor lock, before the recorder exists.
+// Exit recovery and live deadline checks never wait for these retries.
+static int retry_startup(int *attempt) {
+    static const long delays_ms[]={100,300,600};
+    if(!attempt||*attempt>=3)return 0;
+    struct timespec delay={0,delays_ms[(*attempt)++]*1000000L};
+    while(nanosleep(&delay,&delay)<0&&errno==EINTR){}
+    return 1;
+}
+
+// 0 absent, 1 same boot, 2 previous boot, -1 invalid, -2 read failure.
 static int load_lease(const char *boot,struct lease *state) {
     FILE *file=fopen(LEASE,"r");
-    if(!file)return errno==ENOENT?0:-1;
+    if(!file)return errno==ENOENT?0:-2;
     char saved[37],extra;
     memset(state,0,sizeof(*state));
     int fields=fscanf(file,"%36s %lld %d %15s %d %d %d %d %d %d",
         saved,&state->deadline,&state->cooldown,state->node,&state->previous,&state->pending,
         &state->fv_active,&state->fv_saved,&state->fv_applied,&state->fv_pending);
     int trailing=fscanf(file," %c",&extra)==1;
+    int failed=ferror(file);
     fclose(file);
+    if(failed)return -2;
     if(trailing||(fields!=6&&fields!=10)||strlen(saved)!=36)return -1;
     if(strcmp(saved,boot))return 2;
     if(fields==10&&(state->fv_active<0||state->fv_active>1||
@@ -70,16 +82,20 @@ static int read_number(const char *path) {
     return valid?value:-1;
 }
 
-static int release_vote(const char *node,int previous,int pending) {
+static int release_vote(const char *node,int previous,int pending,int *attempt) {
     char active[80],value[80];
     snprintf(active,sizeof(active),VOTES "/%s/force_active",node);
     snprintf(value,sizeof(value),VOTES "/%s/force_val",node);
-    int enabled=read_number(active);
-    if(enabled==0)return 1;
-    if(enabled!=1)return 0;
-    int current=read_number(value);
-    if(current<0)return 0;
-    if(current!=previous&&current!=pending)return 1;
+    for(;;){
+        int enabled=read_number(active);
+        if(enabled==0)return 1;
+        int current=enabled==1?read_number(value):-1;
+        if(current>=0){
+            if(current!=previous&&current!=pending)return 1;
+            break;
+        }
+        if(!retry_startup(attempt))return 0;
+    }
     int fd=open(active,O_WRONLY|O_CLOEXEC);
     if(fd<0)return 0;
     int written=write(fd,"0",1)==1;
@@ -97,11 +113,16 @@ static int write_fv(const char *path,int value) {
     return ok&&read_number(path)==value;
 }
 
-static int restore_fv(const struct lease *state) {
+static int restore_fv(const struct lease *state,int *attempt) {
     if(!state->fv_applied&&!state->fv_pending)return 1;
     const char *active=VOTES "/FV_MAX/force_active",*value=VOTES "/FV_MAX/force_val";
-    int enabled=read_number(active),current=read_number(value);
-    if(enabled<0||enabled>1||current<0)return 0;
+    int enabled,current;
+    for(;;){
+        enabled=read_number(active);
+        current=read_number(value);
+        if(enabled>=0&&enabled<=1&&current>=0)break;
+        if(!retry_startup(attempt))return 0;
+    }
     if(current==state->fv_saved&&enabled==state->fv_active)return 1;
     // Match ChargingFloatVoltage: only a confirmed handoff may restore a prior
     // active manual value from a completely cleared vote.
@@ -114,19 +135,29 @@ static int restore_fv(const struct lease *state) {
     return !state->fv_active||(read_number(value)==state->fv_saved&&read_number(active)==enabled&&write_fv(active,1));
 }
 
-static int recover_lease(const char *boot) {
+// Retry reads only. Never replay an earlier driver write after an uncertain result.
+static const char *recover_lease_issue(const char *boot,int *attempt) {
     struct lease state;
-    int loaded=load_lease(boot,&state);
-    if(loaded==0)return 1;
-    if(loaded<0)return 0;
+    int loaded;
+    do{loaded=load_lease(boot,&state);}while(loaded==-2&&retry_startup(attempt));
+    if(loaded==0)return NULL;
+    if(loaded==-2)return "无法读取 charging-force.lease";
+    if(loaded<0)return "charging-force.lease 格式或取值无效";
     if(loaded==1){
         int current=!strcmp(state.node,"-")||release_vote(state.node,
-            state.previous?state.previous:state.pending,state.pending?state.pending:state.previous);
-        int cooldown=!state.cooldown||release_vote("COOL_DOWN",0,0);
-        int fv=restore_fv(&state);
-        if(!current||!cooldown||!fv)return 0;
+            state.previous?state.previous:state.pending,state.pending?state.pending:state.previous,attempt);
+        int cooldown=!state.cooldown||release_vote("COOL_DOWN",0,0,attempt);
+        int fv=restore_fv(&state,attempt);
+        if(!current)return "无法解除协议电流覆盖";
+        if(!cooldown)return "无法解除 COOL_DOWN 覆盖";
+        if(!fv)return "无法恢复 FV_MAX 覆盖";
     }
-    return unlink(LEASE)==0||errno==ENOENT;
+    if(unlink(LEASE)==0||errno==ENOENT)return NULL;
+    return "无法删除已处理的 charging-force.lease";
+}
+
+static int recover_lease(const char *boot) {
+    return recover_lease_issue(boot,NULL)==NULL;
 }
 
 static long long elapsed_ms(void) {
@@ -197,8 +228,15 @@ static int supervise_recorder(void) {
     if(lock==-2)return 73;
     if(lock<0)return 1;
     char boot[37];
-    int has_boot=boot_id(boot);
-    int watch=has_boot&&elapsed_ms()>=0&&recover_lease(boot);
+    int attempt=0,has_boot;
+    do{has_boot=boot_id(boot);}while(!has_boot&&retry_startup(&attempt));
+    const char *issue="原生监护无法读取有效的 boot_id";
+    if(has_boot){
+        long long now;
+        do{now=elapsed_ms();}while(now<0&&retry_startup(&attempt));
+        issue=now<0?"原生监护无法读取 CLOCK_BOOTTIME":recover_lease_issue(boot,&attempt);
+    }
+    int watch=issue==NULL;
     struct sigaction sa;
     memset(&sa,0,sizeof(sa));
     sa.sa_handler=on_sigchld;
@@ -220,7 +258,11 @@ static int supervise_recorder(void) {
         if(prctl(PR_SET_PDEATHSIG,SIGKILL)<0||getppid()!=supervisor)_exit(1);
         if(watch){
             if(setenv("ACO_CHARGING_WATCHDOG","1",1)<0)_exit(1);
-        }else unsetenv("ACO_CHARGING_WATCHDOG");
+            unsetenv("ACO_CHARGING_WATCHDOG_ERROR");
+        }else{
+            if(unsetenv("ACO_CHARGING_WATCHDOG")<0)_exit(1);
+            setenv("ACO_CHARGING_WATCHDOG_ERROR",issue,1);
+        }
         execl("/system/bin/app_process","app_process","/system/bin","cn.astriafr.acobattery.daemon.Main",RUNTIME,DATA,(char *)NULL);
         _exit(1);
     }

@@ -181,6 +181,42 @@ public final class DeferredStatsTest {
         m.store.deleteSession(id);m.deferred.capture(true,id);
         check(m.deferred.eventRead==null&&m.usageError.isEmpty(),"completed queries for deleted records cannot violate foreign keys");close(m);
     }
+    static void slowHomeRead(Context ctx,File dir)throws Exception{
+        Main m=open(ctx,dir);
+        CountDownLatch release=new CountDownLatch(1);
+        AtomicInteger calls=new AtomicInteger();
+        try{
+            m.recordingEnabled=m.powerReady=m.stableOnline=true;
+            m.screenState.available=true;
+            m.deferred.captureSchedule.screen(true,SystemClock.elapsedRealtime());
+            long from=System.currentTimeMillis()-3600000;
+            m.db.execSQL("INSERT INTO sessions(id,kind,start_wall,start_elapsed,end_elapsed,active,fast_seconds) VALUES(1,'discharge',?,0,120000,0,0)",new Object[]{from});
+            m.db.execSQL("INSERT INTO usage_deferred(session,start_x) VALUES(1,0)");
+            for(int x=0;x<=120000;x+=60000)m.db.execSQL("INSERT INTO usage_raw(session,x,wall,rm,voltage,online,screen_on,quality,max_gap,discharge_interval,screen_since) VALUES(1,?,?,?,3900,0,1,0,180000,1,0)",new Object[]{x,from+x,4050-x/6000});
+            m.deferred.reader=(a,b)->{
+                calls.incrementAndGet();
+                check(release.await(20,TimeUnit.SECONDS),"slow reader was never released");
+                return Collections.emptyList();
+            };
+            JSONObject home=new JSONObject().put("action","home_discharge_usage");
+            check(m.server.dispatch(home).getBoolean("settling"),"home starts settlement");
+            // Let the worker finish its bounded wait while the shared read remains in flight.
+            m.usageSettlement.worker.submit(()->{}).get(12,TimeUnit.SECONDS);
+            synchronized(m.mutex){
+                JSONObject waiting=m.server.dispatch(home);
+                check(waiting.getBoolean("settling")&&!waiting.getBoolean("retryDeferred")
+                    &&m.usageSettlement.queued.isEmpty(),"timeout neither backs off nor queues another waiter");
+                release.countDown();
+                m.deferred.eventRead.get(3,TimeUnit.SECONDS);
+                m.deferred.captureAsync(false,0);
+                check(m.server.dispatch(home).getBoolean("settling"),"late success immediately permits calculation");
+            }
+            m.usageSettlement.worker.submit(()->{}).get(4,TimeUnit.SECONDS);
+            JSONObject result=m.server.dispatch(home);
+            check(result.getBoolean("known")&&!result.getBoolean("usagePending")&&result.getLong("totalMs")==120000
+                &&calls.get()==1,"home settles the original result exactly once without opening detail");
+        }finally{release.countDown();close(m);}
+    }
     static void clockAdjustments(Context ctx,File dir)throws Exception{
         Main m=open(ctx,dir);
         try{
@@ -217,6 +253,7 @@ public final class DeferredStatsTest {
         base=SystemClock.elapsedRealtime();wall=System.currentTimeMillis();ordinary(ctx,new File(root,"ordinary"));game(ctx,new File(root,"game"));
         gameFps(ctx,new File(root,"game-fps"),false);gameFps(ctx,new File(root,"game-fps-backup"),true);
         wall=System.currentTimeMillis();baseline(ctx,new File(root,"baseline"));legacyAndFailure(ctx,new File(root,"legacy-failure"));clockAdjustments(ctx,new File(root,"clock-adjustments"));
-        System.out.println("PASS: raw-only background, screen-aware event cadence, foreground incremental/idempotent/persistent accounting, late-event repair, game charge boundaries, active legacy baseline");System.exit(0);
+        slowHomeRead(ctx,new File(root,"slow-home"));
+        System.out.println("PASS: raw-only background, screen-aware event cadence, foreground incremental/idempotent/persistent accounting, late-event repair, game charge boundaries, active legacy baseline, slow home read");System.exit(0);
     }
 }

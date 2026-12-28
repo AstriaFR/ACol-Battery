@@ -65,8 +65,9 @@ final class DaemonServer {
         }
     }
 
-    private static JSONObject monitorAppearanceResult(JSONObject out, MonitorAppearance appearance) throws JSONException {
-        return out.put("values", appearance.values()).put("order", appearance.order);
+    private JSONObject monitorAppearanceResult(JSONObject out, MonitorAppearance appearance) throws JSONException {
+        return out.put("fastEnabled", host.fastEnabled).put("values", appearance.values()).put("order", appearance.order)
+            .put("burnInShift", host.powerIndicator.burnInShift());
     }
 
     void serve() {
@@ -122,9 +123,9 @@ final class DaemonServer {
                                 JSONArray args = req.optJSONArray("args");
                                 if (args == null || args.length() != 3) throw new IOException("充电记录参数无效。");
                                 answer = host.store.chargeIntegral(args.getLong(0), args.getLong(1), args.getLong(2));
-                            } else if (action.equals("detail_curve") || action.equals("performance") || action.equals("battery_history_detail") ||
+                            } else if (action.equals("detail_curve") || action.equals("export_points") || action.equals("performance") || action.equals("battery_history_detail") ||
                                 action.equals("battery_history_trend") || action.equals("oplus_votes") || action.equals("cool_down_details")) answer = dispatch(req);
-                            else if (action.equals(ReserveSoc.ACTION) || action.equals("set_oplus_vote") || action.equals("reset_oplus_votes")
+                            else if (action.equals(ReserveSoc.ACTION) || action.equals(WirelessCharging.ACTION) || action.equals("set_oplus_vote") || action.equals("reset_oplus_votes")
                                 || action.equals("set_charging_mode") || action.equals("set_advanced_auto_restore")
                                 || action.equals(ChargingThermal.ACTION) || action.equals(Pd20W.SET) || action.equals(AdvancedRestore.UPGRADE_ACTION)) {
                                 synchronized (host.advancedRestore) {
@@ -246,7 +247,7 @@ final class DaemonServer {
                 if (homeReading != null && homeReading.onlineKnown && homeReading.online) {
                     JSONObject reading = packet.getJSONObject("status").getJSONObject("reading");
                     adapter.append(reading, started, chargeStart, homeReading.chargingType, homeReading.wiredOffline,
-                        homeReading.wiredVbusMv, false);
+                        homeReading.wiredVbusMv, null);
                 } else adapter.reset();
             }
             UsageSettlement.omitRepeated(packet, sentUsage);
@@ -272,11 +273,16 @@ final class DaemonServer {
         long began = SystemClock.elapsedRealtime();
         while (!host.requestsPaused() && SystemClock.elapsedRealtime() - began < 300000) {
             JSONObject packet;
+            long version;
             synchronized (host.mutex) {
+                version = host.settingsVersion;
                 packet = new JSONObject().put("ok", true).put("status", status(false));
             }
             socket.getOutputStream().write((packet.toString() + "\n").getBytes(StandardCharsets.UTF_8));
-            Thread.sleep(2000);
+            // A tile can change a switch during the socket write, before this reader starts waiting.
+            synchronized (host.mutex) {
+                if (version == host.settingsVersion) host.mutex.wait(2000);
+            }
         }
     }
 
@@ -296,9 +302,9 @@ final class DaemonServer {
                 doubleCellCurrent = host.cellProfile.doubleCellCurrent;
                 halfChargeCurrent = host.cellProfile.halveCharging();
             }
-            Core.Reading reading = readBatteryInfoGauge(host.ctx, cellCount);
-            readRemainingCapacity(host.ctx, reading);
             Map<String, String> batteryLog = readBatteryLog();
+            Core.Reading reading = readBatteryInfoGauge(host.ctx, cellCount, batteryLog);
+            readRemainingCapacity(host.ctx, reading);
             Integer temperature = readChargingBatteryTemperature(batteryLog);
             reading.temp = temperature == null ? Double.NaN : temperature / 10.0;
             if (halfChargeCurrent) {
@@ -327,7 +333,7 @@ final class DaemonServer {
             }
             includeSnapshot = true;
             adapter.append(liveReading, started, chargeStart, integer(batteryLog.get("charge_type")),
-                "0".equals(batteryLog.get("wired_online")), Double.NaN, true);
+                "0".equals(batteryLog.get("wired_online")), Double.NaN, batteryLog);
             socket.getOutputStream().write((packet.toString() + "\n").getBytes(StandardCharsets.UTF_8));
             Thread.sleep(Math.max(100, LIVE_READING_REFRESH_MS - (SystemClock.elapsedRealtime() - started)));
         }
@@ -357,7 +363,17 @@ final class DaemonServer {
                     selected=online?-1:host.normalTrack.state==0?Math.max(0,host.normalTrack.session):0;
                 }
             }
-            return host.deferred.homeDischargeUsage(selected);
+            JSONObject usage = host.deferred.homeDischargeUsage(selected);
+            // Queue the exact completed record we just read. Keep chart aggregation outside the sampler lock.
+            if (usage.optBoolean("usagePending")) {
+                long id = usage.getLong("recordId");
+                synchronized (host.mutex) {
+                    if (!host.requestsPaused()) host.usageSettlement.requestHome(id);
+                    usage.put("settling", host.usageSettlement.homeSettling(id));
+                    usage.put("retryDeferred", host.usageSettlement.homeRetryBlocked(id));
+                }
+            }
+            return usage;
         }
         if (action.equals(Pd20W.STATUS)) {
             if(p.length()!=0)throw new IOException("普通充电加速参数无效。");
@@ -375,17 +391,24 @@ final class DaemonServer {
             host.advancedRestore.setReserveSoc(p.getString(0));
             return o;
         }
+        if (action.equals(WirelessCharging.ACTION)) {
+            if(host.stopping||p.length()!=2)throw new IOException("无线充电参数无效");
+            ChargingHandshake.SYSTEM.wls.set(p.getString(0),p.getString(1));
+            return o;
+        }
         if (action.equals("oplus_votes")) {
             boolean enteringSettings=p.length()==1&&"1".equals(p.optString(0));
             if (p.length()!=0&&!enteringSettings)throw new IOException("参数无效。");
             JSONObject nodes=OplusVotes.snapshot();
+            o.put("wireless",ChargingHandshake.SYSTEM.wls.settings());
             String batteryType=readBatteryType();
             JSONObject decrement=nodes.optJSONObject("FV_DEC");
             if(decrement!=null&&decrement.optInt("effective",-1)>=0)
                 decrement.put("factoryMv",ChargingFloatVoltage.factoryDecMv(batteryType));
             if(enteringSettings){
                 o.put("recommendedFvMax",ChargingFloatVoltage.recommendation(batteryType));
-                o.put("warmBoundaryDeciC",ChargingFloatVoltage.warmBoundary(batteryType));
+                o.put("ufcsWarmDeciC",ProtocolVoltageCurve.warmBoundary(OplusVotes.Node.UFCS_CURR,batteryType));
+                o.put("ppsWarmDeciC",ProtocolVoltageCurve.warmBoundary(OplusVotes.Node.PPS_CURR,batteryType));
                 int[] fullCharge=ChargingFloatVoltage.fullChargeSummary(batteryType,
                     decrement==null?-1:decrement.optInt("effective",-1));
                 if(fullCharge!=null)o.put("fullChargeThreshold",new JSONObject()
@@ -486,6 +509,15 @@ final class DaemonServer {
             }
         }
         if (action.equals("monitor_appearance")) return monitorAppearanceResult(o, host.powerIndicator.appearance());
+        if (action.equals(MonitorPosition.SET_SHIFT)) {
+            if (host.stopping) throw new IOException("后台正在结束，请稍后重试。");
+            String value = p.optString(0);
+            if (p.length() != 1 || !value.matches("[01]")) throw new IOException("性能监视器参数无效");
+            host.db.execSQL("INSERT OR REPLACE INTO runtime(key,value) VALUES(?,?)",
+                new Object[]{MonitorPosition.SHIFT_KEY, value});
+            host.powerIndicator.burnInShift("1".equals(value));
+            return monitorAppearanceResult(o, host.powerIndicator.appearance());
+        }
         if (action.equals("set_monitor_order")) {
             if (host.stopping) throw new IOException("后台正在结束，请稍后重试。");
             MonitorAppearance previous = host.powerIndicator.appearance(), appearance;
@@ -517,9 +549,17 @@ final class DaemonServer {
             } catch (IllegalArgumentException e) {
                 return o.put("ok", false).put("error", e.getMessage());
             }
-            host.db.execSQL("INSERT OR REPLACE INTO runtime(key,value) VALUES('monitor_appearance',?),('monitor_task_fps_callback',?),(?,?)",
-                new Object[]{appearance.appearanceValues().toString(), appearance.taskFpsCallback ? "1" : "0", ORDER_KEY, appearance.order});
+            // The monitor and the game recorder share one FPS source.
+            if (host.fastEnabled && appearance.taskFpsCallback != previous.taskFpsCallback) {
+                if (!action.equals("reset_monitor_appearance")) throw new IOException("请先结束游戏记录再修改帧率采样方式。");
+                appearance = appearance.withTaskFpsCallback(previous.taskFpsCallback);
+            }
+            boolean shift = action.equals("reset_monitor_appearance") ? MonitorPosition.DEFAULT_SHIFT : host.powerIndicator.burnInShift();
+            host.db.execSQL("INSERT OR REPLACE INTO runtime(key,value) VALUES('monitor_appearance',?),('monitor_task_fps_callback',?),(?,?),(?,?)",
+                new Object[]{appearance.appearanceValues().toString(), appearance.taskFpsCallback ? "1" : "0",
+                    ORDER_KEY, appearance.order, MonitorPosition.SHIFT_KEY, shift ? "1" : "0"});
             boolean enablingPower = !previous.shows(POWER) && appearance.shows(POWER);
+            host.powerIndicator.burnInShift(shift);
             host.powerIndicator.appearance(appearance);
             host.gameMode.syncFpsSource();
             if (enablingPower) host.updateGaugeInterval();
@@ -534,6 +574,7 @@ final class DaemonServer {
             host.powerIndicator.enabled(enabled);
             if (enabled) host.updateGaugeInterval();
             host.settingsVersion++;
+            host.notifySettingsChanged();
             host.wakeCollector();
             return o.put("powerDisplayEnabled", enabled).put("powerDisplayError", host.powerIndicator.error()).put("settings", host.settings);
         }
@@ -605,19 +646,29 @@ final class DaemonServer {
             host.usageSettlement.attach(o, id);
             return o.put("statsVersion", host.statsVersion).put("statsEpoch", host.statsEpoch).put("appRevision", host.deferred.appRevision(id)).put("settling", host.usageSettlement.queued.contains(id));
         }
-        if (action.equals("hour_apps")) return host.deferred.hourApps(id, p.optLong(1, 0), p.optLong(2, 0));
+        if (action.equals("hour_apps")) return host.deferred.hourApps(id, p.optLong(1, 0), p.optLong(2, 0), p.optInt(3, 0) == 1);
         if (action.equals("interval_apps")) return host.deferred.intervalApps(id, p.optLong(1, 0));
         if (action.equals("hour_energy")) return host.deferred.hourlyEnergy(id, p.optLong(1, 0), p.optLong(2, 0));
         if (action.equals("screen_usage")) return host.deferred.screenUsage(id, p.optLong(1, 0), p.optLong(2, 0), p.optLong(3, Long.MAX_VALUE), p.optInt(4, 0));
         if (action.equals("screen_off_spans")) return host.deferred.screenOffSpans(id);
         if (action.equals("performance")) return host.store.performancePoints(id, p.optLong(1, 0), p.optInt(2, 8000));
         if (action.equals("export_points")) {
-            JSONObject record = detailRecord(id);
-            if (record == null) throw new IOException("记录不存在或已删除");
-            long end = record.getLong("end_elapsed") - record.getLong("start_elapsed");
-            if (p.optLong(2, 0) > 0) end = Math.min(end, p.getLong(2) - 1);
-            host.store.rawPoints(o, id, 0, end, p.optLong(1, 0) - 1);
-            return o.put("record", record).put("end", end).put("highDesignCapacity", host.battery.usesLowVoltageProfile());
+            synchronized (host.mutex) {
+                requireRequestStart(req);
+                JSONObject record = detailRecord(id);
+                if (record == null) throw new IOException("记录不存在或已删除");
+                long end = record.getLong("end_elapsed") - record.getLong("start_elapsed");
+                if (p.optLong(2, 0) > 0) end = Math.min(end, p.getLong(2) - 1);
+                o.put("record", record).put("end", end).put("highDesignCapacity", host.battery.usesLowVoltageProfile());
+                if (record.getInt("active") != 0) {
+                    host.store.rawPoints(o, id, 0, end, p.optLong(1, 0) - 1);
+                    return o;
+                }
+            }
+            // As for detail_curve, only completed sessions can read the WAL outside the recorder lock.
+            host.store.rawPoints(o, id, 0, o.getLong("end"), p.optLong(1, 0) - 1);
+            if (host.store.detailRecord(id) == null) throw new IOException("记录不存在或已删除");
+            return o;
         }
         if (action.equals("delete")) {
             boolean current = host.activeSession(id), gameCurrent = id == host.gameTrack.session;

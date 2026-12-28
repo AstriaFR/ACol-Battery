@@ -4,7 +4,7 @@ import android.text.InputType
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
-import android.view.WindowInsets
+import android.view.WindowManager
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.Space
@@ -60,9 +60,11 @@ internal fun Front.recordNote(id:Long):RecordNote {
                 }
             },38,74)
         }
-        dialog.show()
         input.requestFocus()
-        input.post{input.windowInsetsController?.show(WindowInsets.Type.ime())}
+        // The modal already applies IME insets. Avoid a second window resize or pan.
+        dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE or
+            WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING)
+        dialog.show()
     }
     return RecordNote(bar,::bind)
 }

@@ -38,8 +38,9 @@ public final class DaemonBridgeTest {
         for(int target=370;target<400;target+=10)check(ChargingThermal.restoreTarget(target)==400);
         check(ChargingThermal.restoreTarget(405)==400);
         check(ChargingThermal.restoreTarget(470)==470);
-        check(ChargingThermal.restoreTarget(null)==430);
-        check(ChargingThermal.restoreTarget(480)==430);
+        check(ChargingThermal.restoreTarget(null)==420);
+        check(ChargingThermal.restoreTarget(480)==420);
+        check(ChargingThermal.restoreTarget(430)==430);
         check(ChargingCurrentControl.Stage.fromPercentage(74.99,ChargingThermal.HIGH_SOC_PERCENT)==ChargingCurrentControl.Stage.PRIMARY);
         check(ChargingCurrentControl.Stage.fromPercentage(75,ChargingThermal.HIGH_SOC_PERCENT)==ChargingCurrentControl.Stage.HIGH_SOC);
         check(ChargingCurrentControl.Stage.fromPercentage(80,ChargingThermal.HIGH_SOC_PERCENT)==ChargingCurrentControl.Stage.HIGH_SOC);
@@ -97,8 +98,10 @@ public final class DaemonBridgeTest {
             "default_settings","reset_settings",settings+"0.7 1 2 0.5 10001 0",settings+"0.7 1 2 0.5 10001 0 0",
             "set_setting 13 0.7 0","set_half_charge_current 0","set_half_charge_current 1",
             "set_cell_count 1","set_cell_count 2","set_game_metrics 73 1 1",
+            "set_monitor_burn_in_shift 0","set_monitor_burn_in_shift 1",
             "set_oplus_vote GAUGE_TERM_VOLTAGE 3000","set_oplus_vote GAUGE_SHUTDOWN_VOLTAGE stock",
             "set_oplus_vote WIRED_FCC 4400","set_oplus_vote WIRED_ICL 2200",
+            "set_wireless rx 1","set_wireless rx 0","set_wireless quiet 1","set_wireless quiet 0",
             "set_charge_thermal temperature 0","set_charge_thermal 1","set_charge_thermal 0",
             "set_charge_thermal stable 1","set_charge_thermal stable 0",
             "set_charge_thermal reset originalMaxCurrent","set_charge_thermal reset thirdPartyMaxCurrent",
@@ -119,8 +122,11 @@ public final class DaemonBridgeTest {
             "set_setting 2 0.7 0","set_setting 13 0.75 0","set_recording 0.5",
             "set_half_charge_current","set_half_charge_current 2","set_half_charge_current 0.5","set_half_charge_current 0 1",
             "set_cell_count","set_cell_count 0","set_cell_count 3","set_cell_count 1.0","set_cell_count 1 2",
+            "set_monitor_burn_in_shift","set_monitor_burn_in_shift 2","set_monitor_burn_in_shift 0 1",
             "set_reserve_soc","set_reserve_soc 6","set_reserve_soc 1,1","set_reserve_soc 1 1",
             "set_oplus_vote TARGET_TERM_VOLTAGE 3000","oplus_votes 2",
+            "set_wireless tx 1","set_wireless rx 2","set_wireless quiet -1","set_wireless rx","set_wireless rx 0 1",
+            "set_oplus_vote WLS_FCC 1000","set_oplus_vote WLS_NOR_ICL stock",
             "set_oplus_vote VOOC_CURR 5000","set_oplus_vote VOOC_CURR stock",
             "set_charge_thermal temperature 2",thermal+"keep",thermal+"4500 keep",
             "set_charge_thermal stable 2","set_charge_thermal stable","set_charge_thermal stable 1 0",
@@ -406,6 +412,29 @@ public final class DaemonBridgeTest {
             check(restarted.ownsWiredVotes());
             restarted.retry(due+RetryGate.HOUR,true);
             check(!restarted.ownsWiredVotes()&&restarted.deadline(true)==Long.MAX_VALUE);
+            for(String reason:new String[]{"service_updated","framework_restarted","data_maintenance"}){
+                restarted.enable(2);
+                restarted.close(Core.resumableStop(reason));
+                check(!driver.values.get(Node.WIRED_ICL).active&&!driver.values.get(Node.WIRED_FCC).active);
+                restarted=load.get();
+                check(restarted.ownsWiredVotes());
+                restarted.sync(2,off[0]);
+                check(restarted.active()&&!off[0]);
+                for(Node changed:new Node[]{Node.WIRED_ICL,Node.WIRED_FCC}){
+                    for(boolean beforeStop:new boolean[]{true,false}){
+                        restarted.enable(2);
+                        if(beforeStop)driver.values.put(changed,external);
+                        restarted.close(Core.resumableStop(reason));
+                        if(!beforeStop)driver.values.put(changed,external);
+                        int baseline=driver.writes;
+                        restarted=load.get();
+                        restarted.sync(2,off[0]);
+                        check(off[0]&&!restarted.ownsWiredVotes()&&driver.writes==baseline);
+                        check(driver.values.get(changed).matches(external));
+                        check(!driver.values.get(changed==Node.WIRED_ICL?Node.WIRED_FCC:Node.WIRED_ICL).active);
+                    }
+                }
+            }
             restarted.enable(2);
             parent[0]=false;
             restarted.sync(0,false);

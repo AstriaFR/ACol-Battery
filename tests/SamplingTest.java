@@ -308,6 +308,57 @@ public final class SamplingTest {
         check(!schedule.due(534*minute)&&schedule.due(535*minute));
     }
 
+    static void usbInputMeasurements()throws Exception{
+        Path root=Files.createTempDirectory("acol-usb-");
+        try{
+            Path usb=Files.createDirectories(root.resolve("sys/class/power_supply/usb"));
+            Path online=Files.writeString(usb.resolve("online"),"1");
+            Path voltage=Files.writeString(usb.resolve("voltage_now"),"4942000");
+            Path current=Files.writeString(usb.resolve("current_now"),"494000");
+            Files.writeString(usb.resolve("current_max"),"500000");
+            var live=new ChargingHandshake(root).new Live();
+            var log=new java.util.HashMap<String,String>();
+            log.put("wired_online","1");
+            class Probe {
+                org.json.JSONObject read()throws Exception{
+                    var r=new org.json.JSONObject();
+                    live.append(r,1000,0,1,"0".equals(log.get("wired_online")),Double.NaN,log);
+                    return r;
+                }
+            }
+            Probe probe=new Probe();
+            var r=probe.read();
+            check(r.getDouble("usbInputVoltage")==4942&&r.getDouble("usbInputCurrent")==494);
+            check(Math.abs(r.getDouble("usbInputWatts")-2.441348)<1e-8&&!r.has("handshake"));
+            Files.writeString(current,"0");
+            check(probe.read().getDouble("usbInputWatts")==0);
+            Files.writeString(current,"-100000");
+            check(!probe.read().has("usbInputCurrent"));
+            Files.writeString(current,"2147483647");
+            check(!probe.read().has("usbInputWatts"));
+            Files.delete(current);
+            log.put("wired_ibus_ma","1250");
+            check(!probe.read().has("usbInputCurrent"));
+            log.put("wired_vbus_mv","4900");
+            r=probe.read();
+            check(r.getBoolean("usbInputFromLog")&&r.getDouble("usbInputVoltage")==4900);
+            check(r.getDouble("usbInputCurrent")==1250&&r.getDouble("usbInputWatts")==6.125);
+            Files.writeString(voltage,"9000000");
+            check(!probe.read().has("usbInputWatts"));
+            Files.writeString(current,"2250000");
+            r=probe.read();
+            check(!r.has("usbInputFromLog")&&r.getDouble("usbInputWatts")==20.25);
+            var home=new org.json.JSONObject();
+            live.append(home,1500,0,1,false,9000,null);
+            check(!home.has("usbInputWatts")&&!home.has("usbInputCurrent"));
+            log.put("wired_online","0");
+            check(!probe.read().has("usbInputWatts"));
+            log.put("wired_online","1");
+            Files.writeString(online,"0");
+            check(!probe.read().has("usbInputCurrent"));
+        }finally{removeFixture(root);}
+    }
+
     static void chargingHandshake()throws Exception{
         Path root=Files.createTempDirectory("acol-handshake-");
         try{
@@ -398,7 +449,7 @@ public final class SamplingTest {
             class Probe {
                 org.json.JSONObject get(long now,int type,int mv)throws Exception{
                     var reading=new org.json.JSONObject();
-                    cache.append(reading,now,0,type,false,mv,false);
+                    cache.append(reading,now,0,type,false,mv,null);
                     return reading;
                 }
                 int power(long now)throws Exception{
@@ -463,19 +514,58 @@ public final class SamplingTest {
         }finally{removeFixture(root);}
 
         Core.Reading r=new Core.Reading();r.cellCount=1;
-        BatteryService.applyGaugeFallback(r,2000,400000,115,true,node->node.equals("voltage_now")?"9990000":"-900",node->node.equals("voltage_now")?"4050000":"335");
+        BatteryService.applyGaugeFallback(r,2000,400000,115,true,true,node->node.equals("voltage_now")?"9990000":"-900",node->node.equals("voltage_now")?"4050000":"335");
         check(r.displayVoltage()==4050&&r.temp==33.5&&r.current==-400);
         Core.Reading primary=new Core.Reading();primary.cellCount=1;
-        BatteryService.applyGaugeFallback(primary,4100,300000,31.5,true,node->{throw new AssertionError("valid broadcast fell through");},node->{throw new AssertionError("valid broadcast fell through");});
+        java.util.function.Function<String,String> noNode=node->{throw new AssertionError("unexpected battery node: "+node);};
+        BatteryService.applyGaugeFallback(primary,4100,300000,31.5,true,true,noNode,noNode);
         check(primary.displayVoltage()==4100&&primary.temp==31.5);
         Core.Reading charging=new Core.Reading();charging.cellCount=2;
-        BatteryService.applyGaugeFallback(charging,8200,Double.NaN,30,true,node->{check(node.equals("current_now"));return "1400000";},node->{throw new AssertionError("valid primary current fell through");});
-        check(charging.chargingCurrent()==1400&&charging.compensatedCurrent()==2800&&charging.currentSource.equals("current_now"));
+        BatteryService.applyGaugeFallback(charging,8200,1400000,Double.NaN,true,false,noNode,noNode);
+        check(charging.chargingCurrent()==1400&&charging.compensatedCurrent()==2800&&charging.currentSource.equals("android"));
+        Core.Reading bcc=new Core.Reading();bcc.cellCount=1;
+        Core.applyBcc(bcc,"0,0,0,0,0,0,4100,300,-174,0,0,0,0,0,0,0,0,0,0");
+        BatteryService.applyGaugeFallback(bcc,4100,1400000,30,true,true,noNode,noNode);
+        check(bcc.chargingCurrent()==174&&bcc.currentSource.equals("bcc"));
         Core.Reading zero=new Core.Reading();zero.cellCount=1;
-        BatteryService.applyGaugeFallback(zero,4000,0,30,true,node->{throw new AssertionError("valid zero fell through");},node->"");
+        BatteryService.applyGaugeFallback(zero,4000,0,30,true,true,noNode,noNode);
         check(zero.current==0&&zero.currentSource.equals("android"));
         Core.Reading missing=new Core.Reading();missing.cellCount=1;
-        BatteryService.applyGaugeFallback(missing,4000,Double.NaN,30,true,node->"",node->"NaN");
+        for(double invalid:new double[]{Double.NaN,Long.MIN_VALUE,30000001}){
+            BatteryService.applyGaugeFallback(missing,4000,invalid,30,true,true,noNode,noNode);
+            check(Double.isNaN(missing.current)&&Double.isNaN(missing.power())&&missing.currentSource.isEmpty());
+        }
+    }
+
+    static void batteryLogCurrent(){
+        java.util.function.Function<String,String> noNode=node->{throw new AssertionError("unexpected node: "+node);};
+        var sample=ChargingLog.sample(null,"/",path->path.endsWith("_head")
+            ?",wired_ibus_ma,ibat_ma,wired_online":",494,-192,1");
+        Core.Reading charging=new Core.Reading();charging.cellCount=2;
+        ChargingLog.applyCurrent(charging,sample.data());
+        BatteryService.applyGaugeFallback(charging,8200,0,30,true,true,noNode,noNode);
+        check(charging.chargingCurrent()==192&&charging.compensatedCurrent()==384&&"ibat_ma".equals(charging.currentSource));
+        Core.Reading discharging=new Core.Reading();
+        ChargingLog.applyCurrent(discharging,java.util.Map.of("wired_online","0","ibat_ma","87"));
+        check(discharging.chargingCurrent()==-87);
+        for(String raw:new String[]{"-174","0"}){
+            Core.Reading bcc=new Core.Reading();bcc.cellCount=1;
+            Core.applyBcc(bcc,"0,0,0,0,0,0,4100,300,"+raw+",0,0,0,0,0,0,0,0,0,0");
+            ChargingLog.applyCurrent(bcc,sample.data());
+            check(bcc.current==Integer.parseInt(raw)&&"bcc".equals(bcc.currentSource));
+        }
+        Core.Reading zero=new Core.Reading();
+        ChargingLog.applyCurrent(zero,java.util.Map.of("ibat_ma","0"));
+        Core.applySystem(zero,4100,1500000,30);
+        check(zero.current==0&&"ibat_ma".equals(zero.currentSource));
+        for(String bad:new String[]{"","NaN","-30001","30001","2147483647","bad"}){
+            Core.Reading fallback=new Core.Reading();
+            ChargingLog.applyCurrent(fallback,java.util.Map.of("ibat_ma",bad,"wired_ibus_ma","494"));
+            Core.applySystem(fallback,4100,1500000,30);
+            check(fallback.chargingCurrent()==1500&&"android".equals(fallback.currentSource));
+        }
+        Core.Reading missing=new Core.Reading();
+        ChargingLog.applyCurrent(missing,java.util.Map.of("wired_ibus_ma","494","fcc_ma","300"));
         check(Double.isNaN(missing.current)&&missing.currentSource.isEmpty());
     }
 
@@ -563,6 +653,52 @@ public final class SamplingTest {
                 throw new AssertionError("Accepted invalid monitor size: "+size);
             }catch(IllegalArgumentException expected){}
         }
+    }
+
+    static void monitorPosition(){
+        MonitorPosition p=new MonitorPosition();
+        long start=123456789L,minute=60_000L;
+        for(int mode=0;mode<3;mode++){
+            boolean landscape=mode!=0,bottom=mode==2;
+            for(int room:new int[]{0,1,2,5,6,401}){
+                float anchor=landscape?Math.round(room/2f):room/2f;
+                float edge=bottom?900:0;
+                p.place(room,900,landscape,bottom,false,start);
+                check(p.x==anchor&&p.y==edge);
+                float lastX=anchor,lastY=edge;
+                boolean left=false,right=false;
+                for(int i=0;i<=120;i++){
+                    long now=start+i*minute;
+                    p.place(room,900,landscape,bottom,true,now);
+                    check(p.anchorX==anchor&&p.x>=0&&p.x<=room&&p.y>=0&&p.y<=900);
+                    check(Math.abs(p.x-anchor)<=3&&Math.abs(p.y-edge)<=3);
+                    check(Math.abs(p.x-lastX)<=1&&Math.abs(p.y-lastY)==(i==0?0:1));
+                    if(i%12==0)check(p.x==anchor&&p.y==edge);
+                    if(landscape)check(p.x==Math.round(p.x));
+                    left|=p.x<anchor;right|=p.x>anchor;
+                    lastX=p.x;lastY=p.y;
+                    p.place(room,900,landscape,bottom,true,now+minute-1);
+                    check(p.x==lastX&&p.y==lastY);
+                }
+                if(room>=2)check(left&&right);
+            }
+        }
+        // Recompute from the new bounds, then turn off or hide while away from the anchor.
+        p.reset();
+        p.place(401,900,false,false,true,start);
+        p.place(401,900,false,false,true,start+minute);
+        check(p.x==201.5f&&p.y==1);
+        p.place(0,1,true,true,true,start+5*minute);
+        check(p.x==0&&p.y==0);
+        p.place(401,900,true,true,false,start+5*minute);
+        check(p.x==201&&p.y==900);
+        p.place(401,900,true,true,true,start+6*minute);
+        check(p.x==201&&p.y==900);
+        p.place(401,900,true,true,true,start+7*minute);
+        check(p.x!=201&&p.y!=900);
+        p.reset();
+        p.place(401,900,true,true,true,start+1000*minute);
+        check(p.x==201&&p.y==900);
     }
 
     static void monitorTint()throws Exception{
@@ -681,10 +817,10 @@ public final class SamplingTest {
     public static void main(String[] args)throws Exception{
         protocolVoteRecovery();
         powerRetries();chargingStandby();
-        monitorSize();monitorTint();
+        monitorSize();monitorPosition();monitorTint();
         reuseGameCharge();chargeTail();electricalTail();resumeAfterTail();optionalChargingLog();
         screenFallback();missedScreenOn();powerInputFallback();systemPowerFallback();usageCaptureCadence();
-        chargingHandshake();alternateBatteryAndGaugeFallback();performanceAndMemoryMetrics();
+        chargingHandshake();usbInputMeasurements();alternateBatteryAndGaugeFallback();batteryLogCurrent();performanceAndMemoryMetrics();
         System.out.println("Sampling: charge reuse, tail rules, fallbacks, battery discovery and performance/memory metrics passed");
     }
 }

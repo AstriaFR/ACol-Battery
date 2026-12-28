@@ -192,8 +192,8 @@ public final class MainActivity extends Activity {
         }};
         cancel.setOnClickListener(v->dialog.dismiss());confirm.setOnClickListener(v->{if(clearDataDialog!=dialog||android.os.SystemClock.elapsedRealtime()<readyAt)return;clearDataDialog=null;dialog.dismiss();if(step==1)askClearAllData(2);else clearAllData();});
         dialog.setOnDismissListener(v->{handler.removeCallbacks(countdown);if(clearDataDialog==dialog)clearDataDialog=null;});
-        dialog.show();if(dialog.getWindow()!=null){dialog.getWindow().setBackgroundDrawableResource(android.R.color.transparent);dialog.getWindow().setLayout(Math.min(getResources().getDisplayMetrics().widthPixels-dp(32),dp(520)),-2);}
         if(step==1)countdown.run();
+        ButtonText.showPanel(dialog,Math.min(getWindowManager().getCurrentWindowMetrics().getBounds().width()-dp(32),dp(520)));
     }
     void clearAllData(){
         if(clearingData||transferringData||destroyed)return;

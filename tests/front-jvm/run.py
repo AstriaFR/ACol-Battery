@@ -16,7 +16,7 @@ for jar in jars:
         raise SystemExit(f"Missing {jar}. See tests/README.md")
 files = [src / name for name in ("FrontStore.kt", "ReadingRules.kt", "RecordSummaryValues.kt", "CurveTrace.kt", "ExtremaLayout.kt", "ImportStream.kt",
                                   "UsagePeriod.kt", "BarPager.kt", "CoolingTables.kt", "CapacityPreset.kt", "RecordRetentionClient.kt", "HomeCache.kt")]
-files += [root / "tests/FrontStoreTest.kt", root / "tests/ReadingRulesTest.kt"]
+files += [src / "CurrentLimits.kt", root / "tests/FrontStoreTest.kt", root / "tests/ReadingRulesTest.kt"]
 files += sorted(Path(__file__).parent.glob("*.kt"))
 
 with tempfile.TemporaryDirectory(dir=deps) as folder:

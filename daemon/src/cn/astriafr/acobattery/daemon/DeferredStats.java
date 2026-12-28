@@ -656,6 +656,7 @@ final class DeferredStats {
     /** Dashboard-only: total and calendar-day charts for one ordinary discharge. */
     JSONObject homeDischargeUsage(long selected)throws JSONException{
         long id=0,from=0,to=0;
+        boolean usagePending=false;
         ScreenUsage.Hours result=new ScreenUsage.Hours();
         TimeZone zone=TimeZone.getDefault();
         JSONArray days=new JSONArray();
@@ -673,25 +674,28 @@ final class DeferredStats {
                 if(record.getInt("active")==1){
                     Core.Reading settled=host.settledReading(id);
                     endElapsed=settled==null?startElapsed:Math.min(endElapsed,settled.elapsed);
-                }
+                }else usagePending=pending(id);
                 to=confirmedEnd(id,from,from+Math.max(0,endElapsed-startElapsed));
                 if(to>from)for(Map.Entry<Long,ScreenUsage.Hours> entry:
                     ScreenUsage.byDay(screenSpans(id,from,to),from,to,zone).entrySet()){
                     ScreenUsage.Hours daily=entry.getValue();
                     JSONArray bars=new JSONArray();
+                    int coveredHours=0;
                     for(int h=0;h<24;h++){
+                        if(daily.covered[h]>0)coveredHours|=1<<h;
                         bars.put(daily.on[h]);
                         result.on[h]+=daily.on[h];
                     }
                     result.totalOn+=daily.totalOn;result.totalCovered+=daily.totalCovered;
                     days.put(new JSONObject().put("start",entry.getKey()).put("hours",bars)
-                        .put("known",daily.totalCovered>0));
+                        .put("known",daily.totalCovered>0).put("coveredHours",coveredHours));
                 }
             }
         }
         JSONArray hours=new JSONArray();
         for(long on:result.on)hours.put(on);
         return new JSONObject().put("ok",true).put("recordId",id).put("known",result.totalCovered>0)
+            .put("usagePending",usagePending).put("settledEnd",to)
             .put("hours",hours).put("unknownMs",Math.max(0,to-from-result.totalCovered))
             .put("days",days).put("totalMs",result.totalOn).put("zone",zone.getID());
     }
@@ -780,7 +784,27 @@ final class DeferredStats {
         return new JSONObject().put("ok",true).put("apps",apps).put("labels",labels).put("cursor",intervals.isEmpty()?after:intervals.get(intervals.size()-1)[1]+1).put("more",more).put("through",through).put("complete",complete)
             .put("retryCursor",retryCursor<0?JSONObject.NULL:retryCursor).put("appRevision",appRevision(id));
     }
+    // Only attribute time that contributed to the dashboard's confirmed screen-on bars.
+    private JSONObject confirmedAppTimes(long id,long from,long to,List<ScreenUsage.AppSpan> apps)throws JSONException{
+        List<ScreenUsage.Span> screen=screenSpans(id,from,to);
+        JSONObject times=new JSONObject();
+        int first=0;
+        for(ScreenUsage.AppSpan app:apps){
+            if(Core.OFF.equals(app.pkg))continue;
+            while(first<screen.size()&&screen.get(first).end<=app.start)first++;
+            long ms=0;
+            for(int i=first;i<screen.size()&&screen.get(i).start<app.end;i++){
+                ScreenUsage.Span span=screen.get(i);
+                if(span.on)ms+=Math.min(span.end,app.end)-Math.max(span.start,app.start);
+            }
+            if(ms>0)times.put(app.pkg,times.optLong(app.pkg)+ms);
+        }
+        return times;
+    }
     JSONObject hourApps(long id,long requestedFrom,long requestedTo)throws Exception{
+        return hourApps(id,requestedFrom,requestedTo,false);
+    }
+    JSONObject hourApps(long id,long requestedFrom,long requestedTo,boolean confirmedOnly)throws Exception{
         JSONArray found=rows("SELECT start_wall,start_elapsed,end_elapsed,active,kind,clock_adjusted FROM sessions WHERE id=?",new String[]{""+id});
         if(found.length()==0)throw new IOException("记录不存在或已删除");JSONObject record=found.getJSONObject(0);
         if(!record.getString("kind").equals("discharge"))throw new IOException("应用使用时长仅用于放电记录");
@@ -818,14 +842,17 @@ final class DeferredStats {
                 }
             }catch(Throwable error){FallbackDiagnostics.record("分时应用补读",error);host.observe(error);}
         }
+        JSONObject times=confirmedOnly?confirmedAppTimes(id,from,to,spans):null;
         JSONArray segments=new JSONArray();JSONObject labels=new JSONObject();
         for(ScreenUsage.AppSpan span:spans){
-            segments.put(new JSONArray().put(span.start).put(span.end).put(span.pkg));
+            if(times==null)segments.put(new JSONArray().put(span.start).put(span.end).put(span.pkg));
+            else if(!times.has(span.pkg))continue;
             if(!labels.has(span.pkg)&&!span.pkg.equals(Core.OFF)){
                 String label=span.pkg.equals(Core.OTHER)?"其他亮屏使用":AppMetadata.label(ctx,span.pkg);
                 labels.put(span.pkg,label);
             }
         }
+        if(times!=null)return new JSONObject().put("ok",true).put("confirmedMs",times).put("labels",labels);
         coverage.clear();for(ScreenUsage.AppSpan span:spans)coverage.add(new ScreenUsage.Span(span.start,span.end,true));
         return new JSONObject().put("ok",true).put("segments",segments).put("labels",labels).put("settledEnd",end)
             .put("complete",ScreenUsage.holes(coverage,from,to).isEmpty()).put("appRevision",appRevision(id));

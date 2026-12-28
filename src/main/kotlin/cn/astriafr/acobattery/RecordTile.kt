@@ -46,7 +46,7 @@ internal class RecordTile(private val ui:Front,private var loading:Boolean=false
                     else->"当前记录将删除，并立即开始下一段记录。删除后无法恢复"}
                 val id=key
                 ui.confirm("删除记录？",msg){ui.write("delete $id"){ui.database({ui.store.forget(id)}){ui.reload()}}}
-            }else if(key>0)ui.open(Page.DETAIL,key)
+            }else if(key>0)ui.open(Page.DETAIL,key,preview=r)
         }
         if(ui.route.page==Page.RECORDS)setOnLongClickListener {
             ui.reveal?.hideDelete();ui.reveal=this;invalidate();true

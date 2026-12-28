@@ -489,6 +489,33 @@ public final class DaemonDatabaseTest {
             JSONObject charging=m.server.dispatch(req);
             check(charging.getLong("recordId")==1&&charging.getBoolean("known")&&charging.getJSONArray("hours").length()==24);
             check(charging.getJSONArray("hours").getLong(23)==2*hour&&charging.getJSONArray("hours").getLong(0)==hour);
+            check(charging.getJSONArray("days").getJSONObject(0).getInt("coveredHours")==1<<23);
+            check(charging.getJSONArray("days").getJSONObject(1).getInt("coveredHours")==((1<<23)|1));
+            m.deferred.saveScreenApps(1,java.util.Arrays.asList(
+                new ScreenUsage.AppSpan(wall,wall+hour/2,"test.first"),
+                new ScreenUsage.AppSpan(wall+hour/2,wall+2*hour,"test.next"),
+                new ScreenUsage.AppSpan(wall+24*hour,wall+25*hour,"test.later")));
+            m.deferred.saveScreenApps(4,java.util.Collections.singletonList(new ScreenUsage.AppSpan(wall,wall+2*hour,"test.active")));
+            JSONObject apps=new JSONObject().put("action","hour_apps");
+            JSONArray args=new JSONArray().put(charging.getLong("recordId")).put(wall).put(wall+hour);
+            apps.put("args",args);
+            check(m.server.dispatch(apps).getJSONArray("segments").length()==2);
+            args.put(1);
+            JSONObject times=m.server.dispatch(apps).getJSONObject("confirmedMs");
+            check(times.length()==2&&times.getLong("test.first")==hour/2&&times.getLong("test.next")==hour/2);
+            args.put(1,wall+24*hour).put(2,wall+25*hour);
+            check(m.server.dispatch(apps).getJSONObject("confirmedMs").getLong("test.later")==hour);
+            // App spans may cover unconfirmed gaps or time the screen was off.
+            long a=wall+2*hour;
+            m.deferred.saveScreenSpans(1,java.util.Arrays.asList(
+                new ScreenUsage.Span(a,a+10000,true),new ScreenUsage.Span(a+10000,a+20000,false),
+                new ScreenUsage.Span(a+30000,a+60000,true)));
+            m.deferred.saveScreenApps(1,java.util.Arrays.asList(
+                new ScreenUsage.AppSpan(a,a+20000,"test.partial"),new ScreenUsage.AppSpan(a+20000,a+30000,"test.gap"),
+                new ScreenUsage.AppSpan(a+30000,a+40000,Core.OFF),new ScreenUsage.AppSpan(a+40000,a+hour,"test.partial")));
+            args.put(1,a).put(2,a+hour);
+            times=m.server.dispatch(apps).getJSONObject("confirmedMs");
+            check(times.length()==1&&times.getLong("test.partial")==30000);
             m.candidate=reading(0,5000,false);
             check(m.server.dispatch(req).getLong("recordId")==0);
             m.candidate=null;m.stableOnline=false;m.normalTrack.state=0;
@@ -497,6 +524,12 @@ public final class DaemonDatabaseTest {
             JSONObject discharging=m.server.dispatch(req);
             check(discharging.getLong("recordId")==4&&discharging.getBoolean("known"));
             check(discharging.getJSONArray("hours").getLong(23)==hour&&discharging.getJSONArray("hours").getLong(0)==0);
+            check(discharging.getLong("settledEnd")==wall+hour);
+            args.put(0,discharging.getLong("recordId")).put(1,wall).put(2,wall+hour);
+            times=m.server.dispatch(apps).getJSONObject("confirmedMs");
+            check(times.length()==1&&times.getLong("test.active")==hour);
+            args.put(1,wall+hour).put(2,wall+2*hour);
+            check(m.server.dispatch(apps).getJSONObject("confirmedMs").length()==0);
             m.powerReady=false;
             check(!m.server.dispatch(req).getBoolean("known"));
         }finally{

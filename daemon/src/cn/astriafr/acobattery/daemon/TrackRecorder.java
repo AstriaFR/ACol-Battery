@@ -180,7 +180,7 @@ final class TrackRecorder {
         return r;
     }
 
-    void checkpoint(RecordTrack t, Core.Reading r) throws JSONException {
+    private void checkpoint(RecordTrack t, Core.Reading r) throws JSONException {
         if (t.session < 0 || t.state != 0) return;
         JSONObject progress = new JSONObject().put("session", t.session).put("boot", host.boot).put("previous", checkpointReading(r))
             .put("fastPrevious", checkpointReading(t.fastStatsPrevious)).put("fastNext", t.fastStatsNext)
@@ -321,7 +321,9 @@ final class TrackRecorder {
         boolean newClock = !t.clockAdjusted && (Math.abs(r.wall - (t.startWall + r.elapsed - t.startElapsed)) > 2000);
         if (resumed) quality |= 9; // Bit 8 labels a resumed boundary; short discharge intervals are still ignored.
         if (rebooted) quality |= Core.REBOOT_GAP;
-        else if (t.previous != null && dt > t.sampling.maxGap()) {
+        // Screen, supply and final points still delimit accounting when the game power curve is off.
+        else if (t.previous != null && (!t.game || host.gameMetrics.battery != 0)
+                && dt > t.sampling.maxGap()) {
             quality |= 1;
             missed = Math.max(0, dt / t.sampling.expected - 1);
         }

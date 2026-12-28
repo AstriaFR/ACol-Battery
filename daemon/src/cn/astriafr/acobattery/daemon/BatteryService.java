@@ -166,22 +166,18 @@ final class BatteryService {
     static Core.Reading readGauge(Context ctx,int cells,boolean withTemperature) {
         return readGauge(ctx,cells,true,true,withTemperature);
     }
-    static double readChargingCurrent(){
-        return readGauge(null,0,false,true,false).chargingCurrent();
+    static Core.Reading readChargingGauge(Context ctx,int cells,Map<String,String> log){
+        // Allow BatteryManager for current without introducing voltage broadcasts in the control loop.
+        return readGauge(ctx,cells,true,true,false,log,false);
     }
 
-    static Core.Reading readChargingGauge(int cells){
-        return readGauge(null,cells,true,true,false);
-    }
-
-    static Core.Reading readBatteryInfoGauge(Context ctx,int cells) {
-        return readGauge(ctx,cells,true,true,false);
+    static Core.Reading readBatteryInfoGauge(Context ctx,int cells,Map<String,String> log) {
+        return readGauge(ctx,cells,true,true,false,log,true);
     }
     private static Core.Reading readGauge(Context ctx,int cells,boolean withVoltage,boolean withCurrent,boolean withTemperature) {
-        double vendorTemp=withTemperature?readBatteryLogSample(null).temperature():Double.NaN;
-        return readGauge(ctx,cells,withVoltage,withCurrent,withTemperature,vendorTemp);
+        return readGauge(ctx,cells,withVoltage,withCurrent,withTemperature,withTemperature?readBatteryLog():null,true);
     }
-    private static Core.Reading readGauge(Context ctx,int cells,boolean withVoltage,boolean withCurrent,boolean withTemperature,double vendorTemp) {
+    private static Core.Reading readGauge(Context ctx,int cells,boolean withVoltage,boolean withCurrent,boolean withTemperature,Map<String,String> log,boolean allowBroadcast) {
         Core.Reading r=new Core.Reading();r.elapsed=SystemClock.elapsedRealtime();r.wall=System.currentTimeMillis();
         r.cellCount=Core.effectiveCellCount(cells);r.onlineKnown=false;
         if(!withVoltage&&!withCurrent&&!withTemperature)return r;
@@ -189,26 +185,28 @@ final class BatteryService {
         // can return a stale BCC cache on some drivers.
         Core.applyBcc(r,read(BAT+"bcc_parms"));
         if(!withVoltage)r.vmin=r.vmax=r.cell1=r.cell2=Double.NaN;
-        if(!withCurrent)r.current=Double.NaN;
-        if(withTemperature)Core.preferBatteryLogTemperature(r,vendorTemp);
+        if(!withCurrent){r.current=Double.NaN;r.currentSource="";}
+        if(log==null&&(withTemperature||withCurrent&&!Core.finite(r.current)))log=readBatteryLog();
+        if(withCurrent&&!Core.finite(r.current))ChargingLog.applyCurrent(r,log);
+        if(withTemperature)Core.preferBatteryLogTemperature(r,num(log.get("batt_temp"))/10.0);
         else {r.temp=Double.NaN;r.tempSource="";}
-        if(withVoltage&&!Core.finite(r.displayVoltage())||withCurrent&&!Core.finite(r.current)||withTemperature&&!Core.finite(r.temp)){
-            double voltage=Double.NaN,current=Double.NaN,temp=Double.NaN;
-            if(ctx!=null){
+        boolean needVoltage=withVoltage&&!Core.finite(r.displayVoltage());
+        boolean needCurrent=withCurrent&&!Core.finite(r.current);
+        boolean needTemperature=withTemperature&&!Core.finite(r.temp);
+        if(needVoltage||needCurrent||needTemperature){
+            double voltage=Double.NaN,temp=Double.NaN;
+            if(ctx!=null&&allowBroadcast&&(needVoltage||needTemperature)){
                 try {
                     Intent battery=ctx.registerReceiver(null,new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
                     if(battery!=null){
-                        if(withVoltage)voltage=battery.getIntExtra(BatteryManager.EXTRA_VOLTAGE,-1);
+                        if(needVoltage)voltage=battery.getIntExtra(BatteryManager.EXTRA_VOLTAGE,-1);
                         int rawTemp=battery.getIntExtra(BatteryManager.EXTRA_TEMPERATURE,Integer.MIN_VALUE);
-                        if(withTemperature&&rawTemp!=Integer.MIN_VALUE)temp=rawTemp/10.0;
+                        if(needTemperature&&rawTemp!=Integer.MIN_VALUE)temp=rawTemp/10.0;
                     }
                 }catch(Exception ignored){}
-                if(withCurrent&&!Core.finite(r.current)){
-                    long raw=batteryProperty(ctx,BatteryManager.BATTERY_PROPERTY_CURRENT_NOW);
-                    if(raw!=Long.MIN_VALUE)current=raw;
-                }
             }
-            applyGaugeFallback(r,voltage,current,temp,withVoltage,withCurrent,withTemperature,
+            double current=needCurrent?batteryProperty(ctx,BatteryManager.BATTERY_PROPERTY_CURRENT_NOW):Double.NaN;
+            applyGaugeFallback(r,voltage,current,temp,needVoltage,needTemperature,
                 node->read(PS+"battery/"+node),BatteryService::alternateReading);
             List<String> missing=new ArrayList<>(3);
             if(withVoltage&&!Core.finite(r.displayVoltage()))missing.add("电压");
@@ -218,28 +216,18 @@ final class BatteryService {
         }
         return r;
     }
-    static void applyGaugeFallback(Core.Reading r,double voltage,double current,double temp,boolean withTemperature,
-            Function<String,String> fixed,Function<String,String> alternate){
-        applyGaugeFallback(r,voltage,current,temp,true,true,withTemperature,fixed,alternate);
-    }
-    private static void applyGaugeFallback(Core.Reading r,double voltage,double current,double temp,boolean withVoltage,boolean withCurrent,boolean withTemperature,
+    static void applyGaugeFallback(Core.Reading r,double voltage,double current,double temp,boolean withVoltage,boolean withTemperature,
             Function<String,String> fixed,Function<String,String> alternate){
         if(withVoltage&&!Core.finite(r.displayVoltage())&&!Core.finite(Core.systemVoltage(r.cellCount,voltage))){
             voltage=num(fixed.apply("voltage_now"))/1000;
             if(!Core.finite(Core.systemVoltage(r.cellCount,voltage)))voltage=num(alternate.apply("voltage_now"))/1000;
-        }
-        boolean useCurrentNode=withCurrent&&!Core.finite(r.current)&&!Core.validSystemCurrent(current);
-        if(useCurrentNode){
-            current=num(fixed.apply("current_now"));
-            if(!Core.validSystemCurrent(current))current=num(alternate.apply("current_now"));
         }
         boolean useTemperatureNode=withTemperature&&!Core.batteryTemperature(r.temp)&&!Core.batteryTemperature(temp);
         if(useTemperatureNode){
             temp=num(fixed.apply("temp"))/10;
             if(!Core.batteryTemperature(temp))temp=num(alternate.apply("temp"))/10;
         }
-        Core.applySystem(r,voltage,current,withTemperature?temp:Double.NaN);
-        if(useCurrentNode&&Core.finite(r.current))r.currentSource="current_now";
+        Core.applySystem(r,withVoltage?voltage:Double.NaN,current,withTemperature?temp:Double.NaN);
         if(useTemperatureNode&&Core.batteryTemperature(r.temp))r.tempSource="temp";
     }
     static Core.Reading readGameHardware(Context ctx,int cells,int metrics){
@@ -293,7 +281,7 @@ final class BatteryService {
     }
     static Core.Reading readHardware(Context ctx,String[] knownHeader,int cells,java.util.function.Consumer<String[]> rememberHeader) {
         ChargingLog.Sample log=readBatteryLogSample(knownHeader);
-        Core.Reading r=readGauge(ctx,cells,true,true,true,log.temperature());
+        Core.Reading r=readGauge(ctx,cells,true,true,true,log.data(),true);
         readRemainingCapacity(ctx,r);readPercentage(ctx,r);
         if(cells==0)FallbackDiagnostics.record("无法读取电芯数量","暂按单电芯计算。请在参数设置中手动选择单电芯或双电芯。");
         PowerInputs.Result power=online(ctx);r.online=power.online;r.onlineKnown=power.known;r.onlineSource=power.source;
@@ -311,9 +299,7 @@ final class BatteryService {
         return ChargingLog.sample(header,BAT,BatteryService::read);
     }
     static Map<String,String> readBatteryLog(){
-        String[] header=read(BAT+"battery_log_head").split(",",-1);
-        String[] values=read(BAT+"battery_log_content").split(",",-1);
-        return ChargingLog.fields(header,values);
+        return readBatteryLogSample(null).data();
     }
     static Integer chargingTemperature(String value){
         Integer parsed=integer(value);

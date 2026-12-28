@@ -61,14 +61,14 @@ internal class RecordEnergyScale(private val first:LocalDate,private val last:Lo
     private var maximum=0.0
     fun axis(day:LocalDate,current:Double,loadPeak:(LocalDate)->Double):Double{
         if(maximum>0)return maximum
-        var peak=max(.03,current)
+        var peak=max(2.0,current)
         var date=first
         while(date<=last){
             if(date!=day)peak=max(peak,loadPeak(date))
             date=date.plusDays(1)
         }
-        val step=10.0.pow(floor(log10(peak/3)))
-        maximum=ceil(peak/(3*step))*3*step
+        // Three or four equal intervals, each a multiple of 0.5 Wh.
+        maximum=min(ceil(peak/1.5)*1.5,ceil(peak/2.0)*2.0)
         return maximum
     }
 }

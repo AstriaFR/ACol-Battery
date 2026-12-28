@@ -23,7 +23,51 @@ public final class FrameworkWatchTest {
         void die(){alive=false;for(IBinder.DeathRecipient callback:new ArrayList<>(callbacks))callback.binderDied();}
     }
     static void check(boolean value){if(!value)throw new AssertionError();}
+    private static void startup()throws Exception{
+        Service ready=new Service(),dead=new Service();
+        dead.alive=false;
+        java.util.concurrent.atomic.AtomicLong clock=new java.util.concurrent.atomic.AtomicLong();
+        FrameworkWatch.awaitReady(name->ready.binder,clock::get,ms->{throw new AssertionError("ready start slept");});
+        // The two required services come back at different times, followed by the display.
+        FrameworkWatch.awaitReady(name->{
+            long now=clock.get();
+            if(name.equals("activity")&&now<400)return null;
+            if(name.equals("package")&&now<800)return dead.binder;
+            if(name.equals("display")&&now<1400)return null;
+            return ready.binder;
+        },clock::get,ms->{check(ms==500);clock.addAndGet(ms);});
+        check(clock.get()==1500&&ready.callbacks.isEmpty()&&dead.callbacks.isEmpty());
+        clock.set(0);
+        FrameworkWatch.awaitReady(name->clock.get()<9500?null:ready.binder,clock::get,clock::addAndGet);
+        check(clock.get()==9500);
+        clock.set(0);
+        FrameworkWatch.awaitReady(name->name.equals("display")?null:ready.binder,clock::get,clock::addAndGet);
+        check(clock.get()>0&&clock.get()<1000);
+        FrameworkWatch.awaitReady(name->{
+            if(name.equals("display"))throw new SecurityException("optional");
+            return ready.binder;
+        },clock::get,ms->{throw new AssertionError("permission denial retried");});
+        for(String missing:new String[]{"activity","package"}){
+            clock.set(0);
+            try{
+                FrameworkWatch.awaitReady(name->name.equals(missing)?null:ready.binder,clock::get,clock::addAndGet);
+                throw new AssertionError("started without "+missing);
+            }catch(java.io.IOException expected){
+                check(expected.getMessage().contains(missing)&&clock.get()==10_000);
+            }
+        }
+        try{
+            FrameworkWatch.awaitReady(name->{throw new SecurityException("denied");},clock::get,
+                ms->{throw new AssertionError("required service denial retried");});
+            throw new AssertionError();
+        }catch(SecurityException expected){check(expected.getMessage().equals("denied"));}
+        try{
+            FrameworkWatch.awaitReady(name->null,clock::get,ms->{throw new InterruptedException();});
+            throw new AssertionError();
+        }catch(InterruptedException expected){}
+    }
     public static void main(String[] args)throws Exception {
+        startup();
         AtomicInteger wakes=new AtomicInteger();List<Service> services=new ArrayList<>();
         FrameworkWatch watch=new FrameworkWatch(wakes::incrementAndGet);
         watch.start(name->{Service service=new Service();services.add(service);return service.binder;});

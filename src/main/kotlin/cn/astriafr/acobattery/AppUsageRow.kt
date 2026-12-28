@@ -73,6 +73,9 @@ internal fun Front.usageTip(anchor:View,label:String){
     val coords=IntArray(2)
     anchor.getLocationInWindow(coords)
     val popup=PopupWindow(tip,-2,-2,false).apply{
+        animationStyle=0
+        enterTransition=null
+        exitTransition=null
         elevation=dp(3).toFloat();isOutsideTouchable=true;setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
     }
     usagePopup=popup

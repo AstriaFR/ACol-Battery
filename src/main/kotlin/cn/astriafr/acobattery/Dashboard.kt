@@ -155,6 +155,7 @@ internal fun Front.homePage(warning:TextView){
         val readouts=put(box(true),46)
         fun LinearLayout.metric(mark:SummaryMark,name:String):TextView{
             val block=put(box(),-1,0,1f)
+            if(mark==SummaryMark.CURRENT)bindCurrentLimits(block)
             block.gravity=Gravity.CENTER
             block.put(box(true),16,-2).apply {
                 val icon=put(SummaryIcon(this@homePage,mark,mint),13,13)
@@ -267,9 +268,11 @@ internal fun Front.homePage(warning:TextView){
 
 private fun Front.dischargeUsagePanel(palette:HomePalette):(Boolean?,Long)->Unit{
     val total=text("—",29,ink,true)
-    val hint=text("放电亮屏时长 · 长按小时查看应用",12,muted)
-    data class Day(val date:LocalDate,val hours:List<Long>,val known:Boolean)
-    data class Session(val id:Long,val totalMs:Long?,val days:List<Day>)
+    val hint=text("放电亮屏时长",12,muted)
+    data class Day(val date:LocalDate,val zone:ZoneId,val hours:List<Long>,val known:Boolean,val coveredHours:Int){
+        fun covered(hour:Int)=coveredHours and (1 shl hour)!=0
+    }
+    data class Session(val id:Long,val totalMs:Long?,val days:List<Day>,val end:Long=0)
     var current=Session(0,null,emptyList())
     var page=-1
     var pendingRender:Session?=null
@@ -282,14 +285,45 @@ private fun Front.dischargeUsagePanel(palette:HomePalette):(Boolean?,Long)->Unit
         hint.update(when{
             day==null->"放电亮屏时长"
             !day.known->date+"暂无已确认数据"
-            hour in day.hours.indices->date+hourLabel(hour)+" · "+rounded(day.hours[hour])
+            hour in day.hours.indices->date+hourLabel(hour)+" · "+if(day.covered(hour))rounded(day.hours[hour]) else "暂无已确认数据"
             else->date+"放电亮屏时长 · 长按小时查看应用"
         })
     }
-    graph=Bars(this){i->
-        if(current.days.getOrNull(page)?.known==true){
-            graph.picked=i;graph.invalidate();caption(i)
+    fun select(hour:Int){
+        graph.picked=hour;graph.invalidate();caption(hour)
+    }
+    graph=Bars(this){if(current.days.getOrNull(page)?.known==true)select(it)}
+    var selection=0
+    graph.inspect=inspect@{hour->
+        val session=current
+        val day=session.days.getOrNull(page)?:return@inspect
+        if(!day.known||pendingRender?.let{it.id!=session.id}==true)return@inspect
+        select(hour)
+        val ticket=++selection
+        val unknown="该小时暂无已确认数据"
+        if(day.hours[hour]==0L){
+            hourPopup(graph,hour,emptyList(),if(day.covered(hour))"暂无统计" else unknown)
+            return@inspect
         }
+        val from=day.date.atTime(hour,0).atZone(day.zone).toInstant().toEpochMilli()
+        val to=minOf(session.end,day.date.atStartOfDay().plusHours(hour+1L).atZone(day.zone).toInstant().toEpochMilli())
+        if(to<=from){hourPopup(graph,hour,emptyList(),unknown);return@inspect}
+        hourPopup(graph,hour,emptyList(),"正在读取…")
+        val epoch=detailEpoch
+        fun selected()=ticket==selection&&epoch==detailEpoch&&graph.detailOpen
+        // Skip intermediate hours while scrubbing and ignore replies after dismissal.
+        graph.postDelayed({
+            if(!selected())return@postDelayed
+            read({runCatching{api("hour_apps ${session.id} $from $to 1")}.getOrNull()}){result->
+                if(!selected())return@read
+                val labels=result?.optJSONObject("labels")
+                val times=result?.optJSONObject("confirmedMs")
+                val rows=times?.keys()?.asSequence()?.sortedByDescending{times.getLong(it)}?.map{pkg->
+                    HourLine(labels?.optString(pkg,pkg)?:pkg,rounded(times.getLong(pkg)),pkg=pkg)
+                }?.toList().orEmpty()
+                hourPopup(graph,hour,rows,if(times==null)"读取失败" else unknown)
+            }
+        },60)
     }
     graph.dashboard=true
     palette.bind{graph.dischargeTint=it}
@@ -316,6 +350,7 @@ private fun Front.dischargeUsagePanel(palette:HomePalette):(Boolean?,Long)->Unit
         caption(graph.picked)
     }
     fun render(value:Session){
+        if(graph.detailOpen&&value.id!=current.id)dismissUsage()
         if(graph.interacting)pendingRender=value else{pendingRender=null;show(value)}
     }
     graph.idle={pendingRender?.let{pendingRender=null;show(it)}}
@@ -361,11 +396,13 @@ private fun Front.dischargeUsagePanel(palette:HomePalette):(Boolean?,Long)->Unit
                     val day=rawDays.optJSONObject(index)?:return@mapNotNull null
                     val hours=day.optJSONArray("hours")?.takeIf{it.length()==24}?:return@mapNotNull null
                     val date=Instant.ofEpochMilli(day.getLong("start")).atZone(zone).toLocalDate()
-                    Day(date,List(24){hours.optLong(it).coerceAtLeast(0)},day.optBoolean("known"))
+                    Day(date,zone,List(24){hours.optLong(it).coerceAtLeast(0)},day.optBoolean("known"),day.optInt("coveredHours"))
                 } else emptyList()
                 val totalMs=result.optLong("totalMs",-1).takeIf{it>=0&&days.isNotEmpty()&&result.optBoolean("known")}
-                if(totalMs==null)due=android.os.SystemClock.elapsedRealtime()+5_000
-                render(Session(if(matching)id else 0,totalMs,days))
+                if(result.optBoolean("settling"))due=android.os.SystemClock.elapsedRealtime()+2_000
+                else if(!result.optBoolean("retryDeferred")&&(totalMs==null||result.optBoolean("usagePending")))
+                    due=android.os.SystemClock.elapsedRealtime()+5_000
+                render(Session(if(matching)id else 0,totalMs,days,result.optLong("settledEnd")))
             }
         }
     }
@@ -541,6 +578,7 @@ private fun Front.usagePanel(home:Boolean,homePalette:HomePalette?=null){
                 apps.removeAllViews()
                 apps.put(pageApps)
             }
+            if(!home&&apps.parent===body)contentReady()
         }
     }
     pager=BarPager(graph,

@@ -73,6 +73,17 @@ internal fun FrameLayout.swap(next:View,direction:Int,tab:Boolean,unit:Float){
         .withEndAction{if(old.parent===this)removeView(old)}.start()
 }
 
+// Keep the whole keypad idle during entry. Only a key that is pressed needs an animator.
+private class KeypadKey(context:Context):TextView(context){
+    override fun setPressed(pressed:Boolean){
+        if(pressed==isPressed)return
+        super.setPressed(pressed)
+        val scale=if(pressed).97f else 1f
+        animate().scaleX(scale).scaleY(scale).setDuration(85).setInterpolator(feedback).start()
+    }
+    companion object{private val feedback=PathInterpolator(0f,0f,.58f,1f)}
+}
+
 internal open class Design(val app:MainActivity) {
     var dark=app.launchDark()
     val paper get()=color(if(dark)"000000" else "F6F8FB")
@@ -111,7 +122,8 @@ internal open class Design(val app:MainActivity) {
         return v
     }
     fun LinearLayout.space(n:Int=12){put(Space(app),n)}
-    fun text(s:String,size:Int=15,c:Int=ink,bold:Boolean=false)=TextView(app).apply {
+    fun text(s:String,size:Int=15,c:Int=ink,bold:Boolean=false)=TextView(app).styled(s,size,c,bold)
+    private fun TextView.styled(s:String,size:Int,c:Int,bold:Boolean)=apply {
         text=s;cssSize(size.toFloat());setTextColor(c);fontFeatureSettings="tnum"
         typeface=Typeface.create(Typeface.SANS_SERIF,if(bold)500 else 400,false)
         includeFontPadding=false;setLineSpacing(dp(2).toFloat(),1f)
@@ -157,9 +169,11 @@ internal open class Design(val app:MainActivity) {
             marginStart=dp(if(checked)21 else 3)
         })
     }
-    fun LinearLayout.heading(name:String,info:(()->Unit)?=null){
+    fun LinearLayout.heading(name:String,section:Boolean=false,info:(()->Unit)?=null){
         val title=box(true)
-        title.put(buttonText(name,15,ink,true),-2,-2)
+        val label=if(section)buttonText(name,16,mint,true).apply{isAccessibilityHeading=true}
+            else buttonText(name,15,ink,true)
+        title.put(label,-2,-2)
         if(info!=null){
             title.put(Space(app),1,6)
             title.put(InfoIcon(this@Design).apply{
@@ -168,16 +182,18 @@ internal open class Design(val app:MainActivity) {
         }
         put(title,-2,0,1f)
     }
-    fun LinearLayout.customize(click:()->Unit){
+    fun LinearLayout.customize(enabled:Boolean=true,click:()->Unit){
         put(action("自定义",size=11,click=click).apply {
+            isEnabled=enabled
+            if(!enabled)alpha=.45f
             setPadding(0,0,0,0);minHeight=0;background=outline(surface,8,if(dark)hair else color("BFE9DB"))
         },25,51)
         put(Space(app),1,8)
     }
     fun LinearLayout.toggle(name:String,checked:Boolean,custom:(()->Unit)?=null,info:(()->Unit)?=null,enabled:Boolean=true,change:(Boolean)->Unit){
         val bar=box(true)
-        bar.heading(name,info)
-        if(custom!=null)bar.customize(custom)
+        bar.heading(name,info=info)
+        if(custom!=null)bar.customize(click=custom)
         bar.put(switchView(checked),24,42).alpha=if(enabled)1f else .45f
         bar.isEnabled=enabled
         if(enabled)bar.press{change(!checked)}
@@ -195,20 +211,24 @@ internal open class Design(val app:MainActivity) {
     }
     fun message(s:String)=Toast.makeText(app,s,Toast.LENGTH_LONG).show()
     fun input(title:String,value:String,reset:(()->Unit)?=null,unitLabel:String="",range:String="",digits:Int=2,signed:Boolean=false,resetOnEmpty:Boolean=false,done:(String)->Unit) {
-        val sheet=android.app.Dialog(app,if(dark)android.R.style.Theme_Material_Dialog_NoActionBar else android.R.style.Theme_Material_Light_Dialog_NoActionBar)
+        val sheet=android.app.Dialog(app,if(dark)android.R.style.Theme_Material_NoActionBar else android.R.style.Theme_Material_Light_NoActionBar)
         val host=box()
         host.setPadding(dp(15),dp(14),dp(15),dp(26))
         host.background=round(surface).apply {val r=dp(18).toFloat();cornerRadii=floatArrayOf(r,r,r,r,0f,0f,0f,0f)}
         val error=text("",11,danger).apply{visibility=View.GONE}
         var draft=value;var fresh=true
+        fun padKey(label:String,size:Int,color:Int,bold:Boolean=false)=KeypadKey(app).styled(label,size,color,bold).apply{
+            maxLines=1
+            gravity=Gravity.CENTER
+        }
         host.label(title,14,ink,true)
         host.space(6)
         host.row{
             fun key(name:String,w:Int,c:Int,click:()->Unit){
-                put(buttonText(name,12,c,true).apply{
-                    gravity=Gravity.CENTER
+                put(padKey(name,12,c,true).apply{
                     background=if(name=="确认")round(mint,10) else outline(surface,10,hair)
-                    press(click)
+                    isFocusable=true
+                    setOnClickListener{click()}
                 },32,w)
             }
             if(reset!=null)key("恢复默认",70,mint){sheet.dismiss();reset()}
@@ -235,13 +255,17 @@ internal open class Design(val app:MainActivity) {
         keys.chunked(3).forEachIndexed{index,row->
             host.space(6)
             host.row{
+                // All keys share a fixed height. Skip the extra baseline pass on weighted children.
+                isBaselineAligned=false
                 row.forEachIndexed{i,label->
                     if(i>0)put(Space(app),1,6)
-                    val button=buttonText(label,if(label=="清空")13 else 21,ink).apply{
-                        gravity=Gravity.CENTER;background=outline(if(index==0)paper else surface,9,hair)
+                    val button=padKey(label,if(label=="清空")13 else 21,ink).apply{
+                        background=outline(if(index==0)paper else surface,9,hair)
                     }
-                    if(label=="−"&&!signed||label=="."&&digits==0)button.alpha=.25f
-                    else button.press {
+                    val enabled=!(label=="−"&&!signed||label=="."&&digits==0)
+                    button.isFocusable=enabled
+                    if(!enabled)button.alpha=.25f
+                    else button.setOnClickListener {
                         error.visibility=View.GONE
                         when(label){
                             "清空"->draft=""
@@ -259,19 +283,7 @@ internal open class Design(val app:MainActivity) {
                 }
             }
         }
-        sheet.setContentView(ScrollView(app).apply{addView(host)})
-        sheet.window?.apply{
-            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT));setGravity(Gravity.BOTTOM)
-            setDimAmount(if(dark).72f else .27f)
-            addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
-            attributes=attributes.apply{blurBehindRadius=dp(7)}
-        }
-        sheet.show()
-        if(ValueAnimator.areAnimatorsEnabled()){
-            host.translationY=dp(42).toFloat();host.alpha=.4f
-            host.animate().alpha(1f).translationY(0f).setDuration(195).setInterpolator(travel).start()
-        }
-        sheet.window?.setLayout(min(dp(420),app.windowManager.currentWindowMetrics.bounds.width()),-2)
+        showKeypad(sheet,host)
     }
 }
 

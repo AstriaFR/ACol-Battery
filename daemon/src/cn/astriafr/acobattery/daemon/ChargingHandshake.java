@@ -6,17 +6,20 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.Map;
 import java.util.regex.Matcher;
 import org.json.JSONException;
 import org.json.JSONObject;
 
-/** Read-only protocol information for battery details and charge records. Never use measured IBUS or forced votes. */
+/** Read-only charging data. Measured IBUS and forced votes never determine handshake power. */
 final class ChargingHandshake {
     static final ChargingHandshake SYSTEM=new ChargingHandshake(Paths.get("/"));
     private final Path root,supplies;
+    final WirelessCharging wls;
 
     ChargingHandshake(Path root){
         this.root=root;
+        wls=new WirelessCharging(root);
         supplies=root.resolve("sys/class/power_supply");
     }
 
@@ -152,13 +155,29 @@ final class ChargingHandshake {
         return power(nominal,"reference");
     }
 
-    private boolean wirelessOnline(){
-        return number("sys/class/power_supply/wireless/online")==1||number("sys/class/power_supply/wls/online")==1;
+    JSONObject wireless()throws JSONException{
+        return wls.receiving()?wls.tier():null;
     }
 
-    JSONObject wireless()throws JSONException{
-        if(!wirelessOnline())return null;
-        return power(number("sys/class/oplus_chg/common/adapter_power"),"wireless");
+    // Use a pair from one provider. A negotiated current or input limit is not a measurement.
+    private double usbMeasurements(JSONObject reading,double mv,Map<String,String> log)throws JSONException{
+        double ma=number("sys/class/power_supply/usb/current_now")/1000.0;
+        if(!validUsbPair(mv,ma)){
+            if(!"1".equals(log.get("wired_online")))return mv;
+            double loggedMv=BatteryService.num(log.get("wired_vbus_mv"));
+            ma=BatteryService.num(log.get("wired_ibus_ma"));
+            if(!validUsbPair(loggedMv,ma))return mv;
+            // During renegotiation the log can still describe the previous voltage band.
+            if(mv>0&&(mv<=5400)!=(loggedMv<=5400))return mv;
+            mv=loggedMv;
+            reading.put("usbInputFromLog",true);
+        }
+        reading.put("usbInputCurrent",ma).put("usbInputWatts",mv*ma/1000000.0);
+        return mv;
+    }
+
+    private static boolean validUsbPair(double mv,double ma){
+        return mv>=2500&&mv<=50000&&ma>=0&&ma<=15000;
     }
 
     // One cache per visible stream. Only the existing live log and connection signals
@@ -179,31 +198,30 @@ final class ChargingHandshake {
         }
 
         void append(JSONObject reading,long now,long chargeStart,Integer type,boolean blocked,
-                    double loggedMv,boolean details)throws JSONException{
+                    double loggedMv,Map<String,String> detailLog)throws JSONException{
+            boolean details=detailLog!=null;
             Boolean usb=PowerInputs.parseOnline(read("sys/class/power_supply/usb/online"));
-            if(usb==null||!usb&&!wirelessOnline()){reset();return;}
-            int key=!usb?-2:type==null?-1:type;
-            double mv=usb&&details?number("sys/class/power_supply/usb/voltage_now")/1000.0:loggedMv;
+            if(wls.append(reading,usb,blocked,details)||!Boolean.TRUE.equals(usb)){reset();return;}
+            int key=type==null?-1:type;
+            double mv=details?number("sys/class/power_supply/usb/voltage_now")/1000.0:loggedMv;
+            if(details&&!blocked)mv=usbMeasurements(reading,mv,detailLog);
             boolean legacy=key==6||key==7||key==11||key==12;
-            int band=!usb||!(mv>0)?0:mv<5400?1:legacy&&mv>=8000&&mv<=10000?3:2;
+            int band=!(mv>0)?0:mv<5400?1:legacy&&mv>=8000&&mv<=10000?3:2;
             if(since<0)since=chargeStart>=0&&chargeStart<=now?chargeStart:now;
             if(now>=next||key!=previousType||band!=previousBand||blocked!=previousBlocked){
-                inputMv=usb&&!details?number("sys/class/power_supply/usb/voltage_now")/1000.0:mv;
-                protocol=usb&&type!=null?BatteryService.chargingProtocolName(type):null;
-                result=!usb?power(number("sys/class/oplus_chg/common/adapter_power"),"wireless"):
-                    blocked?null:wired(type==null?0:type,inputMv);
+                inputMv=!details?number("sys/class/power_supply/usb/voltage_now")/1000.0:mv;
+                protocol=type!=null?BatteryService.chargingProtocolName(type):null;
+                result=blocked?null:wired(type==null?0:type,inputMv);
                 previousType=key;
                 previousBand=band;
                 previousBlocked=blocked;
                 next=now+RecordTrack.summaryInterval(now-since);
             }
-            if(usb){
-                double voltage=details?mv:inputMv;
-                if(voltage>0)reading.put("usbInputVoltage",voltage);
-                if(protocol!=null){
-                    reading.put("chargingProtocol",protocol);
-                    if(details)BatteryService.addInputLimits(reading,type,voltage);
-                }
+            double voltage=details?mv:inputMv;
+            if(voltage>0)reading.put("usbInputVoltage",voltage);
+            if(protocol!=null){
+                reading.put("chargingProtocol",protocol);
+                if(details)BatteryService.addInputLimits(reading,type,voltage);
             }
             if(result!=null)reading.put("handshake",result);
         }

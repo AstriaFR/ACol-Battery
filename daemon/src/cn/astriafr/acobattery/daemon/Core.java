@@ -110,10 +110,11 @@ public final class Core {
             r.cell1=a;r.cell2=b;r.vmax=Math.max(a,b);r.vmin=Math.min(a,b);r.voltageSource="bcc";
         }
         double current=parse(fields[8]),temp=parse(fields[7])/10;
-        if(finite(current)&&Math.abs(current)<=30000){r.current=current;r.currentSource="bcc";}
+        if(validGaugeCurrent(current)){r.current=current;r.currentSource="bcc";}
         if(batteryTemperature(temp)){r.temp=temp;r.tempSource="bcc";}
         return finite(r.voltage())&&finite(r.current);
     }
+    static boolean validGaugeCurrent(double ma){return finite(ma)&&Math.abs(ma)<=30000;}
     static boolean validSystemCurrent(double microamps){return finite(microamps)&&Math.abs(microamps)<=30000000;}
     /** Android voltage is mV; CURRENT_NOW is microamps, positive while charging. */
     public static void applySystem(Reading r,double millivolts,double microamps,double temperature) {

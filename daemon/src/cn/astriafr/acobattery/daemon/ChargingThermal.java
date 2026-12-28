@@ -27,7 +27,7 @@ final class ChargingThermal {
     static final String PAUSE_KEY="charge_thermal_pause_v1";
     static final String CURRENT_KEY="charge_thermal_current_v1";
     static final String VOLTAGE_PAUSE_KEY="charge_voltage_pause_v1";
-    static final int DEFAULT_TARGET=430;
+    static final int DEFAULT_TARGET=420;
     private static final int MIN_TARGET=400, MAX_TARGET=470, TARGET_STEP=10;
     static final int DEFAULT_ORIGINAL_MAX_CURRENT=8000, DEFAULT_THIRD_PARTY_MAX_CURRENT=5000;
     private static final int MIN_CONFIGURED_CURRENT=3000, MAX_ORIGINAL_CURRENT=12000, MAX_THIRD_PARTY_CURRENT=7000;
@@ -54,10 +54,11 @@ final class ChargingThermal {
     private volatile boolean standby;
     private volatile boolean wakeForControl;
     private int unknownConnectionChecks;
-    private volatile boolean wired,enabled,temperatureControl=true,coolDownOnly;
+    private volatile boolean wired,enabled,temperatureControl=true;
     private boolean closed;
     private int target=DEFAULT_TARGET,originalMaxCurrent=DEFAULT_ORIGINAL_MAX_CURRENT,thirdPartyMaxCurrent=DEFAULT_THIRD_PARTY_MAX_CURRENT;
     private AdapterVoltage original,thirdParty;
+    private ProtocolVoltageCurve voltageCurve;
     private int originalPreference,thirdPartyPreference;
     private Group voltageGroup=Group.UNKNOWN;
     private int current,pendingCurrent,alternatePendingCurrent;
@@ -254,6 +255,7 @@ final class ChargingThermal {
             String unavailable=availabilityIssue(now,profile,log);
             if(enabled&&!wired&&unavailable.isEmpty()&&now-metricsAt>=POLL_MS)readMetrics(now,profile,log);
             return putReadings(new JSONObject().put("enabled",enabled).put("temperatureControl",temperatureControl).put("target",target).put("originalMaxCurrent",originalMaxCurrent)
+                .put("ppsCharging",enabled&&ppsCharging(log))
                 .put("thirdPartyMaxCurrent",thirdPartyMaxCurrent).put("stableMode",currentControl.stableMode())
                 .put("originalVoltage",original.resolve(originalPreference)).put("originalVoltageMax",original.max)
                 .put("originalVoltageDefault",original.defaultMv)
@@ -265,7 +267,7 @@ final class ChargingThermal {
                 .put("available",unavailable.isEmpty()).put("unavailableReason",unavailable)
                 .put("startIssue",!enabled&&unavailable.isEmpty()?startIssue(BatteryService.online(context),log):"")
                 .put("coolDownStatus",coolDown.status())
-                .put("managesCoolDown",managesCoolDown())
+                .put("managesCoolDown",enabled)
                 .put("recovering",!enabled&&hasOwnedState()));
         }
     }
@@ -390,14 +392,11 @@ final class ChargingThermal {
                 temperatureControl=value;
                 currentControl.clearThermalSession();
                 ready=false;
-                if(!managesCoolDown())coolDown.restore();
                 if(enabled||hasOwnedState())next=0;
                 wake.run();
             }
         }
     }
-
-    boolean managesCoolDown(){return enabled&&(temperatureControl||coolDownOnly);}
 
     void setStableMode(boolean value)throws IOException{
         synchronized(OplusVotes.class){
@@ -540,7 +539,6 @@ final class ChargingThermal {
                     readMetrics(now,profile,log);
                     Integer chargeType=BatteryService.integer(log.get("charge_type"));
                     OplusVotes.Node reportedProtocol=protocol(chargeType);
-                    coolDownOnly=coolDownOnly(Boolean.TRUE.equals(connected),chargeType);
                     int hot=Math.max(batteryTemp==null?Integer.MIN_VALUE:batteryTemp,shellTemp==null?Integer.MIN_VALUE:shellTemp);
                     boolean regulated=wired&&reportedProtocol!=null&&profile.supports(reportedProtocol);
                     Handoff handoff=regulated?temperatureRegion.policy(now,hot):null;
@@ -576,7 +574,7 @@ final class ChargingThermal {
                 if(voltageResumeAt>now)next=Math.min(next,voltageResumeAt);
                 if(currentControl.clampDeadline()>now)next=Math.min(next,currentControl.clampDeadline());
                 if(enabled&&wired){
-                    if(!gaugeRead)readGauge();
+                    if(!gaugeRead)readGauge(log);
                 }else{
                     batteryCurrent=Double.NaN;
                     batteryPower=Double.NaN;
@@ -625,9 +623,9 @@ final class ChargingThermal {
         return null;
     }
 
-    private int readGauge(){
+    private int readGauge(Map<String,String> log){
         int cells=hardware!=null&&hardware.cells>0?hardware.cells:BatteryService.detectCellCount();
-        Core.Reading gauge=BatteryService.readChargingGauge(cells);
+        Core.Reading gauge=BatteryService.readChargingGauge(context,cells,log);
         batteryCurrent=gauge.chargingCurrent();
         batteryPower=gauge.power();
         gaugeRead=true;
@@ -654,13 +652,9 @@ final class ChargingThermal {
     }
 
     private String syncCoolDown(){
+        // The acceleration switch owns level zero independently of extra temperature control.
         String issue=usbCoolDownIssue();
-        if(managesCoolDown()){
-            if(issue.isEmpty())coolDown.engage();
-        }else if(coolDown.owned()){
-            coolDown.restore();
-            if(issue.isEmpty())return coolDown.status();
-        }
+        if(enabled&&issue.isEmpty())coolDown.engage();
         return issue;
     }
 
@@ -684,7 +678,7 @@ final class ChargingThermal {
             if(!coolDownIssue.isEmpty())status=coolDownIssue;
             else if(!coolDown.status().isEmpty())status=coolDown.status();
             else if(reportedProtocol!=null)status="当前快充协议接口不兼容，系统控流";
-            else if(coolDownOnly)status=Integer.valueOf(14).equals(chargeType)?"SVOOC · 厂商控流":"厂商控流";
+            else if(coolDownOnly(known,chargeType))status=Integer.valueOf(14).equals(chargeType)?"SVOOC · 厂商控流":"厂商控流";
             else status="等待充电协议";
             return;
         }
@@ -692,7 +686,7 @@ final class ChargingThermal {
             handoffToSystem(handoffReason);
             return;
         }
-        String adapter=reportedProtocol==OplusVotes.Node.UFCS_CURR?BatteryService.read(BatteryService.BAT+"ppschg_ing"):null;
+        String adapter=reportedProtocol!=null?BatteryService.read(BatteryService.BAT+"ppschg_ing"):null;
         Group group=AdapterVoltage.group(chargeType,adapter);
         boolean thirdPartyAdapter=group==Group.THIRD_PARTY;
         double percentage=batteryPercentage(log);
@@ -700,7 +694,7 @@ final class ChargingThermal {
         if(reachedHandoff&&!protectionOwned){
             int threshold=handoff.percent(thirdPartyAdapter);
             handoffToSystem(percentage>=threshold?"已达 "+threshold+"%，系统控流":
-                "电量超过 "+INITIAL_SOC_MAX+"%，系统控流");
+                "电量超过 "+handoff.initialMaxPercent(thirdPartyAdapter)+"%，系统控流");
             return;
         }
 
@@ -712,8 +706,18 @@ final class ChargingThermal {
         int observedType=active==null?-1:chargeType;
         boolean protocolChanged=observedType!=protocolType||group!=voltageGroup;
         if(protocolChanged)currentControl.reset();
+        int ceiling=Integer.MAX_VALUE;
+        if(active==OplusVotes.Node.PPS_CURR||active==OplusVotes.Node.UFCS_CURR){
+            if(voltageCurve==null||voltageCurve.protocol!=active){
+                Path tree=active==OplusVotes.Node.PPS_CURR?UFCS_TREE.resolveSibling("oplus,pps_charge"):UFCS_TREE;
+                if(Files.notExists(tree))tree=Paths.get("/proc/device-tree/soc").resolve(tree.getFileName());
+                voltageCurve=new ProtocolVoltageCurve(tree,active,BatteryService.readBatteryType());
+            }
+            Integer vendorShell=BatteryService.chargingTemperature(log.get("shell_temp"));
+            ceiling=voltageCurve.ceiling(adapter,batteryTemp,vendorShell!=null?vendorShell:shellTemp);
+        }else voltageCurve=null;
         VoltageLimits voltageLimits=currentControl.observe(now,batteryTemp,shellTemp,highestCell,
-            new VoltageLimits(limitMv,stage),thirdPartyAdapter);
+            new VoltageLimits(limitMv,stage,false,ceiling),thirdPartyAdapter);
         boolean voltageDemand=currentControl.voltageNeedsReduction();
         boolean validTemperatures=known&&batteryTemp!=null&&shellTemp!=null;
         // Only finish a physical pause inherited from an earlier version on this boot.
@@ -783,7 +787,7 @@ final class ChargingThermal {
         if(current>0)releaseLegacyCurrent();
         if(known&&(!temperatureControl||validTemperatures)&&highestCell!=null&&"0".equals(log.get("batt_full"))&&
             OplusVotes.readSwitch(OplusVotes.CHARGING_ENABLE)){
-            controlDirect(now,active,stage,handoff);
+            controlDirect(now,active,stage,handoff,log);
             if(setCurrent>0)targetCellMv=currentControl.activeLimits().targetMv;
         }else{
             releaseOverride();
@@ -796,7 +800,7 @@ final class ChargingThermal {
         boolean temperatureReady=!needsCooling||canResume(validTemperatures,hot,target);
         return voltageResumeAt>=0&&now>=voltageResumeAt&&
             (!temperatureControl||validTemperatures&&temperatureReady&&!shouldPause(hot,target))&&
-            Core.validPercentage(percentage)&&highestCell!=null&&highestCell<=Math.min(voltageResumeMv,limits.targetMv);
+            Core.validPercentage(percentage)&&highestCell!=null&&highestCell<=Math.min(voltageResumeMv,limits.baseTargetMv);
     }
 
     private void finishLegacyVoltagePause(boolean recovered,boolean needsCooling)throws IOException{
@@ -831,13 +835,14 @@ final class ChargingThermal {
     }
 
     private void resetConnection(){
+        voltageCurve=null;
         acceleratedThisConnection=false;
         handoffReason=null;
         temperatureRegion.reset();
         currentControl.resetConnection();
     }
 
-    private void controlDirect(long now,OplusVotes.Node active,ChargingCurrentControl.Stage stage,Handoff handoff)throws IOException{
+    private void controlDirect(long now,OplusVotes.Node active,ChargingCurrentControl.Stage stage,Handoff handoff,Map<String,String> log)throws IOException{
         if(!AccelerationVotes.thermalPauseAvailable())throw new IOException("暂停充电接口不可用。");
         if(Boolean.TRUE.equals(OplusVotes.modeEnabled(OplusVotes.Node.PLC))||
             Boolean.TRUE.equals(OplusVotes.modeEnabled(OplusVotes.Node.WIRED_CHARGE_SUSPEND)))
@@ -854,7 +859,7 @@ final class ChargingThermal {
             return;
         }
         int configuredLimit=voltageGroup.maxCurrent(originalMaxCurrent,thirdPartyMaxCurrent);
-        int cells=readGauge();
+        int cells=readGauge(log);
         ChargingCurrentControl.Decision plan=currentControl.decide(now,target,configuredLimit,live.effective,forced,
             voltageRestart,stage,batteryCurrent,temperatureControl,handoff,cells);
         if(plan.voltageHandoff){
@@ -900,10 +905,16 @@ final class ChargingThermal {
             currentOverride.release();
         }
         if(node==OplusVotes.Node.COOL_DOWN){
-            if(managesCoolDown())throw new IOException("充电加速已固定降温档位为 0。");
+            if(enabled)throw new IOException("充电加速已固定降温档位为 0。");
             coolDown.restore();
             if(coolDown.owned())throw new IOException(coolDown.status());
         }
+    }
+
+    // The settings hint follows the reported charger, including when the vendor owns current control.
+    static boolean ppsCharging(Map<String,String> log){
+        return protocol(BatteryService.integer(log.get("charge_type")))==OplusVotes.Node.PPS_CURR
+            &&!"0".equals(log.get("wired_online"))&&Boolean.TRUE.equals(ChargingLog.isCharging(log));
     }
 
     static boolean coolDownOnly(boolean connected,Integer type){
@@ -982,7 +993,6 @@ final class ChargingThermal {
     }
 
     private void clearDisabledState()throws IOException{
-        coolDownOnly=false;
         wired=false;
         unknownConnectionChecks=0;
         floatVoltage.reset();
@@ -995,6 +1005,7 @@ final class ChargingThermal {
     }
 
     private void releaseControl(boolean keepVoltageRestart)throws IOException{
+        voltageCurve=null;
         protocolType=-1;
         voltageGroup=Group.UNKNOWN;
         currentControl.reset();

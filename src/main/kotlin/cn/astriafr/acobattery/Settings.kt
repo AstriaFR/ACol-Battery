@@ -1,6 +1,9 @@
 package cn.astriafr.acobattery
 
 import android.content.Intent
+import android.graphics.drawable.ClipDrawable
+import android.graphics.drawable.LayerDrawable
+import android.graphics.drawable.StateListDrawable
 import android.net.Uri
 import android.view.Gravity
 import android.widget.*
@@ -8,14 +11,29 @@ import org.json.JSONObject
 import kotlin.math.*
 
 internal val Boolean.bit get()=if(this)1 else 0
-internal fun Front.settings(){
+internal fun Front.settings(entering:Boolean){
+    fun load(command:String,show:(JSONObject)->Unit){
+        request(command){data->
+            show(data);contentReady()
+            // The main page updates its two rows in place. The editors also lock individual fields.
+            if(route.page!=Page.SETTINGS){
+                val fast=data.getBoolean("fastEnabled")
+                live={packet->
+                    val status=packet.optJSONObject("status")
+                    if(!busy&&status!=null&&status.optBoolean("fastEnabled",fast)!=fast)reload()
+                }
+            }
+            mode=4
+            startWatch()
+        }
+    }
     when(route.page){
-        Page.METRICS->request("game_metrics",::metrics)
-        Page.MONITOR->request("monitor_appearance",::monitor)
-        Page.ADVANCED->request("oplus_votes 1",::advanced)
-        Page.HELP->parameterHelp()
-        Page.COOL->cooling()
-        else->request("settings",::general)
+        Page.METRICS->load("game_metrics",::metrics)
+        Page.MONITOR->load("monitor_appearance",::monitor)
+        Page.ADVANCED->request("oplus_votes 1"){advanced(it,entering)}
+        Page.HELP->{parameterHelp();contentReady()}
+        Page.COOL->{cooling();contentReady()}
+        else->load("settings",::general)
     }
 }
 private fun Front.changeLimit(limit:Int,approved:Int=0){
@@ -43,9 +61,13 @@ private fun Front.general(data:JSONObject){
     val names=listOf("自动删除百分比","自动隐藏百分比","默认容量量程","","电压下限","电压上限","温度下限","温度上限","亮屏记录间隔","息屏记录间隔","功耗采样间隔","","充电记录间隔","性能采样间隔","默认能量量程","尝试覆盖电流计采样间隔")
     val units=listOf("%","%","Ah","","V","V","℃","℃","分钟","分钟","秒","","秒","秒","Wh","")
     val border=if(dark)hair else color("D9E8E1")
-    fun LinearLayout.group(padY:Int=11,block:LinearLayout.()->Unit)=card(0) {
+    fun LinearLayout.group(padY:Int=11,title:String?=null,block:LinearLayout.()->Unit)=card(0) {
         setPadding(dp(16),dp(padY),dp(16),dp(padY))
         background=outline(surface,15,if(dark)hair else color("E2E9E6"))
+        if(title!=null){
+            row{heading(title,section=true)}
+            space(10)
+        }
         block()
     }
     fun number(i:Int,prefix:String=""):LinearLayout{
@@ -102,6 +124,23 @@ private fun Front.general(data:JSONObject){
             put(number(i+1,second),40,0,1f)
         }
     }
+    // Tile changes, automatic stops and local writes must update both the label and the next tap.
+    val updates=mutableListOf<(JSONObject)->Unit>()
+    fun syncSwitches(status:JSONObject){updates.forEach{it(status)}}
+    fun LinearLayout.liveRow(key:String,draw:LinearLayout.(Boolean)->Unit){
+        val host=put(box())
+        var current=data.getBoolean(key)
+        host.draw(current)
+        updates+={status->
+            val next=status.optBoolean(key,current)
+            if(next!=current){
+                current=next
+                host.removeAllViews()
+                host.draw(current)
+            }
+        }
+    }
+    live={packet->if(!busy)packet.optJSONObject("status")?.let(::syncSwitches)}
     body.group(14){
         toggle("记录总开关",data.optBoolean("recordingEnabled")){start->
             confirm(if(start)"开启记录？" else "停止记录？",
@@ -122,21 +161,24 @@ private fun Front.general(data:JSONObject){
             else write("set_discharge_notification 0")
         }
         space(7)
-        toggle("性能监视器",data.optBoolean("powerDisplayEnabled"),{open(Page.MONITOR)}){write("set_power_display "+it.bit)}
+        liveRow("powerDisplayEnabled"){enabled->
+            toggle("性能监视器",enabled,{open(Page.MONITOR)}){write("set_power_display "+it.bit,::syncSwitches)}
+        }
     }
     body.group(14) {
-        val fast=data.optBoolean("fastEnabled")
-        row {
-            minimumHeight=dp(39)
-            heading("游戏性能统计"){help("游戏性能统计","game")}
-            customize {open(Page.METRICS)}
-            put(action(if(fast)"关闭" else "开启",true){write("set_fast "+(!fast).bit)}.apply{setPadding(0,0,0,0)},34,64)
+        liveRow("fastEnabled"){fast->
+            row {
+                minimumHeight=dp(39)
+                heading("游戏性能统计",section=true){help("游戏性能统计","game")}
+                customize(enabled=!fast){open(Page.METRICS)}
+                put(action(if(fast)"关闭" else "开启",true){write("set_fast "+(!fast).bit,::syncSwitches)}.apply{setPadding(0,0,0,0)},34,64)
+            }
         }
         space(8);setting(10);space(6)
         toggle(names[15],config.optBoolean(keys[15]),info={help(names[15],"gauge")}){write("set_setting 15 ${it.bit} 0")}
         space(7);setting(13)
     }
-    body.group(16) {
+    body.group(16,"充放电记录") {
         pair("放电记录间隔",8,"亮屏","息屏")
         space(10);setting(12);space(19)
         row {
@@ -169,7 +211,7 @@ private fun Front.general(data:JSONObject){
         }
         label("收藏的记录不计入在数量内，也不会自动删除",12,muted,gap=8)
     }
-    body.group(16) {
+    body.group(16,"图表显示") {
         setting(14);space(10);setting(2)
         label("根据电池实际能量和容量填写，仅影响图表显示",12,muted,gap=8)
         space(18);pair("默认电压量程",4)
@@ -183,8 +225,9 @@ private fun Front.general(data:JSONObject){
             }
         }
         renderExtrema()
+        curveStyleControls(this)
     }
-    body.group(12) {
+    body.group(12,"其他") {
         toggle("首页使用时间仅显示本次放电",homeDischargeOnly){enabled->
             changeSettings({saveHomeDischargeOnly(enabled)}){reload()}
         }
@@ -232,8 +275,9 @@ private fun Front.general(data:JSONObject){
                 homeCache.clearReading()
                 changeSettings({
                     api("reset_settings")
-                    if(data.optBoolean("fastEnabled"))api("set_fast 0")
+                    check(api("set_fast 0").opt("fastEnabled")==false){"后台操作未完成。"}
                     if(!data.optBoolean("recordingEnabled"))api("set_recording 1")
+                    saveCurveStyle(CurveStyle())
                     saveChartExtrema(true)
                     saveHomeDischargeOnly(false)
                 }){theme(null)}
@@ -274,6 +318,7 @@ internal fun Front.options(host:LinearLayout,title:String,selected:Int,enabled:B
     }
 }
 private fun Front.metrics(data:JSONObject){
+    val editable=!data.getBoolean("fastEnabled")
     val b=data.getInt("battery");val p=data.getInt("performance")
     val labels=listOf(listOf("剩余容量","系统电量","电流","电压","实时功率","电池温度","剩余能量（估算）"),
         listOf("帧率","CPU 各簇使用率","CPU 各簇频率","GPU 使用率","GPU 频率","最低帧率","CPU / GPU 最高温度","RAM 已用"))
@@ -283,7 +328,7 @@ private fun Front.metrics(data:JSONObject){
             for(index in if(group==0)items.indices.toList() else listOf(0,5,2,1,4,3,6,7)){
                 val name=items[index]
                 val bit=1 shl index
-                toggle(name,mask and bit!=0){on->
+                toggle(name,mask and bit!=0,enabled=editable){on->
                     var next=mask xor bit
                     if(group==0){
                         if(on&&bit==64)next=next or 9
@@ -292,11 +337,82 @@ private fun Front.metrics(data:JSONObject){
                     }else write("set_game_metrics $b $next")
                 }
                 getChildAt(childCount-1).layoutParams.height=dp(36)
-                if(group==1&&bit==32)options(this,"帧率采样方式",if(p and 32!=0)0 else data.optBoolean("taskFpsCallback").bit,p and 32==0){write("set_game_metrics $b $p $it")}
+                if(group==1&&bit==32)options(this,"帧率采样方式",if(p and 32!=0)0 else data.optBoolean("taskFpsCallback").bit,editable&&p and 32==0){write("set_game_metrics $b $p $it")}
             }
         }
     }
 }
+private fun Design.settingSlider(name:String,limit:Int,initial:Int)=SeekBar(app).apply{
+    max=limit
+    keyProgressIncrement=1
+    background=null
+    thumbTintList=null
+    progressTintList=null
+    progressBackgroundTintList=null
+    val rail=round(if(dark)color("24372E") else color("DEEAE6"),3)
+    val fill=ClipDrawable(round(mint,3),Gravity.LEFT,ClipDrawable.HORIZONTAL)
+    progressDrawable=LayerDrawable(arrayOf(rail,fill)).apply{
+        setId(0,android.R.id.background)
+        setId(1,android.R.id.progress)
+        for(i in 0..1){
+            setLayerHeight(i,dp(6))
+            setLayerGravity(i,Gravity.FILL_HORIZONTAL or Gravity.CENTER_VERTICAL)
+        }
+    }
+
+    val radius=dp(16)
+    val halo=StateListDrawable().apply{
+        fun glow(alpha:Int)=round((mint and 0xFFFFFF) or (alpha shl 24),16).apply{setSize(radius*2,radius*2)}
+        addState(intArrayOf(android.R.attr.state_pressed),glow(48))
+        addState(intArrayOf(android.R.attr.state_focused),glow(36))
+        addState(intArrayOf(),glow(0))
+        setEnterFadeDuration(80)
+        setExitFadeDuration(110)
+    }
+    thumb=LayerDrawable(arrayOf(halo,round(surface,11),round(mint,9),round(surface,5))).apply{
+        for(i in 1..3){
+            val inset=dp(when(i){1->5;2->7;else->11})
+            setLayerInset(i,inset,inset,inset,inset)
+        }
+    }
+    splitTrack=false
+    setPadding(radius,0,radius,0)
+    thumbOffset=radius
+    contentDescription=name
+    progress=initial
+}
+
+internal fun Design.percentSlider(controls:LinearLayout,name:String,initial:Int,range:IntProgression,
+                                  preview:(Int)->Unit={},commit:(Int)->Unit):(Int)->Unit{
+    val caption=controls.put(box(true),22,gap=4)
+    caption.heading(name)
+    val value=caption.put(text("",15,mint,true),-2,-2)
+    fun position(percent:Int)=(percent-range.first)/range.step
+    val bar=controls.put(settingSlider(name,position(range.last),position(initial)),40)
+    fun update(percent:Int){
+        bar.progress=position(percent)
+        value.update("$percent%")
+        bar.stateDescription=value.text
+        preview(percent)
+    }
+    update(initial)
+    bar.setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener{
+        private var dragging=false
+        override fun onProgressChanged(bar:SeekBar,p:Int,user:Boolean){
+            if(!user)return
+            val percent=range.first+p*range.step
+            update(percent)
+            if(!dragging)commit(percent)
+        }
+        override fun onStartTrackingTouch(bar:SeekBar){dragging=true}
+        override fun onStopTrackingTouch(bar:SeekBar){
+            dragging=false
+            commit(range.first+bar.progress*range.step)
+        }
+    })
+    return ::update
+}
+
 private fun Front.monitor(data:JSONObject){
     val values=data.getJSONArray("values")
     val order=data.getString("order")
@@ -333,7 +449,7 @@ private fun Front.monitor(data:JSONObject){
                 };true
             }
         }
-        options(this,"帧率采样方式",values.getInt(17)){set(17,it)}
+        options(this,"帧率采样方式",values.getInt(17),enabled=!data.getBoolean("fastEnabled")){set(17,it)}
     }
     controlCard("颜色阈值"){
         val colors=listOf("黄色","橙色","红色")
@@ -362,36 +478,14 @@ private fun Front.monitor(data:JSONObject){
     }
     controlCard("外观"){
         for((i,name) in listOf(15 to "悬浮窗大小",4 to "白字背景不透明度",14 to "黑字背景不透明度")){
-            val caption=put(box(true),39)
-            caption.put(text(name,15,ink,true),-2,0,1f)
-            val value=caption.put(text(values.getString(i)+"%",15,ink),-2,-2)
-            val start=if(i==15)50 else 0;val end=if(i==15)200 else 100;val step=if(i==15)5 else 1
-            put(SeekBar(app).apply{
-                max=(end-start)/step
-                progress=(values.getInt(i)-start)/step
-                val pale=if(dark)hair else color("EEEEEE")
-                val layers=android.graphics.drawable.LayerDrawable(arrayOf(outline(pale,4,color("B5B5B5")),
-                    android.graphics.drawable.ClipDrawable(round(mint,4),Gravity.LEFT,android.graphics.drawable.ClipDrawable.HORIZONTAL)))
-                layers.setId(0,android.R.id.background);layers.setId(1,android.R.id.progress)
-                for(n in 0..1){layers.setLayerHeight(n,dp(8));layers.setLayerGravity(n,Gravity.FILL_HORIZONTAL or Gravity.CENTER_VERTICAL)}
-                progressDrawable=layers
-                thumb=round(mint,8).apply{setSize(dp(16),dp(16))}
-                splitTrack=false
-                setPadding(dp(8),0,dp(8),0)
-                thumbOffset=dp(8)
-                thumbTintList=android.content.res.ColorStateList.valueOf(mint);progressTintList=thumbTintList
-                contentDescription=name
-                setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener{
-                    override fun onProgressChanged(bar:SeekBar,p:Int,user:Boolean){value.update((start+p*step).toString()+"%")}
-                    override fun onStartTrackingTouch(bar:SeekBar){}
-                    override fun onStopTrackingTouch(bar:SeekBar){set(i,start+bar.progress*step)}
-                })
-            },28)
+            val range=if(i==15)50..200 step 5 else 0..100
+            percentSlider(this,name,values.getInt(i),range){set(i,it)}
         }
         val auto=values.getInt(13)==1
         toggle("跟随状态栏文字颜色",auto){set(13,it.bit)}
         options(this,"文字颜色",if(auto)-1 else 1-values.getInt(5),!auto,listOf("黑色","白色")){set(5,1-it)}
         options(this,"横屏位置",values.getInt(6),true,listOf("顶部","底部")){set(6,it)}
+        toggle("自动偏移防烧屏",data.optBoolean("burnInShift")){write("set_monitor_burn_in_shift "+it.bit)}
     }
     body.label("帧率、CPU 和 GPU 跟随性能采样间隔，功耗和电池温度跟随功耗采样间隔",11,muted,gap=10)
 }

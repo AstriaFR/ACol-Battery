@@ -57,18 +57,6 @@ public final class ChargingFloatVoltageTest {
         Files.write(node.resolve("compatible"),"oplus,common-charge\0".getBytes("US-ASCII"));
         check(Files.isSameFile(findNode(driver,root),node),"bound device");
         cells(node,"batt-them-thr",-100,0,50,120,160,350,450,530);
-        check(warmBoundary(node,"other")==450,"warm boundary without FV tables");
-        check(warmBoundary(node,"")==450,"common property without a battery type");
-        Path warm=Files.createDirectory(node.resolve("warm_test"));
-        check(warmBoundary(node,"warm_test")==null,"missing battery-specific limits");
-        cells(warm,"batt-them-thr",-20,530,425,310,530);
-        check(warmBoundary(node,"warm_test")==425,"rank distinct thresholds and retain half degrees");
-        cells(warm,"batt-them-thr",420);
-        check(warmBoundary(node,"warm_test")==null,"a single temperature is not a warm boundary");
-        Files.write(warm.resolve("oplus_spec,batt-them-thr"),new byte[]{1,2});
-        check(warmBoundary(node,"warm_test")==null,"truncated threshold");
-        cells(warm,"batt-them-thr",410,Integer.MAX_VALUE);
-        check(warmBoundary(node,"warm_test")==null,"invalid temperature");
         cells(node,"fv-mv",4510,4510,4510,4510,4510,4510,4485,4130,4130);
         cells(node,"hw-fv-inc-mv",0,18,18,18,18,18,18,18,0);
         Path dec=Files.createDirectory(node.resolve("factory_test"));

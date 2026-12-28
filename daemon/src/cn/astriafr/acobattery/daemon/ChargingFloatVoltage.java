@@ -139,26 +139,6 @@ final class ChargingFloatVoltage {
             Paths.get("/sys/firmware/devicetree/base"));
     }
 
-    // Informational only. Reading the warm boundary does not require the two FV tables.
-    static Integer warmBoundary(Path node,String type){
-        try{
-            Path directory=type==null||type.isEmpty()?node:Table.directory(node,type);
-            int[] values=Table.cells(directory,"batt-them-thr");
-            int highest=Integer.MIN_VALUE,second=Integer.MIN_VALUE;
-            for(int value:values){
-                if(value < -400||value > 1250)return null;
-                if(value>highest){second=highest;highest=value;}
-                else if(value<highest&&value>second)second=value;
-            }
-            return second==Integer.MIN_VALUE?null:second;
-        }catch(IOException|SecurityException unavailable){return null;}
-    }
-
-    static Integer warmBoundary(String batteryType){
-        try{return warmBoundary(deviceNode(),batteryType);}
-        catch(IOException|SecurityException unavailable){return null;}
-    }
-
     static int[] fullChargeSummary(String batteryType,int dec){
         if(batteryType==null||batteryType.isEmpty()||dec<0)return null;
         try{return new Table(deviceNode(),batteryType).fullChargeSummary(dec);}

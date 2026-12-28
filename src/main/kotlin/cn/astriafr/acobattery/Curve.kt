@@ -36,6 +36,83 @@ private val nightPalette="70D6FF FFD166 E78AFF 69E6A4 FF7B89 F3F4F6 4DD9D0 F4A26
 private val healthPalette=listOf("5479C4","B47B35","26957D","9260B5").map(::color)
 private val batteryOrder=listOf("pct","current","voltage","rm","temp","power","energy","ram")
 private val axisNames=mapOf("pct" to "电量","rm" to "容量","energy" to "剩余能量(估算)","ram" to "RAM 已用","temp" to "电池温度")
+// The initial full scan runs with the page decoder. Only the UI owns it after publication.
+internal class CurveBounds(private val signals:List<Signal>,private val kind:String){
+    val minima=DoubleArray(signals.size)
+    val maxima=DoubleArray(signals.size)
+    var gpuRange=1.0
+    var scanned=0
+    fun scan(data:List<DoubleArray>):Boolean{
+        var changed=scanned==0
+        if(scanned==0){
+            gpuRange=maxOf(1.0,signals.firstOrNull{it.key=="gpuFreq"}?.limit?:1.0)
+            minima.fill(Double.POSITIVE_INFINITY);maxima.fill(Double.NEGATIVE_INFINITY)
+        }
+        for(j in scanned until data.size){
+            val row=data[j]
+            for(i in signals.indices){
+                val s=signals[i]
+                if(s.index !in row.indices)continue
+                val v=row[s.index]
+                if(!v.isFinite()||kind=="discharge"&&s.key=="power"&&v !in 0.0..15.0)continue
+                if(s.key=="gpuFreq"&&v*100>=gpuRange*110)gpuRange=maxOf(gpuRange+10,ceil(v/10)*10)
+                if(v<minima[i]){minima[i]=v;changed=true}
+                if(v>maxima[i]){maxima[i]=v;changed=true}
+            }
+        }
+        if(scanned<data.size&&scanned>0&&data.last().getOrNull(15)!=data[scanned-1].getOrNull(15))changed=true
+        scanned=data.size
+        return changed
+    }
+}
+
+private data class TraceWindow(val scale:Double,val offset:Double,val from:Double,val until:Double,
+                               val first:Int,val last:Int,val left:Float,val right:Float,val top:Float,
+                               val bottom:Float,val zero:Float,val span:Int)
+
+// A worker owns the entire first layer until publication, including the software
+// bitmap used for label placement. Subsequent pan/zoom and hit tests use it on UI.
+private class CurvePaths(private val signals:List<Signal>,private val kind:String,colors:List<Int>,
+                         unit:Float,showExtrema:Boolean){
+    val paths=arrayOfNulls<Path>(signals.size)
+    val dots=Array(signals.size){mutableListOf<PointF>()}
+    private val sink=object:TraceSink {
+        lateinit var path:Path
+        var index=0
+        var xScale=1.0;var xOffset=0.0
+        var yScale=1.0;var yOffset=0.0
+        fun x(t:Double)=(t*xScale+xOffset).toFloat()
+        fun y(v:Double)=(v*yScale+yOffset).toFloat()
+        override fun move(x:Double,y:Double)=path.moveTo(x(x),y(y))
+        override fun line(x:Double,y:Double)=path.lineTo(x(x),y(y))
+        override fun cubic(x1:Double,y1:Double,x2:Double,y2:Double,x:Double,y:Double)=
+            path.cubicTo(x(x1),y(y1),x(x2),y(y2),x(x),y(y))
+        override fun dot(x:Double,y:Double){dots[index].add(PointF(x(x),y(y)))}
+    }
+    private val trace=CurveTrace(sink)
+    val extrema=if(showExtrema)CurveExtrema(unit,kind,signals,colors) else null
+    val validPath=BooleanArray(signals.size)
+
+    fun prepare(window:TraceWindow,rows:List<DoubleArray>,keys:Set<String>,low:DoubleArray,high:DoubleArray,
+                gapMask:Int,screen:ScreenSections)=with(window){
+        sink.xScale=scale;sink.xOffset=offset
+        for(i in signals.indices){
+            val s=signals[i]
+            if(validPath[i]||s.key !in keys)continue
+            val path=paths[i]?:Path().also{paths[i]=it}
+            path.rewind();dots[i].clear()
+            sink.path=path;sink.index=i
+            sink.yScale=-100.0*(bottom-top)/(span*(high[i]-low[i]))
+            sink.yOffset=zero-low[i]*sink.yScale
+            trace.draw(rows,first,last,s.index,s.key,s.unit=="℃",kind=="discharge",gapMask,screen,
+                extrema?.begin(i,from,until))
+            extrema?.bind(i,sink.xScale,sink.xOffset,sink.yScale,sink.yOffset)
+            validPath[i]=true
+        }
+        extrema?.prepare(keys,left,right,top,bottom,paths)
+    }
+}
+
 internal class Curve(val ui:Front,val signals:List<Signal>,val kind:String,val timeLabel:(Long)->String):View(ui.app){
     val history=kind=="history"
     val colors=signals.mapIndexed{i,s->
@@ -94,14 +171,14 @@ internal class Curve(val ui:Front,val signals:List<Signal>,val kind:String,val t
             return
         }
         if(kind=="performance"){
-            fun peak(match:(Signal)->Boolean)=signals.indices.filter{match(signals[it])}.maxOfOrNull{maxima[it]}?:0.0
+            fun peak(match:(Signal)->Boolean)=signals.indices.filter{match(signals[it])}.maxOfOrNull{bounds.maxima[it]}?:0.0
             val full=when{
                 s.unit=="%"||s.unit=="℃"->100.0
                 s.unit=="FPS"->{
                     val fps=peak{it.unit=="FPS"}
                     listOf(60,90,120,144,165,185,200,240).firstOrNull{fps*100<it*110}?.toDouble()?:(floor(fps/11)+1)*10
                 }
-                s.key=="gpuFreq"->gpuRange
+                s.key=="gpuFreq"->bounds.gpuRange
                 s.key.endsWith("Freq")->if(s.limit>0)s.limit else maxOf(1.0,peak{it.key.startsWith("cpu")&&it.key.endsWith("Freq")})
                 else->maxOf(1.0,s.limit)
             }
@@ -170,9 +247,9 @@ internal class Curve(val ui:Front,val signals:List<Signal>,val kind:String,val t
     private fun hitsCurve(x:Float,y:Float):Boolean {
         val radius=13*ui.unit
         for(i in signals.indices){
-            if(signals[i].key !in keys||!validPath[i])continue
-            if(dots[i].any{hypot(x-it.x,y-it.y)<=radius})return true
-            val points=paths[i]?.approximate(ui.unit*.65f)?:continue
+            if(signals[i].key !in keys||!layer.validPath[i])continue
+            if(layer.dots[i].any{hypot(x-it.x,y-it.y)<=radius})return true
+            val points=layer.paths[i]?.approximate(ui.unit*.65f)?:continue
             for(j in 3 until points.size step 3){
                 if(points[j]==points[j-3])continue
                 val ax=points[j-2];val ay=points[j-1]
@@ -208,7 +285,12 @@ internal class Curve(val ui:Front,val signals:List<Signal>,val kind:String,val t
     }
     var gapMask=0
     var screen=ScreenSections(emptyList(),emptyList())
-        set(v){field=v;invalidateTraces();refreshInspection()}
+        set(v){
+            if(field.spans==v.spans&&field.cuts==v.cuts)return
+            field=v
+            if(kind=="discharge")invalidateTraces() else invalidate()
+            refreshInspection()
+        }
     private var inspectedAt=Double.NaN
     val intervalNames=mutableMapOf<Long,String?>()
     fun inspectionApp(row:DoubleArray,at:Double=inspectedAt):String? {
@@ -224,28 +306,59 @@ internal class Curve(val ui:Front,val signals:List<Signal>,val kind:String,val t
         if(cursor in rows.indices){inspection.bind(describe(rows[cursor]),inspectY);invalidate()}
     }
     private val pen=Paint(Paint.ANTI_ALIAS_FLAG)
-    // A moving inspection marker should never rebuild a multi-hour path.
-    private val paths=arrayOfNulls<Path>(signals.size)
-    private val dots=Array(signals.size){mutableListOf<PointF>()}
-    private val sink=object:TraceSink {
-        lateinit var path:Path
-        var index=0
-        var xScale=1.0;var xOffset=0.0
-        var yScale=1.0;var yOffset=0.0
-        fun x(t:Double)=(t*xScale+xOffset).toFloat()
-        fun y(v:Double)=(v*yScale+yOffset).toFloat()
-        override fun move(x:Double,y:Double)=path.moveTo(x(x),y(y))
-        override fun line(x:Double,y:Double)=path.lineTo(x(x),y(y))
-        override fun cubic(x1:Double,y1:Double,x2:Double,y2:Double,x:Double,y:Double)=
-            path.cubicTo(x(x1),y(y1),x(x2),y(y2),x(x),y(y))
-        override fun dot(x:Double,y:Double){dots[index].add(PointF(x(x),y(y)))}
+    private val showExtrema=!history&&ui.showChartExtrema
+    private var layer=CurvePaths(signals,kind,colors,ui.unit,showExtrema)
+    private var lastWindow:TraceWindow?=null
+    private var revision=0L
+    private val page=ui.generation
+    private var preparing=false
+    // Retry one stale initial result. Continuous interaction must not starve rendering.
+    private var remainingBuilds=2
+    private fun invalidateTraces(){
+        revision++
+        layer.validPath.fill(false)
+        invalidate()
     }
-    private val trace=CurveTrace(sink)
-    private val extrema=if(!history&&ui.showChartExtrema)CurveExtrema(this) else null
-    private val validPath=BooleanArray(signals.size)
-    private var cachedTop=0f;private var cachedBottom=0f
-    private var cachedReverse=false
-    private fun invalidateTraces(){validPath.fill(false);invalidate()}
+
+    private fun prepareTraces(window:TraceWindow):Boolean{
+        if(lastWindow!=window){
+            lastWindow=window
+            revision++
+            layer.validPath.fill(false)
+        }
+        if(preparing)return false
+        if(!history&&page==ui.generation&&remainingBuilds>0&&rows.size>=200&&keys.isNotEmpty()){
+            remainingBuilds--
+            preparing=true
+            val version=revision
+            val visible=keys.toSet()
+            // Watch updates append samples. A discharge rebase can also rewrite earlier samples.
+            val samples=if(kind=="discharge"&&liveSamples)rows.map{it.copyOf()} else ArrayList(rows)
+            val lower=low;val upper=high
+            val mask=gapMask;val sections=screen
+            val pending=CurvePaths(signals,kind,colors,ui.unit,showExtrema)
+            ui.read({
+                runCatching{
+                    if(!ui.closed&&ui.generation==page)
+                        pending.prepare(window,samples,visible,lower,upper,mask,sections)
+                }
+            }){result->
+                preparing=false
+                if(result.isFailure){
+                    remainingBuilds=0
+                    android.util.Log.w("ACol","曲线预绘制失败",result.exceptionOrNull())
+                }else if(version==revision&&visible==keys){
+                    layer=pending
+                    remainingBuilds=0
+                }
+                invalidate()
+            }
+            return false
+        }
+        remainingBuilds=0
+        layer.prepare(window,rows,keys,low,high,gapMask,screen)
+        return true
+    }
     private var low=DoubleArray(0)
     private var high=DoubleArray(0)
     private var begin=0.0;private var span=1.0
@@ -256,6 +369,7 @@ internal class Curve(val ui:Front,val signals:List<Signal>,val kind:String,val t
     private var pinchAt=0.0
     private var pinchSpan=1.0
     private val origin get()=if(history)rows.firstOrNull()?.get(0)?:0.0 else 0.0
+    var liveSamples=false
     var recordDuration=0L
     private var lastDuration=0.0
     private var paused=false
@@ -264,15 +378,12 @@ internal class Curve(val ui:Front,val signals:List<Signal>,val kind:String,val t
     }
     private fun distance(e:MotionEvent)=hypot(e.getX(0)-e.getX(1),e.getY(0)-e.getY(1)).coerceAtLeast(1f)
     private fun anchor(e:MotionEvent)=(((e.getX(0)+e.getX(1))*.5f-left)/plotWidth).coerceIn(0f,1f)
-    private val minima=DoubleArray(signals.size)
-    private val maxima=DoubleArray(signals.size)
-    private var gpuRange=1.0
-    private var scanned=0
+    private var bounds=CurveBounds(signals,kind)
     private var lastLimits:JSONObject?=null
     private var ticks=emptyArray<String>()
     private var tickAxis=Int.MIN_VALUE
     private var tickReverse=false
-    fun update(data:List<DoubleArray>,enabled:Set<String>,corrected:Boolean=false){
+    fun update(data:List<DoubleArray>,enabled:Set<String>,corrected:Boolean=false,initial:CurveBounds?=null){
         val duration=if(history&&data.isNotEmpty())data.last()[0]-data.first()[0] else max(recordDuration.toDouble(),data.lastOrNull()?.get(0)?:0.0)
         if(paused&&duration>lastDuration&&lastDuration>0){
             // Keep the inspected interval fixed as new samples arrive.
@@ -283,32 +394,19 @@ internal class Curve(val ui:Front,val signals:List<Signal>,val kind:String,val t
         }
         lastDuration=duration
         // Samples are append-only during a watch. Keep measured extremes separate from axis padding.
-        if(corrected||rows!==data||data.size<scanned)scanned=0
+        if(initial!=null)bounds=initial
+        else if(corrected||rows!==data||data.size<bounds.scanned)bounds.scanned=0
         rows=data;keys=enabled
-        var changed=scanned==0||limits!==lastLimits
-        if(scanned==0){
-            gpuRange=maxOf(1.0,signals.firstOrNull{it.key=="gpuFreq"}?.limit?:1.0)
-            minima.fill(Double.POSITIVE_INFINITY);maxima.fill(Double.NEGATIVE_INFINITY)
-        }
-        for(j in scanned until data.size){
-            val row=data[j]
-            for(i in signals.indices){
-                val s=signals[i]
-                if(s.index !in row.indices)continue
-                val v=row[s.index]
-                if(!v.isFinite()||kind=="discharge"&&s.key=="power"&&v !in 0.0..15.0)continue
-                if(s.key=="gpuFreq"&&v*100>=gpuRange*110)gpuRange=maxOf(gpuRange+10,ceil(v/10)*10)
-                if(v<minima[i]){minima[i]=v;changed=true}
-                if(v>maxima[i]){maxima[i]=v;changed=true}
-            }
-        }
-        if(scanned<data.size&&scanned>0&&data.last().getOrNull(15)!=data[scanned-1].getOrNull(15))changed=true
-        if(scanned!=data.size||changed)invalidateTraces()
-        scanned=data.size;lastLimits=limits
+        val appended=bounds.scanned!=data.size
+        val changed=bounds.scan(data)||initial!=null||limits!==lastLimits
+        if(appended||initial!=null||corrected)invalidateTraces()
+        lastLimits=limits
         if(changed){
-            low=minima.copyOf();high=maxima.copyOf()
+            val previousLow=low;val previousHigh=high
+            low=bounds.minima.copyOf();high=bounds.maxima.copyOf()
             val previousEnergy=energyWh
             signals.indices.forEach{range(it)}
+            if(!appended&&initial==null&&(!previousLow.contentEquals(low)||!previousHigh.contentEquals(high)))invalidateTraces()
             if(previousEnergy!=energyWh)onEnergyScale?.invoke()
             tickAxis=Int.MIN_VALUE
             onRange?.invoke()
@@ -388,38 +486,28 @@ internal class Curve(val ui:Front,val signals:List<Signal>,val kind:String,val t
         val last=min(rows.lastIndex,bound(Math.nextUp(until)))
         timeAxis.draw(c,pen,left,right,top,bottom,from,until,first,last)
         val offset=left-from*scale
-        if(sink.xScale!=scale||sink.xOffset!=offset||cachedTop!=top||cachedBottom!=bottom||cachedReverse!=reversed){
-            validPath.fill(false)
-            sink.xScale=scale;sink.xOffset=offset
-            cachedTop=top;cachedBottom=bottom;cachedReverse=reversed
-        }
+        val window=TraceWindow(scale,offset,from,until,first,last,left,right,top,bottom,ordinate(0f),hi-lo)
+        if(!prepareTraces(window))return
+        val style=ui.curveStyle
+        val performance=kind=="performance"
+        val dotRadius=1.5f*u*style.widthScale(performance)
         c.save();c.clipRect(left,top-2*u,right,bottom+2*u)
         pen.style=Paint.Style.STROKE;pen.strokeJoin=Paint.Join.MITER;pen.strokeCap=Paint.Cap.ROUND
         for(i in signals.indices){
             val s=signals[i]
             if(s.key !in keys)continue
-            val special=kind=="performance"||s.key=="power"||s.key=="current"
-            pen.color=colors[i];pen.alpha=if(special)179 else 219;pen.strokeWidth=u*if(special).75f else .9f
-            val path=paths[i]?:Path().also{paths[i]=it}
-            if(!validPath[i]){
-                path.rewind();dots[i].clear()
-                sink.path=path;sink.index=i
-                sink.yScale=-100.0*(bottom-top)/((hi-lo)*(high[i]-low[i]))
-                sink.yOffset=ordinate(0f)-low[i]*sink.yScale
-                trace.draw(rows,first,last,s.index,s.key,s.unit=="℃",kind=="discharge",gapMask,screen,
-                    extrema?.begin(i,from,until))
-                extrema?.bind(i,sink.xScale,sink.xOffset,sink.yScale,sink.yOffset)
-                validPath[i]=true
-            }
+            pen.color=colors[i]
+            style.applyTo(pen,u,performance)
+            val path=layer.paths[i]?:continue
             c.drawPath(path,pen)
-            if(dots[i].isNotEmpty()){
+            if(layer.dots[i].isNotEmpty()){
                 pen.style=Paint.Style.FILL
-                for(pt in dots[i])c.drawCircle(pt.x,pt.y,1.5f*u,pen)
+                for(pt in layer.dots[i])c.drawCircle(pt.x,pt.y,dotRadius,pen)
                 pen.style=Paint.Style.STROKE
             }
         }
         c.restore()
-        extrema?.draw(c,left,right,top,bottom,paths)
+        layer.extrema?.draw(c,ui.surface,style)
         if(cursor in rows.indices){
             markerX=x(rows[cursor][0]).coerceIn(left,right)
             inspection.render(c,markerX,top,bottom,width)
@@ -479,26 +567,62 @@ internal class Curve(val ui:Front,val signals:List<Signal>,val kind:String,val t
     override fun performClick():Boolean{super.performClick();return true}
 }
 
-private fun Design.styleFollow(button:TextView,kind:String,on:Boolean,wide:Boolean=false){
+private fun Design.plotTools()=box(true).apply{
+    setPadding(dp(2),dp(2),dp(2),dp(2))
+    background=round(if(dark)color("131C18") else color("F1F5F8"),11)
+}
+
+private fun Design.plotTool(tools:LinearLayout,label:String,dense:Boolean=false,click:()->Unit):TextView{
+    if(tools.childCount>0)tools.put(View(app).apply{setBackgroundColor(hair)},13,1)
+    val width=if(label.length==4)if(dense)54 else 60 else if(dense)34 else 39
+    return tools.put(buttonText(label,11,ink,true).apply{
+        gravity=Gravity.CENTER
+        press(click)
+    },-1,width)
+}
+
+private fun Design.styleFollow(button:TextView,kind:String,on:Boolean){
     val accent=recordAccent(kind)
     val fill=when{
         !on->surface
         kind!="charge"->(accent and 0xffffff) or (if(dark)0x38000000 else 0x20000000)
-        wide->tint
         else->color(if(dark)"193D2D" else "D9F1E9")
     }
     button.isSelected=on
     button.setTextColor(if(on)accent else ink)
-    button.background=if(wide)outline(fill,8,hair) else if(on)round(fill,9) else null
+    button.background=if(on)round(fill,9) else null
 }
 
-internal fun Front.plot(rows:List<DoubleArray>,signals:List<Signal>,kind:String,export:(()->Unit)?=null,active:Boolean=false,container:LinearLayout=body,clock:(Long)->String):Curve {
+private fun legendKey(kind:String)=if(kind=="performance")"acol.performance.selection" else "battery_curves.legend.$kind"
+
+internal fun Front.loadLegend(kind:String):DetailPart<JSONArray?>{
+    val key=legendKey(kind)
+    val result=DetailPart<JSONArray?>()
+    database({
+        val flag="battery_curves."+kind+"_temp_default_v1"
+        val raw=store.pref(key)
+        val saved=raw?.let{runCatching{JSONArray(it)}.getOrNull()}
+        if(kind in listOf("game","discharge")&&store.pref(flag)!="1"){
+            if(saved!=null&&(0 until saved.length()).none{saved.optString(it)=="temp"}){
+                saved.put("temp");store.save(key,saved.toString())
+            }
+            store.save(flag,"1")
+        }
+        saved
+    },result::publish)
+    return result
+}
+
+internal fun Front.plot(rows:List<DoubleArray>,signals:List<Signal>,kind:String,export:(()->Unit)?=null,active:Boolean=false,
+                        container:LinearLayout=body,initial:CurveBounds?=null,duration:Long=0,
+                        settings:DetailPart<JSONObject>?=null,legendData:DetailPart<JSONArray?>?=null,
+                        clock:(Long)->String):Curve {
     val chart=Curve(this,signals,kind,clock)
     val history=chart.history
     val perf=kind=="performance"
     val battery=!history&&!perf
     chart.gapMask=when(kind){"discharge"->64;"charge","game"->3;else->0}
-    val key=if(perf)"acol.performance.selection" else "battery_curves.legend.$kind"
+    val key=legendKey(kind)
     val selected=when(kind) {
         "performance"->signals.filter{it.key.endsWith("Freq")}.map{it.key}.toSet()
         "charge"->setOf("current","voltage","power","temp")
@@ -519,10 +643,7 @@ internal fun Front.plot(rows:List<DoubleArray>,signals:List<Signal>,kind:String,
         },15)
     }
     header.put(Space(app),1,6)
-    val actions=header.put(box(true),36,-2).apply{
-        setPadding(dp(2),0,dp(2),0)
-        background=round(if(dark)color("131C18") else color("F1F5F8"),11)
-    }
+    val actions=header.put(plotTools(),36,-2)
     host.space(4)
     val legend=box().apply{setPadding(dp(16),dp(12),dp(16),dp(8))}
     val normalHeight=if(history)360 else ((app.windowManager.currentWindowMetrics.bounds.width()/unit)*.94f).roundToInt().coerceIn(320,480)
@@ -549,7 +670,6 @@ internal fun Front.plot(rows:List<DoubleArray>,signals:List<Signal>,kind:String,
     }
     fun save(){
         touched=true;paintLegend()
-        if(history)return
         val data=JSONArray(selected.toList()).toString()
         database({store.save(key,data)}){}
     }
@@ -586,13 +706,8 @@ internal fun Front.plot(rows:List<DoubleArray>,signals:List<Signal>,kind:String,
         background=if(on)round(if(dark)color("193D2D") else color("D9F1E9"),9) else null
     }
     fun tool(label:String,click:()->Unit):TextView{
-        if(actions.childCount>0)actions.put(View(app).apply{setBackgroundColor(hair)},13,1)
         val dense=active&&(kind=="game"||kind=="charge")
-        val w=if(label.length==4)if(dense)54 else 60 else if(dense)34 else 39
-        return actions.put(buttonText(label,11,ink,true).apply{
-            gravity=Gravity.CENTER
-            press(click)
-        },32,w).also{if(label!="反向"&&label!="导出")toolbar.add(it)}
+        return plotTool(actions,label,dense,click).also{if(label!="反向"&&label!="导出")toolbar.add(it)}
     }
     var follow:TextView?=null
     fun following(on:Boolean){
@@ -618,34 +733,32 @@ internal fun Front.plot(rows:List<DoubleArray>,signals:List<Signal>,kind:String,
     if(export!=null)tool("导出",export)
     tool("复位"){chart.reset();if(active)following(true)}
     tool("横屏全屏"){if(!expanded)expandPlot(chart,title,toolbar,cells,normalHeight,follow)}
-    chart.onRange=::paintLegend
-    chart.update(rows,selected)
-    if(battery)request("settings"){packet->
-        chart.limits=packet.optJSONObject("settings")?:JSONObject()
-        chart.update(rows,selected)
+    var bound=false
+    (legendData?:loadLegend(kind)).receive{saved->
+        if(saved!=null&&!touched){
+            selected.clear()
+            for(i in 0 until saved.length())if(saved.optString(i) in keys)selected.add(saved.optString(i))
+            if(bound)paintLegend()
+        }
+    }
+    fun grow(){
         val (capacity,energy)=chart.rangeGrowth()
         if(capacity>0||energy>0)request("grow_chart_ranges $capacity $energy"){response->
             response.optJSONObject("settings")?.let{chart.limits=it;chart.update(rows,selected)}
         }
     }
-    if(!history)database({
-        val flag="battery_curves."+kind+"_temp_default_v1"
-        val raw=store.pref(key)
-        val saved=raw?.let{runCatching{JSONArray(it)}.getOrNull()}
-        if(kind in listOf("game","discharge")&&store.pref(flag)!="1"){
-            if(saved!=null&&(0 until saved.length()).none{saved.optString(it)=="temp"}){
-                saved.put("temp");store.save(key,saved.toString())
-            }
-            store.save(flag,"1")
-        }
-        saved
-    }){saved->
-        if(saved!=null&&!touched){
-            selected.clear()
-            for(i in 0 until saved.length())if(saved.optString(i) in keys)selected.add(saved.optString(i))
-            paintLegend()
-        }
+    var configured=false
+    if(battery)(settings?:loadDetailPart{api("settings")}).receive{packet->
+        configured=true
+        chart.limits=packet.optJSONObject("settings")?:JSONObject()
+        if(bound){chart.update(rows,selected);grow()}
     }
+    chart.liveSamples=active
+    chart.recordDuration=duration
+    chart.onRange=::paintLegend
+    chart.update(rows,selected,initial=initial)
+    bound=true
+    if(configured)grow()
     return chart
 }
 
@@ -660,22 +773,23 @@ private fun Front.plotHeader(title:TextView,tools:LinearLayout,cells:List<Linear
     }
     val gap=dp(4)
     val h=dp(cellHeight)
+    val toolHeight=32
     title.setPadding(0,0,dp(7),0)
     first.put(title,-2,-2)
     first.put(inline,-2,0,1f)
-    first.put(tools,-2,-2)
+    first.put(tools,toolHeight,-2)
     for(cell in cells)overflow.addView(cell,LinearLayout.LayoutParams(-2,h).apply{rightMargin=gap})
     return object:LinearLayout(app){
         init{
             orientation=VERTICAL
-            put(first,maxOf(30,cellHeight))
+            put(first,maxOf(toolHeight,cellHeight))
             put(second,cellHeight,gap=4)
         }
         override fun onMeasure(widthMeasureSpec:Int,heightMeasureSpec:Int){
             val free=MeasureSpec.makeMeasureSpec(0,MeasureSpec.UNSPECIFIED)
             val fixed=MeasureSpec.makeMeasureSpec(h,MeasureSpec.EXACTLY)
             title.measure(free,fixed)
-            tools.measure(free,fixed)
+            tools.measure(free,MeasureSpec.makeMeasureSpec(dp(toolHeight),MeasureSpec.EXACTLY))
             var remaining=MeasureSpec.getSize(widthMeasureSpec)-title.measuredWidth-tools.measuredWidth
             var count=0
             for(cell in cells){
@@ -709,24 +823,35 @@ private fun Front.expandPlot(chart:Curve,heading:String,toolbar:List<TextView>,c
     val params=chart.layoutParams
     val placeholder=Space(app)
     val dlg=android.app.Dialog(app,android.R.style.Theme_Material_NoActionBar_Fullscreen)
-    val frame=FrameLayout(app)
     val content=box().apply{setBackgroundColor(surface);setPadding(dp(8),dp(6),dp(8),dp(6))}
-    val tools=box(true)
+    // Measure the plot in its final orientation before laying out the first frame.
+    val frame=object:FrameLayout(app){
+        override fun onMeasure(widthMeasureSpec:Int,heightMeasureSpec:Int){
+            val w=MeasureSpec.getSize(widthMeasureSpec)
+            val h=MeasureSpec.getSize(heightMeasureSpec)
+            content.layoutParams.width=max(w,h)
+            content.layoutParams.height=min(w,h)
+            content.pivotX=0f;content.pivotY=0f
+            content.rotation=if(h>w)90f else 0f
+            content.translationX=if(h>w)w.toFloat() else 0f
+            super.onMeasure(widthMeasureSpec,heightMeasureSpec)
+        }
+    }
+    val tools=plotTools()
     val title=text(heading,12,ink,true)
     val mirrors=mutableListOf<Pair<TextView,TextView>>()
     for(button in toolbar){
-        tools.put(Space(app),1,5)
         val exit=button.text=="横屏全屏"
-        val copy=tools.put(action(if(exit)"退出" else button.text.toString(),size=10){
+        val copy=plotTool(tools,if(exit)"退出" else button.text.toString()){
             if(exit)dlg.dismiss() else button.performClick()
-        }.apply{background=outline(surface,8,hair)},28,-2)
-        if(button===follow)styleFollow(copy,chart.kind,button.isSelected,true)
+        }
+        if(button===follow)styleFollow(copy,chart.kind,button.isSelected)
         if(!exit)mirrors+=button to copy
     }
     val sync=ViewTreeObserver.OnPreDrawListener{
         for((button,copy) in mirrors)if(copy.text!=button.text){
             copy.update(button.text.toString())
-            if(button===follow)styleFollow(copy,chart.kind,button.isSelected,true)
+            if(button===follow)styleFollow(copy,chart.kind,button.isSelected)
         }
         true
     }
@@ -745,16 +870,14 @@ private fun Front.expandPlot(chart:Curve,heading:String,toolbar:List<TextView>,c
     host.removeView(chart);host.addView(placeholder,pos,params)
     content.put(chart,0,-1,1f,gap=4)
     frame.addView(content)
-    frame.addOnLayoutChangeListener{v,_,_,_,_,_,_,_,_->
-        val rotate=v.height>v.width
-        content.rotation=if(rotate)90f else 0f
-        content.pivotX=0f;content.pivotY=0f
-        content.translationX=if(rotate)v.width.toFloat() else 0f
-        content.layoutParams=FrameLayout.LayoutParams(max(v.width,v.height),min(v.width,v.height))
-    }
     expanded=true
     chart.closeLandscape={dlg.dismiss()}
     dlg.setContentView(frame)
+    dlg.window?.apply{
+        setWindowAnimations(0)
+        setBackgroundDrawable(android.graphics.drawable.ColorDrawable(surface))
+        insetsController?.hide(WindowInsets.Type.systemBars())
+    }
     dlg.setOnDismissListener {
         chart.closeLandscape=null
         if(content.viewTreeObserver.isAlive)content.viewTreeObserver.removeOnPreDrawListener(sync)
@@ -774,5 +897,4 @@ private fun Front.expandPlot(chart:Curve,heading:String,toolbar:List<TextView>,c
         if(host.isAttachedToWindow)scroll.post{if(host.isAttachedToWindow)scroll.scrollTo(0,oldScroll)}
     }
     dlg.show()
-    dlg.window?.insetsController?.hide(WindowInsets.Type.systemBars())
 }

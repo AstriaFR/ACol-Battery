@@ -702,14 +702,19 @@ public final class ChargingHandoffTest {
 
     private static void probeAndFloors(){
         ChargingCurrentControl c=new ChargingCurrentControl();
-        thermal(c,0,5000,419,7000);
-        thermal(c,500,5000,419,5000);
-        check(thermal(c,1000,5000,420,4501)==5000,"no immediate probe step");
-        check(thermal(c,6999,5000,420,4501)==5000,"probe waits 6 s");
-        check(thermal(c,7000,5000,420,4501)==4800,"recent baseline, not peak");
+        for(int temp:new int[]{420,424}){
+            for(int s=0;s<=12;s++)
+                check(tick(c,s*1000L,5000,temp,4100,5000,true).thermalLimit()==0,"no probe below -0.5 at "+temp);
+            c.resetConnection();
+        }
+        thermal(c,0,5000,424,7000);
+        thermal(c,500,5000,424,5000);
+        check(thermal(c,1000,5000,425,4501)==5000,"no immediate probe step");
+        check(thermal(c,6999,5000,425,4501)==5000,"probe waits 6 s");
+        check(thermal(c,7000,5000,425,4501)==4800,"recent baseline, not peak");
         c.reset();
-        check(thermal(c,13000,4800,420,4500)==4800,"10% drop ends probe");
-        check(thermal(c,19000,4800,420,6000)==4800,"no second probe");
+        check(thermal(c,13000,4800,425,4500)==4800,"10% drop ends probe");
+        check(thermal(c,19000,4800,425,6000)==4800,"no second probe");
         c.reset(); // isolate the exact forecast boundary from the upward raw-temperature trend
         check(thermal(c,20000,4800,430,6000)==4800,"zero starts trim");
         check(thermal(c,28000,4800,430,6000)==4700,"zero trims");
@@ -739,10 +744,10 @@ public final class ChargingHandoffTest {
             check(limited(c,9000,max,floor+100,439,4500)==floor,"trim step "+max);
             check(limited(c,17000,max,floor,439,4500)==floor,"trim floor "+max);
             c.resetConnection();
-            limited(c,0,max,floor+100,420,Double.NaN);
-            limited(c,1000,max,floor+100,420,5000);
-            check(limited(c,6000,max,floor+100,420,5000)==floor,"probe floor "+max);
-            check(limited(c,12000,max,floor-100,420,5000)==floor-100,"floor never raises "+max);
+            limited(c,0,max,floor+100,425,Double.NaN);
+            limited(c,1000,max,floor+100,425,5000);
+            check(limited(c,6000,max,floor+100,425,5000)==floor,"probe floor "+max);
+            check(limited(c,12000,max,floor-100,425,5000)==floor-100,"floor never raises "+max);
         }
     }
 
@@ -752,7 +757,7 @@ public final class ChargingHandoffTest {
             int floor=Math.min(initial,4000);
             int current=initial;
             for(int s=0;s<=25;s++){
-                current=thermal(c,s*1000L,current,420,current);
+                current=thermal(c,s*1000L,current,425,current);
                 check(current==(s<6?initial:floor),"probe lower bound "+initial+" at "+s);
             }
             // A reached floor is neither a 10% gauge response nor a new rise condition.
@@ -764,10 +769,10 @@ public final class ChargingHandoffTest {
             check(thermal(c,64000,current,424,initial)==floor+100,"normal recovery after probe");
         }
         ChargingCurrentControl c=new ChargingCurrentControl();
-        thermal(c,0,4200,420,4200);
-        check(tick(c,6000,4200,420,4100,4200,false).output==4000,"attempted floor write");
+        thermal(c,0,4200,425,4200);
+        check(tick(c,6000,4200,425,4100,4200,false).output==4000,"attempted floor write");
         c.reset();
-        check(thermal(c,7000,4200,420,4200)==4000,"failed write cannot end the probe");
+        check(thermal(c,7000,4200,425,4200)==4000,"failed write cannot end the probe");
     }
 
     private static void boundedSteps(){
@@ -846,17 +851,17 @@ public final class ChargingHandoffTest {
     }
 
     private static void thermalCadence(){
-        for(int t:new int[]{420,435,440,445,-1}){
+        for(int t:new int[]{425,435,440,445,-1}){
             ChargingCurrentControl c=new ChargingCurrentControl();
             int current=6000;
             for(int s=0;s<=40;s++){
                 int temp=t==-1?(s/4%2==0?445:444):t;
-                Decision d=tick(c,s*1000L,current,temp,4100,s==0||t==420?6000:5400,false);
+                Decision d=tick(c,s*1000L,current,temp,4100,s==0||t==425?6000:5400,false);
                 c.applied(d,s*1000L+30);
                 current=d.output;
                 int from=t==435||t==440?1:0;
-                int interval=t==420?6:t==440?12:8;
-                int expected=6000-Math.max(0,s-from)/interval*(t==420?200:100);
+                int interval=t==425?6:t==440?12:8;
+                int expected=6000-Math.max(0,s-from)/interval*(t==425?200:100);
                 check(current==expected,"thermal interval "+t+" at "+s+" actual "+current);
             }
         }
@@ -883,14 +888,16 @@ public final class ChargingHandoffTest {
         }
 
         // A single initial crossing survives cooling during startup; compare at full current.
-        ChargingCurrentControl brief=new ChargingCurrentControl();
-        int requested=5000;
-        for(int s=0;s<=20;s++){
-            brief.observe(s*1000L,380,s==0?420:400,4100,new VoltageLimits(4570,Stage.PRIMARY));
-            Decision d=brief.decide(s*1000L,430,5000,requested,s>0,false,Stage.PRIMARY,requested);
-            if(s>=9)check(d.output==(s<16?5000:4800),"brief startup crossing "+s);
-            brief.applied(d,s*1000L);
-            requested=d.output;
+        for(int firstTemp:new int[]{424,425}){
+            ChargingCurrentControl brief=new ChargingCurrentControl();
+            int requested=5000;
+            for(int s=0;s<=20;s++){
+                brief.observe(s*1000L,380,s==0?firstTemp:400,4100,new VoltageLimits(4570,Stage.PRIMARY));
+                Decision d=brief.decide(s*1000L,430,5000,requested,s>0,false,Stage.PRIMARY,requested);
+                if(s>=9)check(d.output==(firstTemp==425&&s>=16?4800:5000),"brief startup crossing "+firstTemp+" at "+s);
+                brief.applied(d,s*1000L);
+                requested=d.output;
+            }
         }
         // Allow a real probe after the ramp instead of counting the startup samples.
         ChargingCurrentControl c=new ChargingCurrentControl();
@@ -994,7 +1001,39 @@ public final class ChargingHandoffTest {
         check(tail.output==1500&&tail.voltageHandoff,"off preserves voltage regulation and handoff");
     }
 
+    private static void ppsTargetCeiling(){
+        for(Stage stage:Stage.values()){
+            VoltageLimits capped=new VoltageLimits(4510,stage,false,4460);
+            VoltageLimits plain=new VoltageLimits(4510,stage);
+            check(capped.targetMv==4460&&capped.limitMv==4510&&capped.rapidMv==plain.rapidMv
+                &&capped.protectionMv==plain.protectionMv&&capped.rampEndMv==plain.rampEndMv,"only target capped");
+            check(new VoltageLimits(4460,stage,false,4460).targetMv==4460-stage.targetOffset,"no target increase");
+            ChargingCurrentControl c=new ChargingCurrentControl();
+            c.observe(0,410,400,4460,capped,true);
+            check(!c.voltageNeedsReduction(),"at PPS target");
+            c.observe(1000,410,400,4470,capped,true);
+            check(c.voltageNeedsReduction(),"PPS feedback uses lowered target");
+            check(c.observe(2000,340,340,4460,plain,true).targetMv==plain.targetMv,"uncapped after cooling");
+            for(boolean stable:new boolean[]{false,true}){
+                c=new ChargingCurrentControl();
+                c.setStableMode(stable);
+                int ma=4000;
+                for(int s=0;s<=55;s++){
+                    int mv=s==0?(stable?4440:4460):c.activeLimits().targetMv;
+                    c.observe(s*1000L,380,380,mv,capped,true);
+                    Decision plan=c.decide(s*1000L,430,6000,ma,true,false,stage,ma);
+                    c.applied(plan,s*1000L);
+                    ma=plan.output;
+                    VoltageLimits live=c.activeLimits();
+                    check(live.targetMv==Math.min(4460,live.baseTargetMv),"retain PPS cap across target changes");
+                }
+                check(c.activeLimits().targetMv==4460,"PPS cap after automatic target raise");
+            }
+        }
+    }
+
     public static void main(String[] args){
+        ppsTargetCeiling();
         voteDropout();
         independentThermalLimit();
         thermalCadence();
@@ -1028,17 +1067,24 @@ public final class ChargingHandoffTest {
         check(sample(Stage.HIGH_SOC,4000,380,4200,true,false).output>=4000,"continuous stage transition");
         check(sample(Stage.PRIMARY,1000,380,4200,false,false).output==1500,"primary stage start");
         for(Handoff rule:Handoff.values())for(boolean third:new boolean[]{false,true}){
-            int soc=rule==Handoff.NORMAL?(third?90:94):(third?92:96);
-            check(!rule.bySoc(true,Math.min(95,soc-0.01),false,third)&&rule.bySoc(true,soc,false,third)
-                    &&rule.bySoc(true,95.01,false,third),"initial SOC limit "+rule+" "+third);
+            int soc=rule==Handoff.NORMAL?(third?92:95):(third?94:97);
+            int initial=rule==Handoff.NORMAL?(third?88:92):(third?90:94);
+            check(!rule.bySoc(true,initial-0.01,false,third)&&!rule.bySoc(true,initial,false,third)
+                    &&rule.bySoc(true,initial+0.01,false,third)&&rule.bySoc(true,soc,false,third),
+                "initial SOC limit "+rule+" "+third);
+            for(int pct=initial+1;pct<soc;pct++)
+                check(rule.bySoc(true,pct,false,third)&&!rule.bySoc(true,pct,true,third),
+                    "only an existing session continues in the gap "+rule+" "+third+" "+pct);
             check(!rule.bySoc(true,soc-0.01,true,third)&&rule.bySoc(true,soc,true,third)&&rule.bySoc(true,100,true,third),
                 "active SOC limit "+rule+" "+third);
             check(!rule.bySoc(false,99,true,third)&&!rule.bySoc(true,Double.NaN,true,third)&&!rule.bySoc(true,101,false,third),
                 "invalid SOC");
         }
         check(Handoff.at(350)==Handoff.WARM&&Handoff.at(349)==Handoff.NORMAL,"35 C boundary");
-        check(!Handoff.at(350).bySoc(true,94,true,false)&&Handoff.at(349).bySoc(true,94,true,false),"original on cooling");
-        check(!Handoff.at(350).bySoc(true,90,true,true)&&Handoff.at(349).bySoc(true,90,true,true),"third party on cooling");
+        check(!Handoff.at(350).bySoc(true,94,false,false)&&Handoff.at(349).bySoc(true,94,false,false),"initial original on cooling");
+        check(!Handoff.at(350).bySoc(true,90,false,true)&&Handoff.at(349).bySoc(true,90,false,true),"initial third party on cooling");
+        check(!Handoff.at(350).bySoc(true,95,true,false)&&Handoff.at(349).bySoc(true,95,true,false),"original on cooling");
+        check(!Handoff.at(350).bySoc(true,92,true,true)&&Handoff.at(349).bySoc(true,92,true,true),"third party on cooling");
         Decision exact=sample(Stage.HIGH_SOC,1900,349,4556,true,false);
         check(exact.output==1500&&exact.voltageHandoff,"1.5 A boundary");
         check(sample(Stage.HIGH_SOC,1800,349,4556,true,false).voltageHandoff,"below 1.5 A");

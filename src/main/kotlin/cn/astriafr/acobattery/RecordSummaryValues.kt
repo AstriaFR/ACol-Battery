@@ -94,22 +94,34 @@ internal class RecordRange(val first:Int?,val last:Int?,private val tenths:Boole
 internal class LiveCharge(reading:JSONObject){
     private val handshake=reading.optJSONObject("handshake")?.takeIf{it.optInt("mw") in 100..300000}
     private val source=handshake?.optString("source")
+    val receiver=reading.optBoolean("wirelessRx")||source=="wireless"
+    val showUsbMeasurements=run {
+        val mv=reading.optDouble("usbInputVoltage")
+        !receiver&&!reading.optBoolean("wirelessOverlap")&&reading.optDouble("usbInputCurrent").isFinite()&&
+            (reading.optString("targetInputCurrentSource")=="WIRED_ICL"||mv>0&&mv<=5400)
+    }
+    val reverse=when(reading.optString("wirelessTx")){
+        "enable"->"等待连接"
+        "charging"->"正在反充"+(reading.optInt("wirelessTxMw").takeIf{it>0}?.let{" · "+units(it)+" W"}?:"")
+        else->null
+    }
     val sourceLabel=when(source){
         "reference"->"驱动参考"
         "profile"->"协议档位"
         "wireless"->"无线档位"
         else->""
     }
-    val powerLabel=when(source){
+    val powerLabel=if(receiver)"无线档位功率" else when(source){
         "reference"->"驱动参考功率"
-        "wireless"->"无线档位功率"
         else->"协商功率"
     }
     val protocol=run {
         val name=if(reading.isNull("chargingProtocol"))"" else reading.optString("chargingProtocol")
         val usb=reading.optDouble("usbInputVoltage")
         when{
-            source=="wireless"->"无线充电"
+            reading.optBoolean("wirelessOverlap")->"有线 / 无线接入"
+            reading.optBoolean("wirelessHolding")->"无线连接保持"
+            receiver->reading.optString("wirelessProtocol","无线充电")
             name.isBlank()->"—"
             usb>0&&usb<5400&&name in listOf("USB PD PPS","VOOC","SUPERVOOC","UFCS")->"$name(5V)"
             else->name

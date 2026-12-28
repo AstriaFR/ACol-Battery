@@ -139,6 +139,7 @@ internal fun Front.logList(){
             status.visibility=if(message.isEmpty())View.GONE else View.VISIBLE
             status.background=outline(surface,14,hair)
             more.visibility=if(page.more)View.VISIBLE else View.GONE
+            if(!append)contentReady()
         }
     }
     more.press{if(!loading)load(true)}

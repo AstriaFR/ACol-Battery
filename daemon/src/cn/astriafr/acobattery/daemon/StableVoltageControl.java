@@ -29,25 +29,27 @@ final class StableVoltageControl {
     VoltageLimits prepareFirst(VoltageLimits v){
         if(!initialApplication)return v;
         margin=v.stage==Stage.HIGH_SOC?START_MARGIN-STEP:START_MARGIN;
-        return limits(v.limitMv,v.stage);
+        return limits(v);
     }
 
-    private VoltageLimits limits(int limit,Stage stage){
+    private VoltageLimits limits(VoltageLimits v){
+        int limit=v.limitMv;
+        Stage stage=v.stage;
         int target=limit-margin;
-        return new VoltageLimits(limit,stage,limit-stage.halfRiseOffset-20,limit-stage.rampEndOffset-20,
+        return new VoltageLimits(v,limit-stage.halfRiseOffset-20,limit-stage.rampEndOffset-20,
             target,target+(margin==MIN_MARGIN?15:20),limit-PROTECTION_MARGIN);
     }
 
     VoltageLimits observe(VoltageLimits previous,VoltageLimits requested,boolean known){
         if(previous==null||previous.limitMv!=requested.limitMv)reset();
         else if(!known||previous.stage!=requested.stage)interrupt();
-        return limits(requested.limitMv,requested.stage);
+        return limits(requested);
     }
 
     static VoltageBand band(VoltageLimits v,double raw,double predicted){
         // The 10 s clamp takes precedence. These steps also cover a still-high cell after it expires.
         // For margins 70/55/40 the stronger cut starts at limit minus 35/25/15 mV.
-        int margin=v.limitMv-v.targetMv;
+        int margin=v.limitMv-v.baseTargetMv;
         int strongCutMv=v.limitMv-(margin==70?35:margin==55?25:15);
         if(raw>=strongCutMv)return TRIM_1000;
         if(raw>=v.rapidMv)return TRIM_400;
@@ -64,7 +66,7 @@ final class StableVoltageControl {
         initialApplication=false;
         if(clamped){
             reset();
-            return limits(v.limitMv,v.stage);
+            return limits(v);
         }
         if(margin==MIN_MARGIN)return v;
         // Like normal mode, count intervals dominated by voltage hold or reduction.
@@ -77,6 +79,6 @@ final class StableVoltageControl {
         if(now-since<(margin==START_MARGIN?FIRST_STEP_MS:NEXT_STEP_MS))return v;
         margin-=STEP;
         since=now;
-        return limits(v.limitMv,v.stage);
+        return limits(v);
     }
 }

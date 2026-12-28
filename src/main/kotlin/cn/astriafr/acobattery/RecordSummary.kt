@@ -17,11 +17,10 @@ internal fun Design.recordAccent(kind:String)=when(kind){
     else->mint
 }
 
-/** The summary stays attached while watch packets update only changed fields. */
-internal fun Front.summary(record:JSONObject,high:Boolean,samples:List<DoubleArray>):(JSONObject,JSONObject?)->Unit {
-    val lastSample=samples.lastOrNull()
-    val id=record.getLong("id")
-    val start=record.getLong("start_wall")
+internal class DetailHeader(val source:JSONObject,val view:LinearLayout,val star:FavoriteIcon,val wash:Int,
+                           val bind:(RecordSummaryValues,Long,Boolean,Boolean,Long)->Unit)
+
+internal fun Front.detailHeader(record:JSONObject):DetailHeader{
     val charge=record.kind=="charge"
     val game=record.kind=="game"
     val accent=recordAccent(record.kind)
@@ -31,33 +30,12 @@ internal fun Front.summary(record:JSONObject,high:Boolean,samples:List<DoubleArr
         setPadding(dp(16),dp(12),dp(16),dp(2))
         background=GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,intArrayOf(wash,surface))
     })
-    val noteBar=recordNote(id).also{it.view.visibility=View.GONE}
+    val star=FavoriteIcon(this).apply{visibility=View.INVISIBLE}
     top.row {
         put(buttonText(" ‹  返回",13,muted,true).apply{press{back()}},32,55)
         put(View(app).apply{background=round(accent,2)},18,4)
         put(text("  "+record.title+"记录",20,ink,true),-2,0,1f)
-        val star=put(FavoriteIcon(this@summary),32,32)
-        database({(id in store.stars()) to store.note(id)}){(initial,note)->
-            noteBar.bind(note)
-            var marked=initial
-            fun draw(){
-                noteBar.view.visibility=if(marked)View.VISIBLE else View.GONE
-                star.bind(marked)
-                star.contentDescription=if(marked)"取消收藏" else "收藏记录"
-            }
-            draw()
-            star.press {
-                database({
-                    val error=runCatching{retention.toggle(id)}.exceptionOrNull()
-                    (id in store.stars()) to error
-                }){(saved,error)->
-                    marked=saved
-                    homeCache.favorite(id,saved)
-                    draw()
-                    if(error!=null)fail(error)
-                }
-            }
-        }
+        put(star,32,32)
         put(Space(app),1,8)
         put(text(record.stateLabel,10,if(record.active)accent else muted,true).apply{
             background=round(if(record.active)wash else neutral,8)
@@ -65,11 +43,52 @@ internal fun Front.summary(record:JSONObject,high:Boolean,samples:List<DoubleArr
         },24,-2)
     }
     top.space(9)
-    // export_points includes wall time in each raw sample, even after a clock adjustment.
+    return DetailHeader(record,top,star,wash,recordOverview(top,record,wash,accent))
+}
+
+/** The summary stays attached while watch packets update only changed fields. */
+internal fun Front.summary(record:JSONObject,high:Boolean,samples:List<DoubleArray>,preview:DetailHeader?):(JSONObject,JSONObject?)->Unit {
+    val lastSample=samples.lastOrNull()
+    val id=record.getLong("id")
+    val start=record.getLong("start_wall")
+    val charge=record.kind=="charge"
+    val game=record.kind=="game"
+    val accent=recordAccent(record.kind)
+    val header=preview?.takeIf{
+        val source=it.source
+        source.kind==record.kind&&source.active==record.active&&source.stateLabel==record.stateLabel&&source.optLong("start_wall")==start
+    }?:run{
+        preview?.let{body.removeView(it.view)}
+        detailHeader(record)
+    }
+    val wash=header.wash
+    val noteBar=recordNote(id).also{it.view.visibility=View.GONE}
+    header.view.put(noteBar.view,gap=7)
+    val star=header.star
+    database({(id in store.stars()) to store.note(id)}){(initial,note)->
+        noteBar.bind(note)
+        var marked=initial
+        fun draw(){
+            noteBar.view.visibility=if(marked)View.VISIBLE else View.GONE
+            star.bind(marked)
+            star.visibility=View.VISIBLE
+            star.contentDescription=if(marked)"取消收藏" else "收藏记录"
+        }
+        draw()
+        star.press {
+            database({
+                val error=runCatching{retention.toggle(id)}.exceptionOrNull()
+                (id in store.stars()) to error
+            }){(saved,error)->
+                marked=saved
+                homeCache.favorite(id,saved)
+                draw()
+                if(error!=null)fail(error)
+            }
+        }
+    }
     val end=record.optLong("end_wall").takeIf{it>0}
         ?:lastSample?.getOrNull(13)?.toLong()?.takeIf{it>0}?:start+record.elapsed
-    val bindOverview=recordOverview(top,record,end,wash,accent)
-    top.put(noteBar.view,gap=7)
 
     val sheet=body.put(box()).apply{setPadding(dp(16),0,dp(16),dp(10))}
     fun LinearLayout.pair(shade:Int=surface)=put(box(true).apply{
@@ -107,14 +126,20 @@ internal fun Front.summary(record:JSONObject,high:Boolean,samples:List<DoubleArr
         val integral=row.metric(SummaryMark.INTEGRAL,"电流积分").value
         val length=record.elapsed
         val key="$id:$start:$length:$cells"
-        database({
-            val source="acol.charge-integral.cache"
-            // Refresh pre-compensation dual-cell entries once, in place.
-            store.cached(id,source,key)?.let{JSONObject(it)}?.takeIf{cells!=2||it.has("displayMah")}
-                ?:api("charge_integral $id $start $length").also {store.cache(id,source,key,it.toString())}
-        }){result->
+        val source="acol.charge-integral.cache"
+        fun showIntegral(result:JSONObject){
             val field=if(result.has("displayMah"))"displayMah" else "mah"
             integral.measurement(result.num(field,0," mAh"),ink,"mAh")
+        }
+        database({
+            // Refresh pre-compensation dual-cell entries once, in place.
+            store.cached(id,source,key)?.let{JSONObject(it)}?.takeIf{cells!=2||it.has("displayMah")}
+        }){cached->
+            if(cached!=null)showIntegral(cached)
+            else request("charge_integral $id $start $length"){result->
+                showIntegral(result)
+                database({store.cache(id,source,key,result.toString())}){}
+            }
         }
         name
     }
@@ -134,7 +159,7 @@ internal fun Front.summary(record:JSONObject,high:Boolean,samples:List<DoubleArr
         val profile=status?.optBoolean("highDesignCapacity",high)?:high
         val values=RecordSummaryValues(r,live,samples,profile)
         val elapsed=if(r.active&&live!=null)maxOf(r.elapsed,live.optLong("elapsed")-r.getLong("start_elapsed")) else r.elapsed
-        bindOverview(values,elapsed,live!=null,profile)
+        header.bind(values,elapsed,live!=null,profile,end)
         protocol?.measurement(values.protocol,if(values.protocol=="—")muted else accent,"W")
         voltage?.let { (label,value) ->
             label.update(if(values.separateCells)"电芯 1 / 2 电压" else "电池电压")
@@ -166,7 +191,7 @@ internal fun Front.summary(record:JSONObject,high:Boolean,samples:List<DoubleArr
 private fun Design.signColor(value:Double)=when{value>0->mint;value<0->danger;else->ink}
 
 /** The three columns share the same reading order for percentage and capacity. */
-private fun Design.recordOverview(parent:LinearLayout,record:JSONObject,end:Long,wash:Int,accent:Int):(RecordSummaryValues,Long,Boolean,Boolean)->Unit {
+private fun Design.recordOverview(parent:LinearLayout,record:JSONObject,wash:Int,accent:Int):(RecordSummaryValues,Long,Boolean,Boolean,Long)->Unit {
     val panel=parent.put(box()).apply{
         background=round(wash,16)
         setPadding(dp(8),dp(12),dp(8),dp(8))
@@ -221,11 +246,13 @@ private fun Design.recordOverview(parent:LinearLayout,record:JSONObject,end:Long
     val time=inset.put(box(true),22,gap=4)
     val start=record.getLong("start_wall")
     val from=start.stamp("yyyy/MM/dd HH:mm")
-    val to=end.stamp("yyyy/MM/dd HH:mm")
-    val finish=when{
-        from.take(10)==to.take(10)->to.takeLast(5)
-        from.take(4)==to.take(4)->to.drop(5)
-        else->to
+    fun finish(end:Long):String{
+        val to=end.stamp("yyyy/MM/dd HH:mm")
+        return when{
+            from.take(10)==to.take(10)->to.takeLast(5)
+            from.take(4)==to.take(4)->to.drop(5)
+            else->to
+        }
     }
     time.put(SummaryIcon(this,SummaryMark.TIME,muted),14,14)
     time.put(Space(app),1,5)
@@ -234,7 +261,7 @@ private fun Design.recordOverview(parent:LinearLayout,record:JSONObject,end:Long
     val length=time.put(summaryNumber(12,Gravity.END),22,80)
     val whRefresh=LiveWhRefresh()
     val recordId=record.optLong("id")
-    return {values,elapsed,ready,profile->
+    return {values,elapsed,ready,profile,end->
         val levels=values.levels
         val capacities=values.capacities
         val levelTone=signColor(levels.change?.toDouble()?:0.0)
@@ -250,7 +277,7 @@ private fun Design.recordOverview(parent:LinearLayout,record:JSONObject,end:Long
         }
         alignOverviewNumbers()
         scale.bind(levels,if(levels.change==null||levels.change==0)accent else levelTone)
-        val until=when{!record.active->finish;ready->"现在";else->"正在读取"}
+        val until=when{!record.active&&end>0->finish(end);ready->"现在";else->"正在读取"}
         interval.update("$from  →  $until")
         length.update(duration(elapsed))
     }
