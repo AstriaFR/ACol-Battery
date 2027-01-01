@@ -33,7 +33,7 @@ internal fun performanceSignals(meta:JSONObject?)=buildList {
 }
 private val dayPalette="2457D6 B85C00 9B32B0 087F3E D12C3B 252B35 008AA6 877200 D03F88 5D4B9A 7E4D22 526374 556B1F 1A3768 783C53".split(" ").map(::color)
 private val nightPalette="70D6FF FFD166 E78AFF 69E6A4 FF7B89 F3F4F6 4DD9D0 F4A261 FF8FC7 B7A0FF E8D184 A6C7E8 B6E36B 86B7FF FFB0A1".split(" ").map(::color)
-private val healthPalette=listOf("5479C4","B47B35","26957D","9260B5").map(::color)
+internal val Design.historyBlue get()=color(if(dark)"88B6FB" else "4674BE")
 private val batteryOrder=listOf("pct","current","voltage","rm","temp","power","energy","ram")
 private val axisNames=mapOf("pct" to "电量","rm" to "容量","energy" to "剩余能量(估算)","ram" to "RAM 已用","temp" to "电池温度")
 // The initial full scan runs with the page decoder. Only the UI owns it after publication.
@@ -118,7 +118,11 @@ internal class Curve(val ui:Front,val signals:List<Signal>,val kind:String,val t
     val colors=signals.mapIndexed{i,s->
         val palette=if(ui.dark)nightPalette else dayPalette
         when{
-            history->healthPalette[i]
+            history->when(s.key){
+                "cycles"->color(if(ui.dark)"FFD166" else "AB681A")
+                "fcc"->ui.mint
+                else->ui.historyBlue
+            }
             kind=="performance"->palette[i%palette.size]
             s.key=="energy"->color(if(ui.dark)"FFB266" else "E58A24")
             else->palette[batteryOrder.indexOf(s.key).coerceAtLeast(0)]
@@ -159,13 +163,18 @@ internal class Curve(val ui:Front,val signals:List<Signal>,val kind:String,val t
         val min=low[i];val max=high[i]
         fun set(a:Double,b:Double,label:String){low[i]=a;high[i]=maxOf(a+.00001,b);labels[i]=label}
         if(history){
-            val d=rows.lastOrNull{it[4]>0}?.get(4)?:0.0
-            val cycles=s.key=="cycles"
-            if(!cycles&&d<=0&&!max.isFinite()){set(0.0,1.0,"暂无数据");return}
-            val a=if(cycles)0.0 else if(d>0)d*.8 else if(min.isFinite())min else 0.0
-            val b=if(cycles)1000.0 else if(d>0)d else if(max.isFinite())max else 100.0
-            var bottom=maxOf(0.0,floor(minOf(min,a)/100)*100)
-            var top=ceil(maxOf(max,b)/100)*100
+            if(s.index==HistoryTrend.CYCLES){
+                val top=maxOf(1000.0,ceil(max/100)*100)
+                set(0.0,top,String.format(java.util.Locale.US,"0–%,.0f 次",top))
+                return
+            }
+            val d=rows.lastOrNull{it[HistoryTrend.DESIGN]>0}?.get(HistoryTrend.DESIGN)?:0.0
+            val capacities=signals.indices.filter{signals[it].unit=="mAh"}
+            val lowest=capacities.minOf{bounds.minima[it]}
+            val highest=capacities.maxOf{bounds.maxima[it]}
+            if(d<=0&&!highest.isFinite()){set(0.0,1.0,"暂无数据");return}
+            var bottom=maxOf(0.0,floor((if(d>0)minOf(lowest,d*.8) else lowest)/100)*100)
+            var top=ceil(maxOf(highest,d)/100)*100
             if(top==bottom){bottom=maxOf(0.0,bottom-100);top+=100}
             set(bottom,top,String.format(java.util.Locale.US,"%,.0f–%,.0f ",bottom,top)+s.unit)
             return
@@ -593,18 +602,27 @@ private fun Design.styleFollow(button:TextView,kind:String,on:Boolean){
     button.background=if(on)round(fill,9) else null
 }
 
-private fun legendKey(kind:String)=if(kind=="performance")"acol.performance.selection" else "battery_curves.legend.$kind"
+private fun legendKey(kind:String)=when(kind){
+    "performance"->"acol.performance.selection"
+    "history"->"battery_curves.legend.history.capacity"
+    else->"battery_curves.legend.$kind"
+}
 
 internal fun Front.loadLegend(kind:String):DetailPart<JSONArray?>{
     val key=legendKey(kind)
     val result=DetailPart<JSONArray?>()
     database({
-        val flag="battery_curves."+kind+"_temp_default_v1"
         val raw=store.pref(key)
         val saved=raw?.let{runCatching{JSONArray(it)}.getOrNull()}
-        if(kind in listOf("game","discharge")&&store.pref(flag)!="1"){
-            if(saved!=null&&(0 until saved.length()).none{saved.optString(it)=="temp"}){
-                saved.put("temp");store.save(key,saved.toString())
+        val extra=when(kind){
+            "history"->"cycles"
+            "game","discharge"->"temp"
+            else->null
+        }
+        val flag="battery_curves.${kind}_${extra}_default_v1"
+        if(extra!=null&&store.pref(flag)!="1"){
+            if(saved!=null&&(0 until saved.length()).none{saved.optString(it)==extra}){
+                saved.put(extra);store.save(key,saved.toString())
             }
             store.save(flag,"1")
         }
@@ -663,7 +681,7 @@ internal fun Front.plot(rows:List<DoubleArray>,signals:List<Signal>,kind:String,
             bar.alpha=if(checked)1f else .65f
             (bar.getChildAt(0) as CheckIcon).bind(checked,tone)
             val scale=chart.labels.getOrNull(i).orEmpty()
-            (bar.getChildAt(3) as TextView).update(if(history&&i>=2)scale.replace(" mAh","\nmAh") else scale)
+            (bar.getChildAt(3) as TextView).update(scale)
             bar.isSelected=checked
         }
         chart.invalidate()
@@ -694,7 +712,7 @@ internal fun Front.plot(rows:List<DoubleArray>,signals:List<Signal>,kind:String,
                         selected.add(keys[i]);chart.clearPoint();save();true
                     }
                 }
-                cells+=put(bar,if(history&&i>=2)34 else 29,0,1f)
+                cells+=put(bar,29,0,1f)
             }
             if(pair.size==1)put(Space(app),1,0,1f)
         }

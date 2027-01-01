@@ -78,7 +78,11 @@ public final class DaemonDatabaseTest {
             first.fastEnabled=true;first.gameTrack.sampling.fastMs=1000;first.gameTrack.state=0;
             first.recorder.begin(first.gameTrack,reading(10000,5000,false));id=first.gameTrack.session;
             first.gameTrack.fastStatsPrevious=reading(30000,4998,false);first.gameTrack.fastStatsNext=70000;
-            first.gameTrack.depletion.restore(-4);first.recorder.checkpoint(first.gameTrack,first.gameTrack.previous);
+            first.gameTrack.depletion.restore(-4);
+            // Persist the injected recovery fixture without exposing a private production method.
+            java.lang.reflect.Method checkpoint=TrackRecorder.class.getDeclaredMethod("checkpoint",RecordTrack.class,Core.Reading.class);
+            checkpoint.setAccessible(true);
+            checkpoint.invoke(first.recorder,first.gameTrack,first.gameTrack.previous);
         }finally{release(first);}
         Main next=open(dir,"boot-a");
         try{
@@ -113,7 +117,20 @@ public final class DaemonDatabaseTest {
             JSONObject manual=first.store.recordBatteryHistory(new JSONObject().put("cycles",2),1014000);
             check(!manual.getJSONObject("snapshot").has("tailRm"));
             JSONArray trend=first.store.history("battery_history_trend",new JSONArray()).getJSONArray("items");
-            close(trend.getJSONObject(0).getDouble("tailRm"),5008);check(trend.getJSONObject(1).isNull("tailRm"));
+            check(!trend.getJSONObject(0).has("tailRm")&&!trend.getJSONObject(1).has("tailRm"));
+            check(scalar(first,"SELECT COUNT(*) FROM battery_history WHERE snapshot LIKE '%tailRm%'")==0);
+            long id=trend.getJSONObject(0).getLong("id");
+            JSONObject legacy=new JSONObject().put("tailRm",5008).put("rawFcc",4880).put("qmax",6070).put("recordFcc",5130).put("nearActual",new JSONArray().put("rawFcc"));
+            first.db.execSQL("UPDATE battery_history SET snapshot=? WHERE id=?",new Object[]{legacy.toString(),id});
+            JSONObject detail=first.store.history("battery_history_detail",new JSONArray().put(id)).getJSONObject("item").getJSONObject("snapshot");
+            check(!detail.has("tailRm")&&detail.getInt("mappedFcc")==5008);
+            JSONObject card=first.store.history("battery_history",new JSONArray().put(0).put(0)).getJSONArray("items").getJSONObject(1);
+            check(!card.has("source_session")&&!card.getJSONObject("snapshot").has("qmax"));
+            check(card.getJSONObject("snapshot").getInt("mappedFcc")==5008&&card.getJSONObject("snapshot").getInt("recordFcc")==5130);
+            trend=first.store.history("battery_history_trend",new JSONArray()).getJSONArray("items");
+            check(trend.getJSONObject(0).getInt("fcc")==5008&&!trend.getJSONObject(0).has("tailRm"));
+            check(trend.getJSONObject(0).getInt("recordFcc")==5130&&!trend.getJSONObject(0).has("qmax"));
+            check(scalar(first,"SELECT COUNT(*) FROM battery_history WHERE snapshot LIKE '%tailRm%'")==1);
         }finally{release(first);}
         Main next=open(dir,"boot-a");
         try{
@@ -127,7 +144,7 @@ public final class DaemonDatabaseTest {
         try{
             logged.normalTrack.state=1;Core.Reading observed=reading(10000,5000,true);Core.applyTail(observed,4490,0,1);
             observed.chargingProtocol="DCP";
-            logged.recorder.begin(logged.normalTrack,observed);loggedId=logged.normalTrack.session;check(logged.normalTrack.fullGate.vendorLogSeen);
+            logged.recorder.begin(logged.normalTrack,observed);loggedId=logged.normalTrack.session;
             check("DCP".equals(logged.store.detailRecord(loggedId).getString("charging_protocol")));
             Core.Reading negotiated=reading(11000,5001,true);negotiated.chargingProtocol="UFCS";
             negotiated.chargingPowerMw=66000;
@@ -136,7 +153,7 @@ public final class DaemonDatabaseTest {
         Main restored=open(logDir,"boot-a");
         try{
             restored.recorder.recover(restored.normalTrack,reading(12000,5001,true));
-            check(restored.normalTrack.session==loggedId&&restored.normalTrack.fullGate.vendorLogSeen&&restored.normalTrack.fullGate.electricalDuration()==600000);
+            check(restored.normalTrack.session==loggedId&&restored.normalTrack.fullGate.progress(12000)==0);
             check("UFCS".equals(restored.store.detailRecord(loggedId).getString("charging_protocol")));
             check(restored.store.detailRecord(loggedId).getInt("charging_power_mw")==66000);
             Core.Reading changed=reading(13000,5200,true);changed.chargingProtocol="USB PD PPS";
@@ -225,6 +242,53 @@ public final class DaemonDatabaseTest {
         Core.Reading r=reading(elapsed,5000,true);r.cellCount=1;r.vmin=r.vmax=r.cell1=mv;r.cell2=Double.NaN;r.current=current;return r;
     }
 
+    static Core.Reading plateau(long t){
+        Core.Reading r=tailReading(t,4400,t<=60000?-60:-3600);
+        Core.applyTail(r,4450,1,1);
+        r.pct=t<12000?99:100;r.rm=t<12000?5999:t<60000?6000:6100;
+        return r;
+    }
+    static void lockedTailCapacity()throws Exception{
+        for(boolean unplug:new boolean[]{false,true}){
+            File dir=Files.createTempDirectory("acol-tail-capacity-").toFile();
+            Main m=open(dir,"boot-a");
+            long id;
+            try{
+                m.normalTrack.state=1;m.stableOnline=true;
+                m.recorder.begin(m.normalTrack,plateau(0));id=m.normalTrack.session;
+                m.normalTrack.sampling.sampled(1,0);
+                for(long t=3000;t<=60000;t+=3000)m.collectStable(plateau(t),false,t);
+                check(m.normalTrack.fullGate.confirmed()&&m.normalTrack.session==id);
+                check(m.store.latestRecordFcc()==null&&scalar(m,"SELECT COUNT(*) FROM battery_history")==0);
+                if(unplug){
+                    for(long t=63000;t<=87000;t+=3000)m.collectStable(plateau(t),false,t);
+                    Core.Reading end=plateau(90000);end.online=false;
+                    m.recorder.append(m.normalTrack,end);
+                    m.recorder.finish(m.normalTrack,"unplugged");
+                }else{
+                    for(long t=63000;t<120000;t+=3000)m.collectStable(plateau(t),false,t);
+                    check(m.normalTrack.session==id&&m.normalTrack.fullGate.confirmed());
+                    m.collectStable(plateau(120000),false,120000);
+                    check(m.normalTrack.state==2);
+                }
+                check(scalar(m,"SELECT COUNT(*) FROM sessions WHERE reason='full_tail_confirmed' AND active=0")==1);
+                check(scalar(m,"SELECT end_elapsed FROM sessions WHERE id="+id)==(unplug?90000:120000));
+                int expected=unplug?6026:6053;
+                check(m.store.latestRecordFcc()==expected&&m.store.tailCapacity(id)==expected);
+                long history=scalar(m,"SELECT id FROM battery_history WHERE source_session="+id);
+                check(m.store.history("battery_history_detail",new JSONArray().put(history)).getJSONObject("item")
+                    .getJSONObject("snapshot").getInt("recordFcc")==expected);
+                m.db.execSQL("UPDATE battery_history SET snapshot='{}' WHERE id=?",new Object[]{history});
+                check(m.store.history("battery_history",new JSONArray().put(0).put(0)).getJSONArray("items")
+                    .getJSONObject(0).getJSONObject("snapshot").getInt("recordFcc")==expected);
+                check(m.store.history("battery_history_trend",new JSONArray()).getJSONArray("items")
+                    .getJSONObject(0).getInt("recordFcc")==expected);
+                check(m.store.history("battery_history_detail",new JSONArray().put(history)).getJSONObject("item")
+                    .getJSONObject("snapshot").getInt("recordFcc")==expected);
+            }finally{release(m);}
+        }
+    }
+
     static void completedTailAtStableCurrent()throws Exception{
         File dir=Files.createTempDirectory("acol-recovery-tail-standby-").toFile();Main m=open(dir,"boot-a");
         try{
@@ -235,10 +299,10 @@ public final class DaemonDatabaseTest {
         Main recovered=open(dir,"boot-a");
         try{
             recovered.stableOnline=true;recovered.recoverTracks(tailReading(645000,4399,-75));check(recovered.normalTrack.state==2&&recovered.normalTrack.session<0);
-            recovered.collectStable(tailReading(660000,4399,-120),false,660000);check(recovered.normalTrack.state==2&&recovered.normalTrack.session<0);
-            recovered.collectStable(tailReading(675000,4399,-75),false,675000);
-            recovered.collectStable(tailReading(690000,4399,-120),false,690000);check(recovered.normalTrack.state==2&&recovered.normalTrack.session<0);
-            recovered.collectStable(tailReading(705000,4399,-120),false,705000);
+            recovered.collectStable(tailReading(660000,4399,-201),false,660000);check(recovered.normalTrack.state==2&&recovered.normalTrack.session<0);
+            recovered.collectStable(tailReading(675000,4399,-200),false,675000);
+            recovered.collectStable(tailReading(690000,4399,-201),false,690000);check(recovered.normalTrack.state==2&&recovered.normalTrack.session<0);
+            recovered.collectStable(tailReading(705000,4399,-201),false,705000);
             check(recovered.normalTrack.state==1&&recovered.normalTrack.session>0&&scalar(recovered,"SELECT COUNT(*) FROM battery_history")==1&&scalar(recovered,"SELECT COUNT(*) FROM sessions WHERE active=1 AND kind='charge'")==1);
         }finally{release(recovered);}
     }
@@ -548,7 +612,7 @@ public final class DaemonDatabaseTest {
             System.out.println("Single-cell current: SQLite and persistence passed");
             System.exit(0);
         }
-        recordPagination();completedTailAtStableCurrent();sameBootAndLegacy();fastMinuteAnchor();splitAndTail();
+        recordPagination();lockedTailCapacity();completedTailAtStableCurrent();sameBootAndLegacy();fastMinuteAnchor();splitAndTail();
         rebootResume();damagedCheckpointAndRollback();standaloneGameWaitsForReadings();
         gameSchedule(20,0.5);gameSchedule(0.5,1.1);gameMissingEndReadings();gameChargingReuse();settingsAndSchemaUpgrade();
         System.out.println("DaemonDatabase: SQLite recovery, reboot resume, rollback, game clocks, charging reuse and schema upgrade passed");

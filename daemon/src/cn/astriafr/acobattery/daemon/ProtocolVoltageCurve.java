@@ -61,18 +61,27 @@ final class ProtocolVoltageCurve {
         return true;
     }
 
-    // Settings only. The UFCS LCF table ends at warm entry, whereas PPS also lists the hot limit.
+    // The UFCS LCF table ends at warm entry, whereas PPS also lists the hot limit.
     static Integer warmBoundary(Path soc,OplusVotes.Node protocol,String batteryType){
         boolean pps=protocol==OplusVotes.Node.PPS_CURR;
         if(!pps&&protocol!=OplusVotes.Node.UFCS_CURR)return null;
         Path root=soc.resolve(pps?"oplus,pps_charge":"oplus,ufcs_charge");
-        String property=pps?"oplus,pps_charge_strategy_temp":"ufcs_oplus_lcf_strategy/oplus,temp_range";
+        if(batteryType!=null&&batteryType.matches("[a-zA-Z0-9_-]+")){
+            Path specific=root.resolve(batteryType);
+            try{
+                if(!Files.notExists(specific.resolve(warmProperty(pps))))root=specific;
+            }catch(SecurityException unavailable){return null;}
+        }
+        return warmBoundaryAt(root,pps);
+    }
+
+    private static String warmProperty(boolean pps){
+        return pps?"oplus,pps_charge_strategy_temp":"ufcs_oplus_lcf_strategy/oplus,temp_range";
+    }
+
+    static Integer warmBoundaryAt(Path root,boolean pps){
         try{
-            Path file=root.resolve(property);
-            if(batteryType!=null&&batteryType.matches("[a-zA-Z0-9_-]+")){
-                Path specific=root.resolve(batteryType).resolve(property);
-                if(!Files.notExists(specific))file=specific;
-            }
+            Path file=root.resolve(warmProperty(pps));
             int[] edges=cells(file);
             if(edges.length<3||!increasing(edges)||edges[0]<-400||edges[edges.length-1]>1250)return null;
             int warm=edges[edges.length-(pps?2:1)];
@@ -98,6 +107,11 @@ final class ProtocolVoltageCurve {
     }
 
     // A missing or malformed curve only disables the ceiling for its own region.
+    static int stockTail(Path file){
+        int mv=readCeiling(file);
+        return mv==NONE?0:mv+MARGIN_MV;
+    }
+
     private static int readCeiling(Path file){
         try{
             int[] curve=cells(file);

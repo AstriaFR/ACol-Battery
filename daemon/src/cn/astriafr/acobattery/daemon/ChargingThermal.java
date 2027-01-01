@@ -5,12 +5,10 @@ import android.os.SystemClock;
 import java.io.File;
 import java.io.IOException;
 import java.io.UncheckedIOException;
-import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.EnumMap;
-import java.util.EnumSet;
 import java.util.Map;
 import java.util.function.BooleanSupplier;
 import org.json.JSONException;
@@ -22,13 +20,14 @@ import cn.astriafr.acobattery.daemon.AdapterVoltage.Group;
 final class ChargingThermal {
     static final String ACTION="set_charge_thermal";
     static final String KEY="charge_thermal_v1";
-    private static final String TEMPERATURE_CONTROL_KEY="charge_extra_temperature_v1";
+    private static final String ADVANCED_TARGET_KEY="charge_advanced_target_v1";
     private static final String STABLE_MODE_KEY="charge_stable_voltage_v1";
     static final String PAUSE_KEY="charge_thermal_pause_v1";
     static final String CURRENT_KEY="charge_thermal_current_v1";
     static final String VOLTAGE_PAUSE_KEY="charge_voltage_pause_v1";
-    static final int DEFAULT_TARGET=420;
-    private static final int MIN_TARGET=400, MAX_TARGET=470, TARGET_STEP=10;
+    static final int DEFAULT_TARGET=420, DEFAULT_ADVANCED_TARGET=450;
+    private static final int MIN_TARGET=380, MAX_TARGET=450, TARGET_STEP=10;
+    private static final int MIN_ADVANCED_TARGET=400, MAX_ADVANCED_TARGET=470;
     static final int DEFAULT_ORIGINAL_MAX_CURRENT=8000, DEFAULT_THIRD_PARTY_MAX_CURRENT=5000;
     private static final int MIN_CONFIGURED_CURRENT=3000, MAX_ORIGINAL_CURRENT=12000, MAX_THIRD_PARTY_CURRENT=7000;
     private static final Path UFCS_TREE=Paths.get("/sys/firmware/devicetree/base/soc/oplus,ufcs_charge");
@@ -47,14 +46,22 @@ final class ChargingThermal {
     private final ChargingCoolDown coolDown;
     private final ChargingCurrentOverride currentOverride;
     private final ChargingForceLease forceLease;
+    private final AdvancedCharging advanced;
+    ChargeEvents events(){return advanced.events;}
+    private final ShellTemperature shellSimulation;
+    private volatile boolean simulateShell;
     private final ChargingFloatVoltage floatVoltage;
     private final GaugeUpdate gaugeUpdate;
     private final ChargingTemperatureRegion temperatureRegion=new ChargingTemperatureRegion();
     private volatile long next=Long.MAX_VALUE;
     private volatile boolean standby;
     private volatile boolean wakeForControl;
+    private volatile boolean shellCharging;
     private int unknownConnectionChecks;
-    private volatile boolean wired,enabled,temperatureControl=true;
+    private volatile boolean wired,enabled;
+    private AdvancedChargeSettings pro;
+    private int basicShellTarget=ShellTemperature.DEFAULT_TARGET,pauseTarget=DEFAULT_TARGET;
+    private long advancedShellRetryAt;
     private boolean closed;
     private int target=DEFAULT_TARGET,originalMaxCurrent=DEFAULT_ORIGINAL_MAX_CURRENT,thirdPartyMaxCurrent=DEFAULT_THIRD_PARTY_MAX_CURRENT;
     private AdapterVoltage original,thirdParty;
@@ -64,9 +71,9 @@ final class ChargingThermal {
     private int current,pendingCurrent,alternatePendingCurrent;
     private int setCurrent=-1;
     private double batteryCurrent=Double.NaN,batteryPower=Double.NaN;
-    private Integer batteryTemp,shellTemp,highestCell,targetCellMv;
-    private Path shellSensor;
-    private long nextShellSensorSearch;
+    private Integer batteryTemp,highestCell,targetCellMv;
+    private ShellTemperature.Reading shell=ShellTemperature.Reading.EMPTY;
+    private final ShellTemperature.Sampler shellSampler=new ShellTemperature.Sampler(THERMAL_ZONES);
     private ChargingCompatibility hardware;
     private long nextCompatibilityCheck;
     private boolean ready;
@@ -75,33 +82,40 @@ final class ChargingThermal {
     private boolean voltageRestart,voltageNeedsCooling;
     private boolean acceleratedThisConnection;
     private String handoffReason;
+    private boolean handoffBySoc;
     private int protocolType=-1;
     private boolean gaugeRead;
     private long controlRevision,metricsAt=-POLL_MS;
-    private final BooleanSupplier halveDisplayCurrent;
+    private final BooleanSupplier halveDisplayCurrent,screenOn;
     private String status="";
 
     ChargingThermal(Main host,GaugeUpdate gaugeUpdate){
-        this(host.db,host.data,host.boot,host::wakeCollector,()->(host.capabilities&Main.CAP_WAKE_ALARM)!=0,host.ctx,host.cellProfile::halveCharging,gaugeUpdate);
+        this(host.db,host.data,host.boot,host::wakeCollector,()->(host.capabilities&Main.CAP_WAKE_ALARM)!=0,host.ctx,()->host.cellProfile.count==1,
+            ()->host.screenState.known&&host.normalTrack.sampling.interactive,gaugeUpdate);
     }
 
     ChargingThermal(SQLiteDatabase db,File data,String boot,Runnable wake,GaugeUpdate gaugeUpdate){
-        this(db,data,boot,wake,()->false,null,()->false,gaugeUpdate);
+        this(db,data,boot,wake,()->false,null,()->false,()->false,gaugeUpdate);
     }
 
-    private ChargingThermal(SQLiteDatabase db,File data,String boot,Runnable wake,BooleanSupplier wakeAlarm,android.content.Context context,BooleanSupplier halveDisplayCurrent,GaugeUpdate gaugeUpdate){
+    private ChargingThermal(SQLiteDatabase db,File data,String boot,Runnable wake,BooleanSupplier wakeAlarm,android.content.Context context,BooleanSupplier halveDisplayCurrent,BooleanSupplier screenOn,GaugeUpdate gaugeUpdate){
         this.gaugeUpdate=gaugeUpdate;
         this.halveDisplayCurrent=halveDisplayCurrent;
+        this.screenOn=screenOn;
         this.context=context;
         this.db=db;this.boot=boot;this.wake=wake;this.wakeAlarm=wakeAlarm;
         String settings=RecordStore.runtimeValue(db,KEY),pauseOwner=RecordStore.runtimeValue(db,PAUSE_KEY);
         String currentOwner=RecordStore.runtimeValue(db,CURRENT_KEY),voltagePauseOwner=RecordStore.runtimeValue(db,VOLTAGE_PAUSE_KEY);
         String coolDownOwner=RecordStore.runtimeValue(db,ChargingCoolDown.KEY),protocolOwner=RecordStore.runtimeValue(db,ChargingCurrentOverride.KEY);
         forceLease=new ChargingForceLease(data,boot,protocolOwner,coolDownOwner);
+        shellSimulation=new ShellTemperature(THERMAL_ZONES,data,boot);
+        int shellTarget=ShellTemperature.parseTarget(RecordStore.runtimeValue(db,ShellTemperature.TARGET_KEY));
+        if(shellTarget>=0)basicShellTarget=shellTarget;
         floatVoltage=new ChargingFloatVoltage(forceLease,temperatureRegion);
         coolDown=new ChargingCoolDown(boot,coolDownOwner,value->saveOverride(ChargingCoolDown.KEY,value));
         currentOverride=new ChargingCurrentOverride(boot,protocolOwner,value->saveOverride(ChargingCurrentOverride.KEY,value));
-        temperatureControl=!"0".equals(RecordStore.runtimeValue(db,TEMPERATURE_CONTROL_KEY));
+        advanced=new AdvancedCharging(data,forceLease,currentOverride,RecordStore.runtimeValue(db,AdvancedCharging.KEY),currentControl);
+        pro=AdvancedChargeSettings.restore(RecordStore.runtimeValue(db,ADVANCED_TARGET_KEY));
         currentControl.setStableMode("1".equals(RecordStore.runtimeValue(db,STABLE_MODE_KEY)));
         refreshVoltages();
         String[] voltageState=voltagePauseOwner.split(":",-1);
@@ -129,9 +143,15 @@ final class ChargingThermal {
             if(values.length>=5)originalPreference=AdapterVoltage.restore(BatteryService.integer(values[4]),Group.ORIGINAL,legacy);
             if(values.length==6)thirdPartyPreference=AdapterVoltage.restore(BatteryService.integer(values[5]),Group.THIRD_PARTY,legacy);
         }
+        advanced.bindVoltageState(boot,RecordStore.runtimeValue(db,AdvancedCharging.VOLTAGE_KEY),enabled,
+            value->save(AdvancedCharging.VOLTAGE_KEY,value));
+        simulateShell=enabled&&forceLease.available()&&
+            ShellTemperature.restoreEnabled(enabled,shellSimulation.available(SystemClock.elapsedRealtime()),
+                RecordStore.runtimeValue(db,ShellTemperature.KEY));
         values=pauseOwner.split(":",-1);
-        Boolean manual=values.length==2&&Core.sameBoot(values[0],boot)&&values[1].matches("[01]")?"1".equals(values[1]):null;
-        AccelerationVotes.loadThermalPause(manual,value->save(PAUSE_KEY,value==null?"":boot+":"+(value?"1":"0")));
+        Boolean manual=(values.length==2||values.length==3)&&Core.sameBoot(values[0],boot)&&values[1].matches("[01]")?"1".equals(values[1]):null;
+        pauseTarget=resumeTarget(manual!=null&&values.length==3?values[2]:"",target);
+        AccelerationVotes.loadThermalPause(manual,value->save(PAUSE_KEY,value==null?"":boot+":"+(value?"1":"0")+":"+pauseTarget));
         values=currentOwner.split(":",-1);
         if(values.length==4&&Core.sameBoot(values[0],boot)){
             current=savedCurrent(values[1]);pendingCurrent=savedCurrent(values[2]);
@@ -139,17 +159,33 @@ final class ChargingThermal {
             if(pendingCurrent>0&&alternate!=null&&(alternate==pendingCurrent/2||alternate==pendingCurrent*2))
                 alternatePendingCurrent=alternate;
         }
-        if(enabled||hasOwnedState())next=0;
+        if(monitorsCharging()||hasOwnedState())next=0;
     }
 
     static int restoreTarget(Integer saved){
-        if(saved==null)return DEFAULT_TARGET;
-        if(validTarget(saved))return saved;
-        if(saved>=370&&saved<MIN_TARGET&&saved%TARGET_STEP==0)return MIN_TARGET;
-        if(saved>=MIN_TARGET&&saved<=450&&saved%5==0)return saved-saved%TARGET_STEP;
-        return DEFAULT_TARGET;
+        // Keep older whole-degree settings and round legacy half steps down before clamping.
+        if(saved==null||saved<370||saved>470||saved%5!=0)return DEFAULT_TARGET;
+        return Math.max(MIN_TARGET,Math.min(MAX_TARGET,saved-saved%TARGET_STEP));
+    }
+    static int restoreAdvancedTarget(Integer saved){
+        if(saved==null||saved<400||saved>MAX_ADVANCED_TARGET||saved%TARGET_STEP!=0)return DEFAULT_ADVANCED_TARGET;
+        return Math.max(MIN_ADVANCED_TARGET,saved);
     }
     static boolean validTarget(int value){return value>=MIN_TARGET&&value<=MAX_TARGET&&value%TARGET_STEP==0;}
+    static boolean validAdvancedTarget(int value){
+        return value>=MIN_ADVANCED_TARGET&&value<=MAX_ADVANCED_TARGET&&value%TARGET_STEP==0;
+    }
+    static int parseAdvancedTarget(String raw){
+        if(raw==null||!raw.matches("[0-9]{3}"))return -1;
+        int value=Integer.parseInt(raw);
+        return validAdvancedTarget(value)?value:-1;
+    }
+    static int resumeTarget(String saved,int fallback){
+        // Either mode may own a pending pause, even after the protocol disappears.
+        if(saved==null||!saved.matches("[0-9]{3}"))return fallback;
+        int value=Integer.parseInt(saved);
+        return validTarget(value)||validAdvancedTarget(value)?value:fallback;
+    }
     static boolean validOriginalMaxCurrent(int value){
         return value>=MIN_CONFIGURED_CURRENT&&value<=MAX_ORIGINAL_CURRENT&&value%FINE_CURRENT_STEP==0;
     }
@@ -166,16 +202,16 @@ final class ChargingThermal {
     }
 
     private boolean targetLocked(){
-        return targetLocked(enabled,currentOverride.owned(),voltageResumeMv>0||AccelerationVotes.thermalPauseOwned());
+        return targetLocked(enabled,currentOverride.owned()||advanced.owned(),voltageResumeMv>0||AccelerationVotes.thermalPauseOwned());
     }
 
     private boolean voltageLocked(){
-        return enabled&&(acceleratedThisConnection||currentOverride.owned()||voltageResumeMv>0||AccelerationVotes.thermalPauseOwned());
+        return enabled&&(acceleratedThisConnection||advanced.owned()||currentOverride.owned()||voltageResumeMv>0||AccelerationVotes.thermalPauseOwned());
     }
 
     static void discardImported(SQLiteDatabase db){
-        db.delete("runtime","key IN (?,?,?,?,?,?,?)",new String[]{
-            KEY,Pd20W.KEY,PAUSE_KEY,VOLTAGE_PAUSE_KEY,CURRENT_KEY,ChargingCoolDown.KEY,ChargingCurrentOverride.KEY});
+        db.delete("runtime","key IN (?,?,?,?,?,?,?,?,?,?,?,?)",new String[]{AdvancedCharging.KEY,ADVANCED_TARGET_KEY,AdvancedCharging.VOLTAGE_KEY,
+            KEY,ShellTemperature.KEY,ShellTemperature.TARGET_KEY,Pd20W.KEY,PAUSE_KEY,VOLTAGE_PAUSE_KEY,CURRENT_KEY,ChargingCoolDown.KEY,ChargingCurrentOverride.KEY});
     }
 
     private static int savedCurrent(String value){
@@ -197,7 +233,7 @@ final class ChargingThermal {
     }
 
     private boolean needsProtection(){
-        return current>0||pendingCurrent>0||voltageResumeMv>0||voltageRestart||
+        return advanced.owned()||current>0||pendingCurrent>0||voltageResumeMv>0||voltageRestart||
             AccelerationVotes.thermalPauseOwned()||currentOverride.owned()||floatVoltage.owned();
     }
 
@@ -218,6 +254,7 @@ final class ChargingThermal {
     }
 
     private ChargingCompatibility compatibility(long now,boolean fresh){
+        if(forceLease.restoreBlocked())return ChargingCompatibility.unavailable(ChargingForceLease.RESTORE_ISSUE);
         if(!wakeAlarm.getAsBoolean())return ChargingCompatibility.unavailable("充电后台唤醒不可用");
         if(hardware==null||fresh||now>=nextCompatibilityCheck){
             hardware=ChargingCompatibility.probe(forceLease.available());
@@ -230,9 +267,9 @@ final class ChargingThermal {
         if(!profile.issue.isEmpty())return profile.issue;
         // Connection and negotiation readings are checked when taking control of a live session.
         if(profile.highestCell(log)==null)return "无法确认最高单芯电压";
-        if(temperatureControl&&(BatteryService.readChargingBatteryTemperature(log)==null||shellTemperature(log,readShellTemperature(now))==null))
+        if(BatteryService.readChargingBatteryTemperature(log)==null||readShellTemperature(now,log).control==null)
             return "电池或壳温读数不可用";
-        if(!Core.validPercentage(batteryPercentage(log)))return "电量读数不可用";
+        if(!Core.validPercentage(controlSoc(log)))return "电量读数不可用";
         return "";
     }
 
@@ -254,7 +291,10 @@ final class ChargingThermal {
             Map<String,String> log=BatteryService.readBatteryLog();
             String unavailable=availabilityIssue(now,profile,log);
             if(enabled&&!wired&&unavailable.isEmpty()&&now-metricsAt>=POLL_MS)readMetrics(now,profile,log);
-            return putReadings(new JSONObject().put("enabled",enabled).put("temperatureControl",temperatureControl).put("target",target).put("originalMaxCurrent",originalMaxCurrent)
+            return putReadings(new JSONObject().put("enabled",enabled).put("advancedTarget",pro.target)
+                .put("advancedShellTarget",pro.shell).put("advancedShellMin",pro.minShell())
+                .put("advancedOriginalMaxCurrent",pro.original).put("advancedThirdPartyMaxCurrent",pro.thirdParty)
+                .put("target",target).put("originalMaxCurrent",originalMaxCurrent)
                 .put("ppsCharging",enabled&&ppsCharging(log))
                 .put("thirdPartyMaxCurrent",thirdPartyMaxCurrent).put("stableMode",currentControl.stableMode())
                 .put("originalVoltage",original.resolve(originalPreference)).put("originalVoltageMax",original.max)
@@ -263,21 +303,28 @@ final class ChargingThermal {
                 .put("thirdPartyVoltageDefault",thirdParty.defaultMv)
                 .put("voltageLocked",voltageLocked()).put("targetLocked",targetLocked())
                 .put("floatVoltageOwned",floatVoltage.owned())
-                .put("configured",enabled||!temperatureControl||currentControl.stableMode()||target!=DEFAULT_TARGET||originalMaxCurrent!=DEFAULT_ORIGINAL_MAX_CURRENT||thirdPartyMaxCurrent!=DEFAULT_THIRD_PARTY_MAX_CURRENT||originalPreference!=0||thirdPartyPreference!=0)
+                .put("configured",advanced.configured()||enabled||pro.configured()||currentControl.stableMode()||target!=DEFAULT_TARGET||originalMaxCurrent!=DEFAULT_ORIGINAL_MAX_CURRENT||thirdPartyMaxCurrent!=DEFAULT_THIRD_PARTY_MAX_CURRENT||originalPreference!=0||thirdPartyPreference!=0)
                 .put("available",unavailable.isEmpty()).put("unavailableReason",unavailable)
                 .put("startIssue",!enabled&&unavailable.isEmpty()?startIssue(BatteryService.online(context),log):"")
                 .put("coolDownStatus",coolDown.status())
                 .put("managesCoolDown",enabled)
-                .put("recovering",!enabled&&hasOwnedState()));
+                .put("shellSimulation",simulateShell)
+                .put("shellTarget",basicShellTarget)
+                .put("shellAvailable",simulateShell||forceLease.available()&&shellSimulation.available(now))
+                .put("recovering",!enabled&&(hasOwnedState()||shellSimulation.active())));
         }
     }
 
     private JSONObject putReadings(JSONObject out)throws JSONException{
         // The controller, power and protocol setpoint always use their original values.
-        double shown=wired&&halveDisplayCurrent.getAsBoolean()?batteryCurrent/2:batteryCurrent;
+        double shown=halveDisplayCurrent.getAsBoolean()?batteryCurrent/2:batteryCurrent;
         return out.put("readingAt",SystemClock.elapsedRealtimeNanos()).put("controlRevision",controlRevision)
-            .put("status",enabled?status:hasOwnedState()?"已关闭，正在解除覆盖":"已关闭")
-            .put("batteryTemperature",batteryTemp).put("shellTemperature",shellTemp)
+            .put("status",enabled?status:(hasOwnedState()||shellSimulation.active())?"已关闭，正在解除覆盖":"已关闭")
+            .put("advancedEnabled",advanced.enabled()).put("advancedSource",advanced.source())
+            .put("advancedNode",advanced.activeNode()).put("advancedOutput",advanced.output())
+            .put("advancedState",advanced.state()).put("advancedPending",advanced.recovering())
+            .put("shellSimulationActive",shellSimulation.applied())
+            .put("batteryTemperature",batteryTemp).put("shellTemperature",shell.control)
             .put("highestCellMv",highestCell).put("targetCellMv",targetCellMv)
             .put("batteryCurrent",Core.finite(shown)?shown:JSONObject.NULL)
             .put("batteryPower",Core.finite(batteryPower)?batteryPower:JSONObject.NULL)
@@ -303,6 +350,52 @@ final class ChargingThermal {
             if(!wired&&now-metricsAt>=POLL_MS&&hardware!=null&&hardware.issue.isEmpty())
                 readMetrics(now,hardware,BatteryService.readBatteryLog());
             return putReadings(new JSONObject());
+        }
+    }
+
+    JSONObject advancedCommand(String command,String token,String arg)throws IOException,JSONException{
+        synchronized(OplusVotes.class){
+            if(closed||!AdvancedCharging.valid(command,token,arg))throw new IOException("进阶操作无效");
+            long now=SystemClock.elapsedRealtime();
+            boolean read="check".equals(command)||"state".equals(command);
+            boolean ppsSetting=AdvancedCharging.ppsSetting(command);
+            boolean enable="enable".equals(command)||ppsSetting&&"1".equals(arg);
+            AdvancedChargeDevice checked=null;
+            if(read||enable){
+                boolean fresh=enable||"check".equals(command);
+                ChargingCompatibility profile=compatibility(now,fresh);
+                String issue=availabilityIssue(now,profile,BatteryService.readBatteryLog());
+                checked=advanced.inspect(now,profile,issue,fresh);
+            }
+            if(!read){
+                advanced.configure(command,token,arg,checked,value->save(AdvancedCharging.KEY,value));
+                try{
+                    boolean disable="disable".equals(command);
+                    try{
+                        if((disable&&advanced.owned())||(ppsSetting&&advanced.ownsPps())){
+                            releaseCurrents();
+                            events().exit(now,disable?"已停用进阶模式":"PPS 参数变更");
+                            currentControl.reset();
+                            protocolType=-1;setCurrent=-1;targetCellMv=null;
+                            status=enabled?(advanced.enabled()?"等待协议复核":"等待基础模式"):"";
+                        }
+                    }finally{if(disable)advanced.disableProtection();}
+                }finally{
+                    if(enabled||hasOwnedState())next=0;
+                    wake.run();
+                }
+            }
+            return advanced.page(enabled,status);
+        }
+    }
+
+    void checkDataIdentity(long now)throws IOException{
+        synchronized(OplusVotes.class){
+            if(!closed&&advanced.cleared(now)){
+                // Android clearing app storage does not clear the independent root database.
+                if(enabled)setEnabled(false);
+                reset();
+            }
         }
     }
 
@@ -339,17 +432,25 @@ final class ChargingThermal {
                 if(!unavailable.isEmpty())throw new IOException(unavailable+"。");
             }
             if(enable==enabled&&requested==target&&limit==originalMaxCurrent&&thirdPartyLimit==thirdPartyMaxCurrent&&
-                originalSetting==originalPreference&&thirdPartySetting==thirdPartyPreference&&(enable||!hasOwnedState()))return;
+                originalSetting==originalPreference&&thirdPartySetting==thirdPartyPreference&&(enable||!hasOwnedState()&&!shellSimulation.active()))return;
             boolean starting=enable&&!enabled;
             // Recheck under the same lock as the write, including tile and stale UI requests.
             if(starting){
                 String issue=startIssue(BatteryService.online(context),BatteryService.readBatteryLog());
                 if(!issue.isEmpty())throw new IOException(issue+"。");
             }
+            // Each explicit acceleration start defaults to simulation only on supported devices.
+            // Changing other acceleration parameters does not re-enable a manually disabled simulation.
+            boolean nextSimulation=ShellTemperature.configuredEnabled(enable,starting,
+                starting&&forceLease.available()&&shellSimulation.available(now),simulateShell);
             applyConfiguration(enable,forceLease::restoreJournal,()->{
-                save(KEY,"v2:"+(enable?"1":"0")+":"+requested+":"+limit+":"+thirdPartyLimit+":"+originalSetting+":"+thirdPartySetting);
+                db.execSQL("INSERT OR REPLACE INTO runtime(key,value) VALUES(?,?),(?,?)",new Object[]{
+                    KEY,"v2:"+(enable?"1":"0")+":"+requested+":"+limit+":"+thirdPartyLimit+":"+originalSetting+":"+thirdPartySetting,
+                    ShellTemperature.KEY,nextSimulation?"1":"0"});
                 if(enable!=enabled||requested!=target)currentControl.reset();
-                enabled=enable;ready=enable;target=requested;originalMaxCurrent=limit;thirdPartyMaxCurrent=thirdPartyLimit;
+                enabled=enable;simulateShell=nextSimulation;
+                if(!enable||!simulateShell&&!advanced.enabled())shellCharging=false;
+                ready=enable;target=requested;originalMaxCurrent=limit;thirdPartyMaxCurrent=thirdPartyLimit;
                 originalPreference=originalSetting;thirdPartyPreference=thirdPartySetting;
                 next=0;status="";
             },()->{
@@ -357,10 +458,20 @@ final class ChargingThermal {
                 status=syncCoolDown();
                 readMetrics(now,compatibility(now,false),BatteryService.readBatteryLog());
             },()->{
-                gaugeUpdate.charging(false);
-                resetConnection();
-                if(hasOwnedState())forceLease.restoreJournal();
-                clearDisabledState();
+                try{
+                    gaugeUpdate.charging(false);
+                    try{resetConnection();}
+                    finally{
+                        // A failed database cleanup must not defer releasing live controls.
+                        if(hasOwnedState())forceLease.restoreJournal();
+                        clearDisabledState();
+                        events().exit(now,"已关闭充电加速");
+                    }
+                }finally{
+                    // The main switch owns this simulation; relinquish it immediately.
+                    shellSimulation.release();
+                    if(!shellSimulation.active())shellCharging=false;
+                }
             },wake);
         }
     }
@@ -384,15 +495,47 @@ final class ChargingThermal {
         }finally{wake.run();}
     }
 
-    void setTemperatureControl(boolean value)throws IOException{
+    void setAdvancedValue(String key,String raw)throws IOException{
+        synchronized(OplusVotes.class){
+            if(closed||!enabled)throw new IOException("充电加速已关闭。");
+            AdvancedChargeSettings updated=pro.change(key,raw,targetLocked());
+            save(ADVANCED_TARGET_KEY,updated.encode());
+            pro=updated;
+            next=0;
+            wake.run();
+        }
+    }
+
+    void setShellTarget(int value)throws IOException{
         synchronized(OplusVotes.class){
             if(closed)throw new IOException("后台正在关闭。");
-            if(temperatureControl!=value){
-                save(TEMPERATURE_CONTROL_KEY,value?"1":"0");
-                temperatureControl=value;
-                currentControl.clearThermalSession();
-                ready=false;
-                if(enabled||hasOwnedState())next=0;
+            if(!ShellTemperature.validTarget(value))throw new IOException("壳温模拟温度应为 32.0–37.0 ℃。");
+            if(basicShellTarget==value)return;
+            save(ShellTemperature.TARGET_KEY,Integer.toString(value));
+            basicShellTarget=value;
+            if(simulateShell&&!advanced.enabled()){
+                next=0;
+                wake.run();
+            }
+        }
+    }
+
+    void setShellSimulation(boolean value)throws IOException{
+        synchronized(OplusVotes.class){
+            if(closed)throw new IOException("后台正在关闭。");
+            if(value&&!enabled)throw new IOException("充电加速已关闭。");
+            if(value&&(!forceLease.available()||!shellSimulation.available(SystemClock.elapsedRealtime())))
+                throw new IOException("壳温模拟接口或监护不可用。");
+            save(ShellTemperature.KEY,value?"1":"0");
+            simulateShell=value;
+            try{
+                if(!value&&!advanced.enabled()){
+                    shellCharging=false;
+                    shellSimulation.release();
+                }
+            }finally{
+                // A failed release is retried by the collector, never re-enabled by it.
+                next=0;
                 wake.run();
             }
         }
@@ -411,6 +554,7 @@ final class ChargingThermal {
 
     static boolean resettableField(String field){
         return "originalMaxCurrent".equals(field)||"thirdPartyMaxCurrent".equals(field)
+            ||"advancedOriginalMaxCurrent".equals(field)||"advancedThirdPartyMaxCurrent".equals(field)
             ||"originalVoltage".equals(field)||"thirdPartyVoltage".equals(field);
     }
 
@@ -418,6 +562,11 @@ final class ChargingThermal {
         synchronized(OplusVotes.class){
             if(!resettableField(field))throw new IOException("充电加速设置无效。");
             if(!enabled)throw new IOException("充电加速已关闭。");
+            if("advancedOriginalMaxCurrent".equals(field)||"advancedThirdPartyMaxCurrent".equals(field)){
+                setAdvancedValue(field,Integer.toString("advancedOriginalMaxCurrent".equals(field)?
+                    AdvancedChargeSettings.DEFAULTS.original:AdvancedChargeSettings.DEFAULTS.thirdParty));
+                return;
+            }
             // Keep unrelated settings under the same lock, even if the keypad stayed open.
             if(field.endsWith("Voltage")&&voltageLocked())throw new IOException("实际开始加速后不可调整极限电压。");
             configure(true,target,
@@ -431,20 +580,26 @@ final class ChargingThermal {
     void reset()throws IOException{
         synchronized(OplusVotes.class){
             if(enabled)setEnabled(false);
+            save(AdvancedCharging.KEY,"");
+            advanced.reset();
+            if(advanced.owned())releaseCurrents();
             refreshVoltages();
             configure(false,DEFAULT_TARGET,DEFAULT_ORIGINAL_MAX_CURRENT,DEFAULT_THIRD_PARTY_MAX_CURRENT,original.defaultMv,thirdParty.defaultMv);
-            setTemperatureControl(true);
+            save(ADVANCED_TARGET_KEY,"");
+            pro=AdvancedChargeSettings.DEFAULTS;
+            advancedShellRetryAt=0;
             setStableMode(false);
-            if(hasOwnedState())throw new IOException("充电加速的覆盖尚未完全解除。");
+            if(hasOwnedState()||shellSimulation.active())throw new IOException("充电加速的覆盖尚未完全解除。");
         }
     }
 
     long deadline(){return next;}
-    long wakeDeadline(){return wakeForControl||currentOverride.owned()||floatVoltage.owned()||!enabled&&coolDown.owned()?next:Long.MAX_VALUE;}
+    long wakeDeadline(){return wakeForControl||shellSimulation.active()||currentOverride.owned()||floatVoltage.owned()||!enabled&&coolDown.owned()?next:Long.MAX_VALUE;}
     boolean ownsFloatVoltage(){return floatVoltage.owned();}
     boolean watchesPower(){return next!=Long.MAX_VALUE;}
-    // The vendor can confirm a wired session even if Android's supply read failed.
-    boolean connectedForControl(){return enabled&&wired&&unknownConnectionChecks==0;}
+    boolean monitorsCharging(){return enabled;}
+    // A vendor charging indication can keep the shell checks running even without a USB session.
+    boolean connectedForControl(){return monitorsCharging()&&wired&&unknownConnectionChecks==0||shellCharging||shellSimulation.active();}
     boolean idleOffline(){return !watchesPower()||standby&&!wakeForControl;}
     boolean duplicateOfflineEvent(){
         synchronized(OplusVotes.class){
@@ -453,6 +608,13 @@ final class ChargingThermal {
         }
     }
     boolean enabled(){return enabled;}
+
+    Integer liveSetCurrentMa(){
+        if(!enabled||!wired)return null;
+        synchronized(OplusVotes.class){
+            return !closed&&enabled&&wired&&setCurrent>=0?setCurrent:null;
+        }
+    }
 
     static boolean confirmedOffline(Boolean usb,Map<String,String> log){
         return Boolean.FALSE.equals(usb)&&"0".equals(log.get("wired_online"))
@@ -477,9 +639,10 @@ final class ChargingThermal {
         return protection||wired&&(!allowStandby||unknownChecks<3);
     }
 
-    private Boolean observeConnection(Boolean usb,Map<String,String> log){
+    private Boolean observeConnection(Boolean usb,Map<String,String> log)throws IOException{
         Boolean vendor=PowerInputs.parseOnline(log.get("wired_online"));
-        boolean recovery=voltageResumeMv>0||voltageRestart;
+        boolean recovery=voltageResumeMv>0||voltageRestart||advanced.voltageProtected()||
+            advanced.enabled()&&(advanced.locked()||advanced.completed());
         boolean checkPresence=acceleratedThisConnection||handoffReason!=null||recovery||AccelerationVotes.thermalPauseOwned();
         Boolean present=checkPresence&&!Boolean.TRUE.equals(usb)&&!Boolean.TRUE.equals(vendor)
             ?PowerInputs.parseOnline(BatteryService.read(ChargingCompatibility.USB+"present")):null;
@@ -490,8 +653,11 @@ final class ChargingThermal {
         }else{
             unknownConnectionChecks=0;
             if(connected&&!wired&&!voltageLocked())refreshVoltages();
+            if(!connected&&(wired||advanced.voltageProtected())){
+                events().unplug();
+                resetConnection();
+            }
             wired=connected;
-            if(!connected)resetConnection();
         }
         return connected;
     }
@@ -504,8 +670,36 @@ final class ChargingThermal {
         return PowerInputs.parseOnline(BatteryService.read(ChargingCompatibility.USB+"online"));
     }
 
+    private void updateShellSimulation(long now,boolean charging,Map<String,String> log,Integer temp,ShellTemperature.Reading sample){
+        int desired=ShellTemperature.selectedTarget(enabled,charging,advanced.enabled(),simulateShell,basicShellTarget,pro.shell);
+        try{
+            shellCharging=desired>0&&forceLease.available()&&(!advanced.enabled()||now>=advancedShellRetryAt
+                &&(shellCharging||shellSimulation.available(now)));
+            if(!shellCharging){
+                shellSimulation.release();
+                return;
+            }
+            if(shellSimulation.target()!=desired)shellSimulation.setTarget(desired);
+            if(sample==null&&log!=null)temp=BatteryService.readChargingBatteryTemperature(log);
+            boolean eligible=!AccelerationVotes.thermalPauseOwned()
+                &&!AccelerationVotes.hasUsbCoolDownVote();
+            shellSimulation.update(now,eligible,temp,sample==null?ShellTemperature::readProc:()->sample.proc);
+        }catch(IOException|SecurityException failure){
+            try{shellSimulation.release();}catch(IOException|SecurityException ignored){}
+            shellCharging=false;
+            if(advanced.enabled()){
+                advancedShellRetryAt=now+IDLE_POLL;
+                System.err.println("进阶壳温模拟写入失败，稍后重试："+failure.getMessage());
+            }else if(simulateShell){
+                simulateShell=false;
+                save(ShellTemperature.KEY,"0");
+                System.err.println("壳温模拟写入失败，已关闭："+failure.getMessage());
+            }
+        }
+    }
+
     void checkIfDue(boolean powerEvent,boolean force,boolean allowStandby){
-        if(wired&&!wakeForControl&&!allowStandby)force=true;
+        if(enabled&&wired&&!wakeForControl&&!allowStandby)force=true;
         if(!watchesPower()||!powerEvent&&!fullCheckDue(SystemClock.elapsedRealtime(),next,force,standby,allowStandby))return;
         synchronized(OplusVotes.class){
             long now=SystemClock.elapsedRealtime();
@@ -521,56 +715,92 @@ final class ChargingThermal {
             }
             standby=false;
             gaugeRead=false;
+            boolean chargingNow=false;
+            Integer sampledBattery=null;
+            ShellTemperature.Reading sampledShell=null;
             try{
-                // Even when compatibility or vote recovery fails, unplug must
-                // invalidate the previous connection's one-second alarm.
+                checkDataIdentity(now);
                 Boolean usb=null,connected=null,charging=null;
-                if(enabled){
+                if(monitorsCharging()||shellSimulation.active()){
                     if(log==null)log=BatteryService.readBatteryLog();
                     usb=usbOnline();
                     connected=observeConnection(usb,log);
-                    if(wired)charging=ChargingLog.isCharging(log);
-                    if(Boolean.FALSE.equals(connected)||Boolean.FALSE.equals(charging))gaugeUpdate.charging(false);
-                    else if(Boolean.TRUE.equals(connected)&&Boolean.TRUE.equals(charging))gaugeUpdate.charging(true);
+                    charging=ChargingLog.isCharging(log);
+                    chargingNow=Boolean.TRUE.equals(charging);
+                    if(enabled){
+                        if(Boolean.FALSE.equals(connected)||Boolean.FALSE.equals(charging))gaugeUpdate.charging(false);
+                        else if(Boolean.TRUE.equals(connected)&&chargingNow)gaugeUpdate.charging(true);
+                    }else{
+                        standby=allowStandby&&confirmedOffline(usb,log);
+                    }
+                }
+                if(!enabled&&!hasOwnedState()){
+                    if(!simulateShell)wired=false;
+                    return;
                 }
                 forceLease.restoreJournal();
                 if(enabled){
+                    if(advanced.recovering())releaseCurrents();
                     ChargingCompatibility profile=compatibility(now,false);
                     readMetrics(now,profile,log);
+                    // Wired control may clear its metrics while wireless charging continues.
+                    sampledBattery=batteryTemp;
+                    sampledShell=shell;
                     Integer chargeType=BatteryService.integer(log.get("charge_type"));
                     OplusVotes.Node reportedProtocol=protocol(chargeType);
-                    int hot=Math.max(batteryTemp==null?Integer.MIN_VALUE:batteryTemp,shellTemp==null?Integer.MIN_VALUE:shellTemp);
+                    int hot=Math.max(batteryTemp==null?Integer.MIN_VALUE:batteryTemp,shell.control==null?Integer.MIN_VALUE:shell.control);
                     boolean regulated=wired&&reportedProtocol!=null&&profile.supports(reportedProtocol);
-                    Handoff handoff=regulated?temperatureRegion.policy(now,hot):null;
-                    if(forceLease.available()){
-                        if(!regulated)floatVoltage.reset();
-                        else floatVoltage.observeCharging(now,charging,handoff);
+                    // FV follows charging across all protocols, including wireless and the stock tail.
+                    Handoff region=regulated||chargingNow?temperatureRegion.policy(now,hot):null;
+                    Handoff handoff=regulated?region:null;
+                    if(forceLease.available())floatVoltage.observeCharging(now,charging,region);
+                    String issue=forceLease.available()?syncCoolDown():"充电保护监护不可用";
+                    if(forceLease.restoreBlocked()){
+                        floatVoltage.reset();
+                        coolDown.restore();
                     }
+                    if(!advanced.enabled()&&advanced.voltageProtected())advanced.disableProtection();
                     String unavailable=ready?profile.issue:availabilityIssue(now,profile,log);
                     ready=unavailable.isEmpty();
                     if(ready){
-                        String issue=syncCoolDown();
                         control(now,issue,log,connected!=null,hot,handoff,chargeType);
                         standby=allowStandby&&!wired&&confirmedOffline(usb,log)&&issue.isEmpty()
                             &&coolDown.status().isEmpty()&&!needsProtection();
                     }else{
-                        try{
-                            if(Boolean.FALSE.equals(connected))clearSessionState();
-                            else releaseCurrents();
-                        }finally{coolDown.restore();}
+                        if(Boolean.FALSE.equals(connected))clearSessionState();
+                        else{
+                            releaseCurrents();
+                            boolean canCheckPause=forceLease.restoreBlocked()&&Boolean.TRUE.equals(connected)&&
+                                batteryTemp!=null&&shell.control!=null;
+                            if(advanced.paused()){
+                                pauseTarget=pro.target;
+                                if(canCheckPause)readGauge(log);
+                                advanced.holdPause(now,canCheckPause?highestCell:null,
+                                    canCheckPause?batteryCurrent:Double.NaN,hot,pro.target);
+                            }else if(canCheckPause&&voltageResumeMv==0&&AccelerationVotes.thermalPauseOwned()&&
+                                    canResume(true,hot,pauseTarget)){
+                                AccelerationVotes.setThermalPause(false);
+                            }
+                        }
                         currentControl.reset();setCurrent=-1;targetCellMv=null;
                         status=unavailable;
                     }
                 }else clearDisabledState();
             }catch(IOException|UncheckedIOException|SecurityException failure){
+                advanced.abort();
                 try{releaseCurrents();}
                 catch(IOException|UncheckedIOException|SecurityException cleanup){if(cleanup!=failure)failure.addSuppressed(cleanup);}
                 currentControl.reset();setCurrent=-1;targetCellMv=null;
                 status=currentOverride.owned()?"等待解除协议电流覆盖":failure.getMessage();
             }
             finally{
-                wakeForControl=fastCheck(enabled&&wired,needsProtection(),allowStandby,unknownConnectionChecks);
-                next=enabled||hasOwnedState()?now+pollInterval(wakeForControl,standby):Long.MAX_VALUE;
+                // Shell emulation has its own cadence, independent of protocol control and its failures.
+                updateShellSimulation(now,chargingNow,log,sampledBattery,sampledShell);
+                boolean fast=enabled&&chargingNow||fastCheck(enabled&&wired,needsProtection(),allowStandby,unknownConnectionChecks);
+                wakeForControl=fast||shellCharging||shellSimulation.active();
+                next=monitorsCharging()||shellSimulation.active()||hasOwnedState()?now+pollInterval(fast,standby):Long.MAX_VALUE;
+                if(enabled&&wired&&advanced.fastBusCheck(now))next=Math.min(next,now+500);
+                if(shellSimulation.deadline()>now)next=Math.min(next,shellSimulation.deadline());
                 if(voltageResumeAt>now)next=Math.min(next,voltageResumeAt);
                 if(currentControl.clampDeadline()>now)next=Math.min(next,currentControl.clampDeadline());
                 if(enabled&&wired){
@@ -579,6 +809,9 @@ final class ChargingThermal {
                     batteryCurrent=Double.NaN;
                     batteryPower=Double.NaN;
                 }
+                if(!currentOverride.owned()&&(!advanced.owned()||advanced.paused()))
+                    events().exit(now,!enabled?"已关闭充电加速":!wired&&unknownConnectionChecks==0?"有线连接断开":status,
+                        highestCell,batteryTemp,shell.control);
                 controlRevision++;
                 OplusVotes.class.notifyAll();
             }
@@ -589,38 +822,25 @@ final class ChargingThermal {
         synchronized(OplusVotes.class){
             if(closed)return;
             closed=true;next=Long.MAX_VALUE;
+            try{shellSimulation.release();}catch(IOException|SecurityException ignored){/* Supervisor retries. */}
             gaugeUpdate.charging(false);
             // Carry a voltage stop through a same-boot daemon handoff.
             boolean keepPause=stopReason==null||"framework_restarted".equals(stopReason)||
-                (voltageResumeMv>0||voltageRestart)&&"service_updated".equals(stopReason);
-            try{if(keepPause)releaseCurrents();else clearSessionState();}
+                (voltageResumeMv>0||voltageRestart)&&"service_updated".equals(stopReason)||
+                advanced.voltageProtected()&&Core.resumableStop(stopReason);
+            try{
+                if(keepPause)releaseCurrents();
+                else{
+                    try{clearSessionState();}finally{advanced.disableProtection();}
+                }
+            }
             catch(IOException ignored){}
             finally{floatVoltage.reset();coolDown.restore();}
         }
     }
 
-    private Integer readShellTemperature(long now){
-        if(shellSensor==null&&now>=nextShellSensorSearch){
-            nextShellSensorSearch=now+60_000;
-            try(DirectoryStream<Path> zones=Files.newDirectoryStream(THERMAL_ZONES,"thermal_zone*")){
-                for(Path zone:zones){
-                    String type=BatteryService.read(zone.resolve("type").toString());
-                    Path temp=zone.resolve("temp");
-                    if(!Files.isReadable(temp))continue;
-                    if("shell_back".equals(type)){
-                        shellSensor=temp;
-                        break;
-                    }
-                    if(shellSensor==null&&("shell".equals(type)||"skin".equals(type)||"skin-therm".equals(type)))
-                        shellSensor=temp;
-                }
-            }catch(IOException ignored){}
-        }
-        if(shellSensor==null)return null;
-        Integer raw=BatteryService.integer(BatteryService.read(shellSensor.toString()));
-        if(raw!=null&&raw>=-40000&&raw<=125000)return raw/100;
-        shellSensor=null;
-        return null;
+    private ShellTemperature.Reading readShellTemperature(long now,Map<String,String> log){
+        return shellSampler.read(now,log.get("shell_temp"));
     }
 
     private int readGauge(Map<String,String> log){
@@ -636,13 +856,7 @@ final class ChargingThermal {
         metricsAt=now;
         batteryTemp=BatteryService.readChargingBatteryTemperature(log);
         highestCell=profile.highestCell(log);
-        shellTemp=shellTemperature(log,readShellTemperature(now));
-    }
-
-    private static Integer shellTemperature(Map<String,String> log,Integer sensor){
-        Integer vendor=BatteryService.chargingTemperature(log.get("shell_temp"));
-        if(sensor==null)return vendor;
-        return vendor==null?sensor:Math.max(sensor,vendor);
+        shell=readShellTemperature(now,log);
     }
 
     private String usbCoolDownIssue(){
@@ -652,10 +866,15 @@ final class ChargingThermal {
     }
 
     private String syncCoolDown(){
-        // The acceleration switch owns level zero independently of extra temperature control.
+        // Both control modes share this override.
         String issue=usbCoolDownIssue();
         if(enabled&&issue.isEmpty())coolDown.engage();
         return issue;
+    }
+
+    static boolean screenLit(String led,BooleanSupplier fallback){
+        Integer value=BatteryService.integer(led);
+        return value!=null&&value>=0?value!=0:fallback.getAsBoolean();
     }
 
     private void control(long now,String coolDownIssue,Map<String,String> log,boolean known,
@@ -665,36 +884,122 @@ final class ChargingThermal {
         batteryPower=Double.NaN;
         if(!wired){
             if(known)releaseControl();
-            else{releaseOverride();currentControl.reset();}
+            else{releaseCurrents();currentControl.reset();}
             status=known?"等待连接充电器":"暂未读到有线连接状态";
             return;
         }
         OplusVotes.Node reportedProtocol=protocol(chargeType);
         boolean protectionOwned=voltageResumeMv>0||AccelerationVotes.thermalPauseOwned();
+        // A thermal pause can hide the protocol. Retain its original threshold through recovery.
+        if(!AccelerationVotes.thermalPauseOwned())pauseTarget=target;
+        if(advanced.paused()){
+            pauseTarget=pro.target;
+            if(currentOverride.owned()||current>0||pendingCurrent>0)releaseCurrents();
+            readGauge(log);
+            boolean complete=known&&batteryTemp!=null&&shell.control!=null;
+            advanced.holdPause(now,complete?highestCell:null,batteryCurrent,hot,pro.target);
+            setCurrent=0;status=advanced.state();return;
+        }
+        // A restart can hide the protocol or report a short discharging interval.
+        if(!protectionOwned&&advanced.enabled()&&advanced.owned()&&shouldPause(hot,pro.target)){
+            pauseTarget=pro.target;
+            advanced.pauseForHeat();
+            setCurrent=0;status=advanced.state();return;
+        }
+        if(advanced.negotiating()&&advanced.negotiate(now,chargeType==null?-1:chargeType,
+                ChargingCompatibility.inputMv(log),known&&batteryTemp!=null&&shell.control!=null&&highestCell!=null&&
+                !protectionOwned&&coolDownIssue.isEmpty(),hot,pro.target,highestCell,pro.original,log)){
+            status=advanced.state();return;
+        }
+        double startupInput=Double.NaN;
+        int observedCells=0;
+        // A trip can clear charge_type or prop_status before the next normal step.
+        // Capture the falling edge before a post-negotiation startup hold resets the estimator.
+        if(known&&advanced.observesBus(now)&&highestCell!=null){
+            startupInput=ChargingCompatibility.inputMv(log);
+            observedCells=readGauge(log);
+            double raw="2".equals(log.get("prop_status"))?-1:batteryCurrent;
+            advanced.observeBus(now,startupInput,highestCell,raw,observedCells);
+        }
+        if(advanced.verifying()&&known&&!protectionOwned&&coolDownIssue.isEmpty()&&
+            batteryTemp!=null&&shell.control!=null&&highestCell!=null&&"0".equals(log.get("batt_full"))){
+            if(!Double.isFinite(startupInput))startupInput=ChargingCompatibility.inputMv(log);
+            boolean interrupted="0".equals(log.get("wired_online"))||"2".equals(log.get("prop_status"))||
+                "3".equals(log.get("prop_status"));
+            if(advanced.waitStartup(now,chargeType==null?-1:chargeType,startupInput,interrupted,highestCell,hot,pro.target)){
+                status=advanced.state();return;
+            }
+        }
+        double percentage=controlSoc(log);
+        if(advanced.fallingInput(now,chargeType,startupInput,percentage,batteryTemp,highestCell,
+                known&&!protectionOwned&&coolDownIssue.isEmpty()&&shell.control!=null&&
+                "1".equals(log.get("wired_online"))&&"0".equals(log.get("batt_full")))){
+            status=advanced.state();return;
+        }
+        if(handoff==null&&advanced.enabled())advanced.basic(chargeType);
         // A pause can temporarily hide the negotiated protocol. Finish its recovery,
         // but never start a new controller on a vendor-managed connection.
         if(handoff==null&&!protectionOwned){
             releaseControl(true);
             if(!coolDownIssue.isEmpty())status=coolDownIssue;
             else if(!coolDown.status().isEmpty())status=coolDown.status();
+            else if(reportedProtocol==OplusVotes.Node.VOOC_CURR)status="SVOOC · 厂商控流";
             else if(reportedProtocol!=null)status="当前快充协议接口不兼容，系统控流";
-            else if(coolDownOnly(known,chargeType))status=Integer.valueOf(14).equals(chargeType)?"SVOOC · 厂商控流":"厂商控流";
+            else if(coolDownOnly(known,chargeType))status="厂商控流";
             else status="等待充电协议";
             return;
         }
-        if(handoffReason!=null&&!protectionOwned){
-            handoffToSystem(handoffReason);
+        // The basic SOC cutoff belongs to basic control. Voltage handoff still blocks both.
+        if(handoffReason!=null&&!protectionOwned&&!(handoffBySoc&&advanced.enabled())){
+            handoffToSystem(handoffReason,handoffBySoc);
             return;
         }
         String adapter=reportedProtocol!=null?BatteryService.read(BatteryService.BAT+"ppschg_ing"):null;
         Group group=AdapterVoltage.group(chargeType,adapter);
         boolean thirdPartyAdapter=group==Group.THIRD_PARTY;
-        double percentage=batteryPercentage(log);
+        if(advanced.enabled()&&handoff!=null&&!protectionOwned){
+            boolean valid=known&&coolDownIssue.isEmpty()&&Core.validPercentage(percentage)&&highestCell!=null&&
+                batteryTemp!=null&&shell.control!=null&&"1".equals(log.get("wired_online"))&&
+                "0".equals(log.get("batt_full"))&&Boolean.TRUE.equals(ChargingLog.isCharging(log));
+            if(valid){
+                if(current>0||pendingCurrent>0)releaseLegacyCurrent();
+                if(!advanced.owned()&&currentOverride.needsRelease(reportedProtocol))releaseOverride();
+                int cells=observedCells>0?observedCells:readGauge(log);
+                pauseTarget=pro.target;
+                double input=Double.isFinite(startupInput)?startupInput:ChargingCompatibility.inputMv(log);
+                if(advanced.tick(now,chargeType,input,percentage,batteryCurrent,cells,
+                    highestCell,batteryTemp,shell.control,pro.target,
+                    group.maxCurrent(pro.original,pro.thirdParty),hardware,screenLit(log.get("led_on"),screenOn),
+                    "1".equals(log.get("vooc_online_keep")))){
+                    currentControl.resetVoltage();
+                    protocolType=-1;voltageGroup=Group.UNKNOWN;voltageCurve=null;
+                    setCurrent=advanced.output();targetCellMv=advanced.target();status=advanced.state();
+                    if(setCurrent>0)acceleratedThisConnection=true;
+                    if(voltageRestart&&setCurrent>0)rememberVoltageState(0,false);
+                    return;
+                }
+                pauseTarget=target;
+            }else{
+                // Only a valid tick may explicitly hand control to basic acceleration.
+                // Invalid frames also release an existing fallback vote, even without a KO.
+                boolean basicHeat=!advanced.owned()&&currentOverride.owned()&&shouldPause(hot,target);
+                releaseCurrents();currentControl.reset();
+                if(basicHeat){
+                    AccelerationVotes.setThermalPause(true);
+                    setCurrent=0;status="温控暂停充电";return;
+                }
+                status=advanced.completed()?advanced.completionState():advanced.locked()?"保护交回 · 厂商控流":
+                    !coolDownIssue.isEmpty()?coolDownIssue:"等待有效的快充状态";
+                return;
+            }
+        }
+        if(advanced.owned())releaseCurrents();
+        if(forceLease.restoreBlocked()){status=ChargingForceLease.RESTORE_ISSUE;return;}
         boolean reachedHandoff=handoff!=null&&(handoffReason!=null||handoff.bySoc(known,percentage,acceleratedThisConnection,thirdPartyAdapter));
         if(reachedHandoff&&!protectionOwned){
             int threshold=handoff.percent(thirdPartyAdapter);
             handoffToSystem(percentage>=threshold?"已达 "+threshold+"%，系统控流":
-                "电量超过 "+handoff.initialMaxPercent(thirdPartyAdapter)+"%，系统控流");
+                "电量超过 "+handoff.initialMaxPercent(thirdPartyAdapter)+"%，系统控流",true);
             return;
         }
 
@@ -713,22 +1018,21 @@ final class ChargingThermal {
                 if(Files.notExists(tree))tree=Paths.get("/proc/device-tree/soc").resolve(tree.getFileName());
                 voltageCurve=new ProtocolVoltageCurve(tree,active,BatteryService.readBatteryType());
             }
-            Integer vendorShell=BatteryService.chargingTemperature(log.get("shell_temp"));
-            ceiling=voltageCurve.ceiling(adapter,batteryTemp,vendorShell!=null?vendorShell:shellTemp);
+            ceiling=voltageCurve.ceiling(adapter,batteryTemp,shell.curve);
         }else voltageCurve=null;
-        VoltageLimits voltageLimits=currentControl.observe(now,batteryTemp,shellTemp,highestCell,
+        VoltageLimits voltageLimits=currentControl.observe(now,batteryTemp,shell.control,highestCell,
             new VoltageLimits(limitMv,stage,false,ceiling),thirdPartyAdapter);
         boolean voltageDemand=currentControl.voltageNeedsReduction();
-        boolean validTemperatures=known&&batteryTemp!=null&&shellTemp!=null;
+        boolean validTemperatures=known&&batteryTemp!=null&&shell.control!=null;
         // Only finish a physical pause inherited from an earlier version on this boot.
         // New voltage crossings are handled by the protocol current controller.
         if(voltageResumeMv>0){
-            boolean needsCooling=temperatureControl&&(shouldPause(hot,target)||voltageNeedsCooling);
+            boolean needsCooling=shouldPause(hot,target)||voltageNeedsCooling;
             boolean recovered=voltageRecovered(now,voltageLimits,validTemperatures,hot,percentage,needsCooling);
             finishLegacyVoltagePause(recovered,needsCooling);
             return;
         }
-        if(temperatureControl&&shouldPause(hot,target)){
+        if(shouldPause(hot,pauseTarget)){
             setCurrent=0;
             currentControl.reset();
             try{AccelerationVotes.setThermalPause(true);}
@@ -737,7 +1041,7 @@ final class ChargingThermal {
             return;
         }
         boolean fiveVoltInput=inputMv>0&&inputMv<FIVE_VOLT_INPUT_LIMIT_MV;
-        if(temperatureControl&&!validTemperatures){
+        if(!validTemperatures){
             releaseOverride();
             boolean paused=AccelerationVotes.thermalPauseOwned();
             if(paused)AccelerationVotes.setThermalPause(true);
@@ -748,7 +1052,7 @@ final class ChargingThermal {
         }
         if(AccelerationVotes.thermalPauseOwned()){
             releaseOverride();
-            if(temperatureControl&&!canResume(validTemperatures,hot,target)){
+            if(!canResume(validTemperatures,hot,pauseTarget)){
                 setCurrent=0;
                 AccelerationVotes.setThermalPause(true);
                 currentControl.reset();
@@ -756,7 +1060,8 @@ final class ChargingThermal {
                 return;
             }
             AccelerationVotes.setThermalPause(false);
-            if(temperatureControl)currentControl.resumeThermal();
+            currentControl.resumeThermal();
+            if(advanced.enabled()){advanced.basic(chargeType);status="温度回落，等待协议复核";return;}
             if(reachedHandoff)return;
         }
 
@@ -785,7 +1090,7 @@ final class ChargingThermal {
         }
 
         if(current>0)releaseLegacyCurrent();
-        if(known&&(!temperatureControl||validTemperatures)&&highestCell!=null&&"0".equals(log.get("batt_full"))&&
+        if(known&&validTemperatures&&highestCell!=null&&"0".equals(log.get("batt_full"))&&
             OplusVotes.readSwitch(OplusVotes.CHARGING_ENABLE)){
             controlDirect(now,active,stage,handoff,log);
             if(setCurrent>0)targetCellMv=currentControl.activeLimits().targetMv;
@@ -799,7 +1104,7 @@ final class ChargingThermal {
     private boolean voltageRecovered(long now,VoltageLimits limits,boolean validTemperatures,int hot,double percentage,boolean needsCooling){
         boolean temperatureReady=!needsCooling||canResume(validTemperatures,hot,target);
         return voltageResumeAt>=0&&now>=voltageResumeAt&&
-            (!temperatureControl||validTemperatures&&temperatureReady&&!shouldPause(hot,target))&&
+            validTemperatures&&temperatureReady&&!shouldPause(hot,target)&&
             Core.validPercentage(percentage)&&highestCell!=null&&highestCell<=Math.min(voltageResumeMv,limits.baseTargetMv);
     }
 
@@ -826,18 +1131,19 @@ final class ChargingThermal {
         status=needsCooling?"电压和温控保护暂停充电":"电压保护暂停充电";
     }
 
-    private void handoffToSystem(String reason)throws IOException{
+    private void handoffToSystem(String reason,boolean bySoc)throws IOException{
         // Keep the original reason across polls and retries, until unplugged.
-        if(handoffReason==null)handoffReason=reason;
+        if(handoffReason==null){handoffReason=reason;handoffBySoc=bySoc;}
         releaseControl();
         currentControl.clearLimitedRise();
         status=handoffReason;
     }
 
-    private void resetConnection(){
+    private void resetConnection()throws IOException{
+        advanced.unplug();
         voltageCurve=null;
         acceleratedThisConnection=false;
-        handoffReason=null;
+        handoffReason=null;handoffBySoc=false;
         temperatureRegion.reset();
         currentControl.resetConnection();
     }
@@ -859,11 +1165,11 @@ final class ChargingThermal {
             return;
         }
         int configuredLimit=voltageGroup.maxCurrent(originalMaxCurrent,thirdPartyMaxCurrent);
-        int cells=readGauge(log);
+        int cells=gaugeRead?hardware.cells:readGauge(log);
         ChargingCurrentControl.Decision plan=currentControl.decide(now,target,configuredLimit,live.effective,forced,
-            voltageRestart,stage,batteryCurrent,temperatureControl,handoff,cells);
+            voltageRestart,stage,batteryCurrent,true,handoff,cells);
         if(plan.voltageHandoff){
-            handoffToSystem(plan.status+"，系统控流");
+            handoffToSystem(plan.status+"，系统控流",false);
             return;
         }
         setCurrent=plan.demand;
@@ -871,7 +1177,9 @@ final class ChargingThermal {
         if(!usbIssue.isEmpty())throw new IOException(usbIssue);
         forceLease.renew();
         currentOverride.apply(active,plan.output,forced&&plan.output==live.effective);
-        currentControl.applied(plan,SystemClock.elapsedRealtime());
+        ChargingCurrentControl.Adjustment adjustment=currentControl.applied(plan,SystemClock.elapsedRealtime());
+        events().applied(now,protocolType,false,plan.output,adjustment,false,highestCell,
+            batteryTemp==null?ChargeEvents.UNKNOWN:batteryTemp,shell.control==null?ChargeEvents.UNKNOWN:shell.control,"",0);
         acceleratedThisConnection=true;
         if(voltageRestart)rememberVoltageState(0,false);
         status=(stage==ChargingCurrentControl.Stage.HIGH_SOC?"快充后段 · ":"快充前段 · ")+plan.status;
@@ -886,8 +1194,13 @@ final class ChargingThermal {
         return live;
     }
 
+    boolean managesVooc(){
+        return enabled&&hardware!=null&&hardware.supports(OplusVotes.Node.VOOC_CURR);
+    }
+
     private void clearManualProtocolCurrents(){
         for(OplusVotes.Node node:ChargingCompatibility.PROTOCOLS){
+            if(node==OplusVotes.Node.VOOC_CURR&&!managesVooc())continue;
             if(currentOverride.ownsNode(node))continue;
             try{
                 Path active=node.directory.resolve("force_active");
@@ -901,6 +1214,11 @@ final class ChargingThermal {
     }
 
     void beforeManualOverride(OplusVotes.Node node)throws IOException{
+        if(advanced.owned()&&(node==OplusVotes.Node.PPS_CURR||node==OplusVotes.Node.UFCS_CURR||
+            node==OplusVotes.Node.VOOC_CURR||node==OplusVotes.Node.UFCS_DISABLE||node.chargingMode())){
+            releaseCurrents();
+            status="等待手动设置生效";setCurrent=-1;targetCellMv=null;
+        }
         if(currentOverride.ownsNode(node)){
             currentOverride.release();
         }
@@ -925,20 +1243,21 @@ final class ChargingThermal {
         if(type==null)return null;
         switch(type){
             case 8:return OplusVotes.Node.PPS_CURR;
+            case 14:return OplusVotes.Node.VOOC_CURR;
             case 15:return OplusVotes.Node.UFCS_CURR;
             default:return null;
         }
     }
 
-    private static double batteryPercentage(Map<String,String> log){
-        double level=BatteryService.num(log.get("ui_soc"));
+    static double controlSoc(Map<String,String> log){
+        double level=ChargingLog.controlSoc(log);
         return Core.validPercentage(level)?level:BatteryService.num(BatteryService.read(BatteryService.PS+"battery/capacity"));
     }
 
     private static EnumMap<OplusVotes.Node,AccelerationVotes.CurrentVotes> readVotes()throws IOException{
         EnumMap<OplusVotes.Node,AccelerationVotes.CurrentVotes> votes=new EnumMap<>(OplusVotes.Node.class);
         // Old BCC overrides could also affect VOOC. Keep checking all three on cleanup.
-        for(OplusVotes.Node node:EnumSet.of(OplusVotes.Node.PPS_CURR,OplusVotes.Node.UFCS_CURR,OplusVotes.Node.VOOC_CURR)){
+        for(OplusVotes.Node node:ChargingCompatibility.PROTOCOLS){
             AccelerationVotes.CurrentVotes view=AccelerationVotes.readCurrentVotes(node);
             if(view!=null)votes.put(node,view);
         }
@@ -979,6 +1298,12 @@ final class ChargingThermal {
     private void releaseCurrents()throws IOException{
         IOException failure=null;
         try{releaseOverride();}catch(IOException error){failure=error;}
+        finally{
+            if(advanced.owned())try{advanced.release();}
+            catch(IOException error){
+                if(failure==null)failure=error;else failure.addSuppressed(error);
+            }
+        }
         try{releaseLegacyCurrent();}catch(IOException error){
             if(failure==null)failure=error;else failure.addSuppressed(error);
         }
@@ -986,7 +1311,8 @@ final class ChargingThermal {
     }
 
     private void clearSessionState()throws IOException{
-        batteryTemp=shellTemp=highestCell=null;
+        batteryTemp=highestCell=null;
+        shell=ShellTemperature.Reading.EMPTY;
         setCurrent=-1;targetCellMv=null;batteryCurrent=Double.NaN;
         releaseControl();
         status="";
@@ -997,7 +1323,10 @@ final class ChargingThermal {
         unknownConnectionChecks=0;
         floatVoltage.reset();
         try{clearSessionState();}
-        finally{coolDown.restore();}
+        finally{
+            try{if(advanced.voltageProtected())advanced.disableProtection();}
+            finally{coolDown.restore();}
+        }
     }
 
     private void releaseControl()throws IOException{

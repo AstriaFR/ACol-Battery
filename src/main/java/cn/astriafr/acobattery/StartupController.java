@@ -122,7 +122,7 @@ final class StartupController {
         LinearLayout layout=new LinearLayout(app);initializationContent=layout;layout.setOrientation(LinearLayout.VERTICAL);layout.setGravity(Gravity.CENTER_VERTICAL);layout.setPadding(app.dp(28),app.dp(32),app.dp(28),app.dp(32));layout.setBackgroundColor(MainActivity.surface(dark));
         BrandWordmark wordmark=new BrandWordmark(app,dark,app.dp(190)/154f);
         layout.addView(wordmark,new LinearLayout.LayoutParams(-1,app.dp(40)));
-        TextView version=new TextView(app);try{version.setText(app.getPackageManager().getPackageInfo(app.getPackageName(),0).versionName+" · AstriaFR");}catch(Exception ignored){version.setText("3.2.2 · AstriaFR");}version.setTextColor(dark?Color.rgb(165,183,172):Color.rgb(96,113,133));version.setTextSize(13);layout.addView(version);
+        TextView version=new TextView(app);try{version.setText(app.getPackageManager().getPackageInfo(app.getPackageName(),0).versionName+" · AstriaFR");}catch(Exception ignored){version.setText("3.5 · AstriaFR");}version.setTextColor(dark?Color.rgb(165,183,172):Color.rgb(96,113,133));version.setTextSize(13);layout.addView(version);
         stage=new TextView(app);stage.setTextSize(20);stage.setMinLines(1);stage.setIncludeFontPadding(false);stage.setTypeface(null,Typeface.BOLD);stage.setTextColor(dark?Color.rgb(117,223,164):Color.rgb(7,130,103));stage.setPadding(0,app.dp(32),0,app.dp(12));layout.addView(stage);
         detail=new TextView(app);detail.setTextSize(14);detail.setIncludeFontPadding(false);detail.setMinLines(2);detail.setMinHeight(app.dp(48));detail.setGravity(Gravity.TOP);detail.setTextColor(dark?Color.rgb(165,183,172):Color.rgb(96,113,133));detail.setLineSpacing(app.dp(5),1);layout.addView(detail);
         progress=new ProgressBar(app,null,android.R.attr.progressBarStyleHorizontal);progress.setIndeterminate(true);LinearLayout.LayoutParams line=new LinearLayout.LayoutParams(-1,app.dp(4));line.topMargin=app.dp(24);layout.addView(progress,line);
@@ -346,24 +346,19 @@ final class StartupController {
     private void copyPayload(File file)throws IOException{
         try(InputStream in=app.getAssets().open("payload.zip");OutputStream out=new FileOutputStream(file)){byte[] b=new byte[8192];int n;while((n=in.read(b))>0)out.write(b,0,n);}
     }
-    private void recoverRuntime(RootSession session)throws Exception{
-        try{session.command(RuntimeSetup.recover(),10);}
-        catch(RootSession.CommandFailure failure){
-            // An older updater can leave a journal that its own recovery cannot complete.
-            try{
-                File extracted=java.nio.file.Files.createTempDirectory(app.getCacheDir().toPath(),"aco-recovery-").toFile();
-                File archive=new File(extracted,"payload.zip");
-                try{
-                    copyPayload(archive);
-                    RuntimePayload.extract(archive,extracted,assetText("payload.sha256"));
-                    File jar=new File(extracted,"bin/daemon.dex.jar");
-                    if(!jar.setReadOnly())throw new IOException("无法准备只读的后台恢复文件。");
-                    session.command(RuntimeSetup.recover(jar),10);
-                }finally{
-                    archive.delete();
-                    RuntimePayload.discard(extracted);
-                }
-            }catch(Exception retry){retry.addSuppressed(failure);throw retry;}
+    private void recoverRuntime(RootSession session,String version,String hash)throws Exception{
+        // A legacy journal can refer to a recorder older than the database it would reopen.
+        File extracted=java.nio.file.Files.createTempDirectory(app.getCacheDir().toPath(),"aco-recovery-").toFile();
+        File archive=new File(extracted,"payload.zip");
+        try{
+            copyPayload(archive);
+            RuntimePayload.extract(archive,extracted,version);
+            File jar=new File(extracted,RuntimePayload.DAEMON);
+            if(!jar.setReadOnly())throw new IOException("无法准备只读的后台恢复文件。");
+            session.command(RuntimeSetup.recover(jar,hash),10);
+        }finally{
+            archive.delete();
+            RuntimePayload.discard(extracted);
         }
     }
     String admin(String action){
@@ -398,11 +393,16 @@ final class StartupController {
                 catch(RootSession.CommandFailure failure){throw new InitFailure("系统缺少 app_process、cp、chmod 或 mv，无法部署独立后台。",failure.diagnostics);}
                 phase("准备独立运行环境","程序与记录保存在独立的 root 目录");
                 File archive=new File(app.getCacheDir(),"aco-payload.zip");String version=assetText("payload.sha256");
+                String hash=RuntimeSetup.daemonHash(app);
                 verifyOwner(root,true);
-                recoverRuntime(root);
                 root.command("/system/bin/rm -f "+BASE+"/cleanup.request",10);
-                String current=root.command("cat "+BASE+"/runtime.version 2>/dev/null || true",10);
-                boolean updating=!version.equals(current);
+                String state=root.command(RuntimeSetup.existingState(version,hash),10);
+                if("RECOVER".equals(state)){
+                    recoverRuntime(root,version,hash);
+                    state=root.command(RuntimeSetup.existingState(version,hash),10);
+                }
+                boolean updating="SETUP".equals(state);
+                if(!updating&&!"READY".equals(state))throw new IOException("后台更新尚未完成，请稍后重试。");
                 if(updating){
                     // Run the new updater so even old recorders are suspended without
                     // executing their old finish-and-auto-delete shutdown behavior.
@@ -412,22 +412,22 @@ final class StartupController {
                         String stagedDigest=RuntimePayload.extract(archive,extracted,version);
                         root.command(RuntimeSetup.stage(extracted),10);
                         checkProbe(RuntimeSetup.STAGE);
-                        phase("更新独立后台","新环境已检查，正在切换运行文件；失败时恢复原环境");
+                        phase("更新独立后台","新环境已检查，正在切换运行文件");
                         updateAttempted=true;
                         root.command(RuntimeSetup.install(version,stagedDigest),10);
-                    }finally{RuntimePayload.discard(extracted);}
+                        root.command(RuntimeSetup.matchesJar(RUNTIME+"/"+RuntimePayload.DAEMON,hash)
+                            +" || { echo '后台程序校验失败，已停止连接。'; exit 1; }",10);
+                    }finally{archive.delete();RuntimePayload.discard(extracted);}
                 }
                 if(app.destroyed)return;
                 if(!updating){checkProbe(RUNTIME);}
                 phase("连接记录服务","确认后台运行状态并建立前台连接");
-                if(!updating)root.command("if [ ! -f "+BASE+"/update.transaction ]; then /system/bin/rm -f "+BASE+"/update.pending; fi",10);
                 JSONObject startupStatus=connectRoot(text->phase("连接记录服务",text),updating);
                 RootSession session=root;
                 if(session!=null&&!app.destroyed)session.installBootEntry(startupStatus);
                 java.util.List<StartupFeedback.Notice> notices=StartupFeedback.notices(probeReport,startupStatus);
                 String report=notices.isEmpty()?"":archiveDowngrade(probeReport,startupStatus);
                 app.getSharedPreferences("startup",Context.MODE_PRIVATE).edit().putBoolean("initialized",true).putInt("androidSdk",Build.VERSION.SDK_INT).commit();
-                archive.delete();
                 phase("初始化完成","正在打开电池记录");
                 app.runOnUiThread(()->{
                     if(app.destroyed)return;
@@ -440,8 +440,7 @@ final class StartupController {
                 if(app.clearingData||app.transferringData)return;
                 if(updateAttempted&&!app.destroyed)try(RootSession recovery=new RootSession()){
                     verifyOwner(recovery,false);
-                    recoverRuntime(recovery);
-                    recovery.command("if [ -f "+BASE+"/initialized ] && [ -f "+RUNTIME+"/bin/daemon.dex.jar ]; then "+admin("ensure")+"; fi",10);
+                    recoverRuntime(recovery,assetText("payload.sha256"),RuntimeSetup.daemonHash(app));
                 }catch(Exception recovery){e.addSuppressed(recovery);}
                 fail(currentPhase,e);
             }
@@ -466,14 +465,10 @@ final class StartupController {
                 if(app.destroyed)return;
                 String version=assetText("payload.sha256");
                 String state;
-                try{state=session.command(RuntimeSetup.existingPreflight(app,version),10);}
+                try{state=session.command(RuntimeSetup.existingPreflight(app,version,RuntimeSetup.daemonHash(app)),10);}
                 catch(RootSession.CommandFailure failure){throw ownerFailure(failure);}
                 if(state.equals("NOT_ROOT"))throw new IOException("未获得 root 权限。");
-                if(state.equals("RECOVER")){
-                    recoverRuntime(session);
-                    state=session.command(RuntimeSetup.existingState(version),10);
-                }
-                if(state.equals("SETUP")){
+                if(state.equals("SETUP")||state.equals("RECOVER")){
                     app.runOnUiThread(()->{if(app.destroyed||root!=session)return;app.browser.destroy();showInitialization();initialize(session);});return;
                 }
                 if(!state.equals("READY"))throw new IOException("无法确认后台运行环境，请重试连接。");

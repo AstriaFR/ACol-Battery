@@ -12,6 +12,10 @@ final class RecordTrack {
     long fastStatsNext = Long.MAX_VALUE;
     Core.Reading previous;
     String chargingProtocol;
+    boolean floating;
+    final ChargeEvents.ProtocolFull protocolFull = new ChargeEvents.ProtocolFull();
+    final ChargeWarmEvents warmEvents = new ChargeWarmEvents();
+    final ChargeAnomalies anomalies = new ChargeAnomalies();
     int chargingPowerMw;
     String liveProtocol;
     int livePowerMw;
@@ -64,11 +68,11 @@ final class RecordTrack {
     }
 
     boolean sampleDue(boolean screenBoundary, long now) {
-        return awaitingFirstDischarge() ? now >= sampleDeadline() : screenBoundary || now >= sampling.next;
+        return awaitingFirstDischarge() ? now >= sampleDeadline() : screenBoundary || now >= sampleDeadline();
     }
 
     long sampleDeadline() {
-        if (!awaitingFirstDischarge()) return sampling.next;
+        if (!awaitingFirstDischarge()) return Math.min(sampling.next,fullGate.deadline());
         return firstSampleRetry.hourly() ? firstSampleRetry.deadline(sampling.interactive) : firstDischargeAt;
     }
 
@@ -99,6 +103,10 @@ final class RecordTrack {
     }
 
     void resetProtocol() {
+        floating = false;
+        protocolFull.clear();
+        warmEvents.clear();
+        anomalies.clear();
         chargingProtocol = null;
         chargingPowerMw = 0;
         liveProtocol = null;
@@ -111,12 +119,29 @@ final class RecordTrack {
     }
 
     void sampleHandshake(Core.Reading r,ChargingHandshake reader) {
-        if (r.chargingType <= 0 || !r.onlineKnown || !r.online || r.chargingProtocol == null) return;
+        if (game || !r.onlineKnown || !r.online) return;
+        WirelessCharging.Link link=reader.wls.recordLink(r.wiredOffline);
+        r.transientProtocol=link!=null&&!link.receiving();
+        if (link!=null) {
+            r.chargingProtocol=link.protocol;
+            if (r.transientProtocol) {
+                r.chargingPowerMw=0;
+                return;
+            }
+        } else if (r.chargingType <= 0 || r.chargingProtocol == null) {
+            // The receiver can drop out before USB has negotiated its first protocol.
+            if (r.chargingProtocol == null && liveProtocol != null) {
+                r.transientProtocol=true;
+                r.chargingProtocol="—";
+                r.chargingPowerMw=0;
+            }
+            return;
+        }
         if (r.elapsed < nextHandshakeAt && r.chargingProtocol.equals(liveProtocol)) {
             r.chargingPowerMw = -1; // No probe due for this protocol.
             return;
         }
-        r.chargingPowerMw = reader.recordPower(r.chargingType, r.wiredVbusMv);
+        r.chargingPowerMw = link!=null ? reader.wls.tierMw() : reader.recordPower(r.chargingType, r.wiredVbusMv);
         nextHandshakeAt = r.elapsed + summaryInterval(session < 0 ? 0 : r.elapsed - startElapsed);
     }
 
@@ -125,6 +150,11 @@ final class RecordTrack {
         if (r.chargingPowerMw < 0) return false;
         liveProtocol = r.chargingProtocol;
         livePowerMw = r.chargingPowerMw;
+        if (r.transientProtocol) return false;
+        if (livePowerMw == chargingPowerMw) {
+            if (WirelessCharging.moreSpecific(liveProtocol,chargingProtocol)) return true;
+            if (WirelessCharging.moreSpecific(chargingProtocol,liveProtocol)) return false;
+        }
         if (chargingPowerMw > 0) return livePowerMw > chargingPowerMw;
         return livePowerMw > 0 || !liveProtocol.equals(chargingProtocol);
     }

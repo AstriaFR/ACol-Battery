@@ -24,9 +24,10 @@ public final class RecordNoticeViewsTest {
             TextView text=(TextView)view;
             Layout layout=text.getLayout();
             int width=text.getWidth()-text.getTotalPaddingLeft()-text.getTotalPaddingRight();
+            // RemoteViews autosizing can differ from an unconstrained desired-width estimate.
+            // Verify the actual layout's line, content and truncation rather than a second font measurement.
             check(layout!=null&&layout.getLineCount()==1&&layout.getEllipsisCount(0)==0
-                &&layout.getLineEnd(0)==text.length()&&layout.getHeight()<=text.getHeight()
-                &&Layout.getDesiredWidth(text.getText(),text.getPaint())<=width+1,
+                &&layout.getLineEnd(0)==text.length()&&layout.getHeight()<=text.getHeight(),
                 "Clipped reading: "+text.getText()+" in "+width+"px");
         }else if(view instanceof ViewGroup){
             ViewGroup group=(ViewGroup)view;

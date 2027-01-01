@@ -33,14 +33,52 @@ public final class DaemonBridgeTest {
         check(!ChargingThermal.startIssue(offline,log).isEmpty());
         log.put("wired_online","0");log.put("prop_status","1");
         check(!ChargingThermal.startIssue(offline,log).isEmpty());
-        for(int target=360;target<=480;target++)
-            check(ChargingThermal.validTarget(target)==(target>=400&&target<=470&&target%10==0));
-        for(int target=370;target<400;target+=10)check(ChargingThermal.restoreTarget(target)==400);
+        for(int target=360;target<=480;target++){
+            boolean basic=target>=380&&target<=450&&target%10==0;
+            boolean advanced=target>=400&&target<=470&&target%10==0;
+            check(ChargingThermal.validTarget(target)==basic);
+            check(ChargingThermal.parseAdvancedTarget(String.valueOf(target))==(advanced?target:-1));
+            if(basic||advanced)check(ChargingThermal.resumeTarget(String.valueOf(target),0)==target);
+            if(basic)check(ChargingThermal.restoreTarget(target)==target);
+            if(advanced)check(ChargingThermal.restoreAdvancedTarget(target)==target);
+        }
+        AdvancedChargeSettings pro=AdvancedChargeSettings.restore("");
+        check(!pro.configured()&&pro.target==450&&pro.shell==345&&pro.original==9000&&pro.thirdParty==6000);
+        check(ChargingThermal.DEFAULT_ORIGINAL_MAX_CURRENT==8000&&ChargingThermal.DEFAULT_THIRD_PARTY_MAX_CURRENT==5000);
+        AdvancedChargeSettings legacy=AdvancedChargeSettings.restore("470");
+        check(legacy.target==470&&legacy.original==9000&&legacy.thirdParty==6000);
+        AdvancedChargeSettings saved=AdvancedChargeSettings.restore("v2:450:360:8000:5000");
+        check(saved.shell==360&&saved.original==8000&&saved.thirdParty==5000&&saved.configured());
+        pro=pro.change("advancedShellTarget","320",false).change("advancedOriginalMaxCurrent","8300",true)
+            .change("advancedThirdPartyMaxCurrent","4400",true);
+        for(int t=400;t<=470;t+=10){
+            pro=pro.change("advancedTarget",Integer.toString(t),false);
+            int floor=t==470?340:t==460?330:320;
+            check(pro.shell==floor&&pro.minShell()==floor);
+            try{pro.change("advancedShellTarget",Integer.toString(floor-1),false);throw new AssertionError();}
+            catch(IOException expected){}
+            pro=AdvancedChargeSettings.restore(pro.encode());
+            check(pro.target==t&&pro.shell==floor&&pro.original==8300&&pro.thirdParty==4400&&pro.configured());
+        }
+        check(AdvancedChargeSettings.restore("v2:470:321:8000:5000").shell==340);
+        try{pro.change("advancedTarget","460",true);throw new AssertionError();}
+        catch(IOException expected){}
+        check(pro.change("advancedTarget","450",false).change("advancedShellTarget","320",false).shell==320);
+        check(ChargingThermal.restoreTarget(370)==380);
         check(ChargingThermal.restoreTarget(405)==400);
-        check(ChargingThermal.restoreTarget(470)==470);
+        check(ChargingThermal.restoreTarget(470)==450);
         check(ChargingThermal.restoreTarget(null)==420);
         check(ChargingThermal.restoreTarget(480)==420);
-        check(ChargingThermal.restoreTarget(430)==430);
+        check(ChargingThermal.restoreAdvancedTarget(null)==450);
+        check(ChargingThermal.restoreAdvancedTarget(400)==400);
+        check(ChargingThermal.restoreAdvancedTarget(410)==410);
+        check(ChargingThermal.restoreAdvancedTarget(480)==450);
+        check(ChargingThermal.resumeTarget("400",450)==400);
+        check(ChargingThermal.resumeTarget("470",410)==470);
+        check(ChargingThermal.resumeTarget("",410)==410);
+        check(ChargingThermal.resumeTarget("broken",410)==410);
+        check(!ChargingCurrentControl.canResume(true,430,ChargingThermal.resumeTarget("400",450)));
+        check(ChargingCurrentControl.canResume(true,430,ChargingThermal.resumeTarget("450",400)));
         check(ChargingCurrentControl.Stage.fromPercentage(74.99,ChargingThermal.HIGH_SOC_PERCENT)==ChargingCurrentControl.Stage.PRIMARY);
         check(ChargingCurrentControl.Stage.fromPercentage(75,ChargingThermal.HIGH_SOC_PERCENT)==ChargingCurrentControl.Stage.HIGH_SOC);
         check(ChargingCurrentControl.Stage.fromPercentage(80,ChargingThermal.HIGH_SOC_PERCENT)==ChargingCurrentControl.Stage.HIGH_SOC);
@@ -89,6 +127,11 @@ public final class DaemonBridgeTest {
         check(Admin.ready(startup));
         check(!Admin.ready(startup.put("recorderReady",false)));
         check(Admin.ready(startup.put("recorderReady",true)));
+        String hash="a".repeat(64);
+        check(!Admin.sameRecorder(startup,hash));
+        check(!Admin.sameRecorder(startup.put("daemonSha256",hash).put("schemaVersion",RecordStore.SCHEMA_VERSION-1),hash));
+        check(Admin.sameRecorder(startup.put("schemaVersion",RecordStore.SCHEMA_VERSION),hash));
+        check(!Admin.sameRecorder(startup,"b".repeat(64)));
         String client=AppBridge.ROOT+"bin/curve-client ";
         String settings="set_settings 5 30 560 1 300 450 50 60 2 120 ";
         String thermal="set_charge_thermal 1 430 8000 5000 ";
@@ -101,12 +144,23 @@ public final class DaemonBridgeTest {
             "set_monitor_burn_in_shift 0","set_monitor_burn_in_shift 1",
             "set_oplus_vote GAUGE_TERM_VOLTAGE 3000","set_oplus_vote GAUGE_SHUTDOWN_VOLTAGE stock",
             "set_oplus_vote WIRED_FCC 4400","set_oplus_vote WIRED_ICL 2200",
+            "set_oplus_vote WLS_FCC 1000","set_oplus_vote WLS_NOR_ICL stock","set_oplus_vote WLS_NOR_FCC 1800",
+            "charge_events 42 0","charge_events 42 1",
             "set_wireless rx 1","set_wireless rx 0","set_wireless quiet 1","set_wireless quiet 0",
-            "set_charge_thermal temperature 0","set_charge_thermal 1","set_charge_thermal 0",
+            "set_charge_thermal 1 380","set_charge_thermal 1 450","set_charge_thermal advancedTarget 450",
+            "set_charge_thermal advancedTarget 400","set_charge_thermal advancedTarget 470","set_charge_thermal 1","set_charge_thermal 0",
             "set_charge_thermal stable 1","set_charge_thermal stable 0",
+            "set_charge_thermal advancedShellTarget 320","set_charge_thermal advancedShellTarget 370",
+            "set_charge_thermal advancedOriginalMaxCurrent 3000","set_charge_thermal advancedOriginalMaxCurrent 12000",
+            "set_charge_thermal advancedOriginalMaxCurrent 12100","set_charge_thermal advancedOriginalMaxCurrent 15000",
+            "set_charge_thermal advancedThirdPartyMaxCurrent 7000",
+            "set_charge_thermal reset advancedOriginalMaxCurrent","set_charge_thermal reset advancedThirdPartyMaxCurrent",
             "set_charge_thermal reset originalMaxCurrent","set_charge_thermal reset thirdPartyMaxCurrent",
             "set_charge_thermal reset originalVoltage","set_charge_thermal reset thirdPartyVoltage",
             "set_charge_thermal 1 420 8500",thermal+"4570 4500",thermal+"keep 4400",
+            "set_charge_thermal shell 1","set_charge_thermal shell 0",
+            "set_charge_thermal shellTarget 320","set_charge_thermal shellTarget 347","set_charge_thermal shellTarget 370",
+            "set_oplus_vote VOOC_CURR 5000","set_oplus_vote VOOC_CURR stock",
             "oplus_votes","oplus_votes 1","set_reserve_soc 0","set_reserve_soc 1","set_reserve_soc 5","set_reserve_soc stock","pd20w","set_pd20w 1"
         }){
             String[] actual=AppBridge.parse(client+command);
@@ -114,6 +168,7 @@ public final class DaemonBridgeTest {
                 throw new AssertionError(command+" routed as "+Arrays.toString(actual));
         }
         for(String invalid:new String[]{
+            "charge_events","charge_events 0 0","charge_events 1","charge_events 1 -1","charge_events 1 1 2",
             "app_labels","app_labels cn.example.a ../b","app_labels cn.example.a@999",
             "app_labels "+String.join(" ",java.util.Collections.nCopies(17,"a")),
             "app_icon","app_icon cn.example.a@999","app_icon __other__","app_icon com.app 10",
@@ -126,9 +181,18 @@ public final class DaemonBridgeTest {
             "set_reserve_soc","set_reserve_soc 6","set_reserve_soc 1,1","set_reserve_soc 1 1",
             "set_oplus_vote TARGET_TERM_VOLTAGE 3000","oplus_votes 2",
             "set_wireless tx 1","set_wireless rx 2","set_wireless quiet -1","set_wireless rx","set_wireless rx 0 1",
-            "set_oplus_vote WLS_FCC 1000","set_oplus_vote WLS_NOR_ICL stock",
-            "set_oplus_vote VOOC_CURR 5000","set_oplus_vote VOOC_CURR stock",
-            "set_charge_thermal temperature 2",thermal+"keep",thermal+"4500 keep",
+            "set_oplus_vote WLS_RX_DISABLE 1","set_oplus_vote WLS_FASTCHG_DISABLE stock",
+            "set_charge_thermal shell 2","set_charge_thermal shell","set_charge_thermal shell 1 0",
+            "set_charge_thermal shellTarget 319","set_charge_thermal shellTarget 371","set_charge_thermal shellTarget 35.5",
+            "set_charge_thermal shellTarget","set_charge_thermal shellTarget 360 1",
+            "set_charge_thermal temperature 0","set_charge_thermal temperature 1","set_charge_thermal temperature 2",
+            "set_charge_thermal 1 370","set_charge_thermal 1 460","set_charge_thermal 1 425",
+            "set_charge_thermal advancedShellTarget 319","set_charge_thermal advancedShellTarget 371",
+            "set_charge_thermal advancedShell 0","set_charge_thermal advancedOriginalMaxCurrent 2900",
+            "set_charge_thermal advancedOriginalMaxCurrent 14950","set_charge_thermal advancedOriginalMaxCurrent 15100",
+            "set_charge_thermal advancedThirdPartyMaxCurrent 7100","set_charge_thermal advancedThirdPartyMaxCurrent 3050",
+            "set_charge_thermal advancedTarget 390","set_charge_thermal advancedTarget 480",
+            "set_charge_thermal advancedTarget 425","set_charge_thermal advancedTarget 420 1",thermal+"keep",thermal+"4500 keep",
             "set_charge_thermal stable 2","set_charge_thermal stable","set_charge_thermal stable 1 0",
             "set_charge_thermal reset target","set_charge_thermal reset","set_charge_thermal reset originalVoltage 4500",
             "set_charge_thermal","set_charge_thermal 2","set_charge_thermal 1 8500",
@@ -249,20 +313,23 @@ public final class DaemonBridgeTest {
         check(normal.session==10&&normal.previous==normalPrevious&&main.preferredSession()==10);
     }
 
-    static void retiredVoocSetting()throws Exception{
+    static void voocSetting()throws Exception{
         JSONObject votes=new JSONObject().put("VOOC_CURR",5000).put("WIRED_FCC",4400).put("WIRED_ICL",2200);
+        votes.put("WLS_NOR_ICL",1100).put("WLS_NOR_FCC",1500).put("WLS_FCC",2300).put("FV_MIN",4520);
         JSONObject state=new JSONObject().put("enabled",false).put("votes",votes);
         for(boolean retry:new boolean[]{false,true}){
             if(retry){
                 votes.remove("VOOC_CURR");
-                state.put("upgradePending",new org.json.JSONArray().put("VOOC_CURR"));
+                state.put("upgradePending",new org.json.JSONArray().put("VOOC_CURR").put("FV_MIN"));
             }
             AdvancedRestore restore=new AdvancedRestore(null,"boot",null,null,null,state.toString(),()->{});
-            Field pending=AdvancedRestore.class.getDeclaredField("upgradePending");
             Field targets=AdvancedRestore.class.getDeclaredField("targets");
-            pending.setAccessible(true);targets.setAccessible(true);
-            check(java.util.EnumSet.of(Node.VOOC_CURR).equals(pending.get(restore)));
-            check(((EnumMap<?,?>)targets.get(restore)).keySet().equals(java.util.EnumSet.of(Node.WIRED_FCC,Node.WIRED_ICL)));
+            targets.setAccessible(true);
+            java.util.EnumSet<Node> expected=java.util.EnumSet.of(
+                Node.WIRED_FCC,Node.WIRED_ICL,Node.WLS_NOR_ICL,Node.WLS_NOR_FCC,Node.WLS_FCC,Node.FV_MIN);
+            if(!retry)expected.add(Node.VOOC_CURR);
+            check(((EnumMap<?,?>)targets.get(restore)).keySet().equals(expected));
+            restore.close();
         }
     }
 
@@ -282,13 +349,14 @@ public final class DaemonBridgeTest {
                 writes++;
                 if(failRestore&&node==Node.WIRED_FCC&&value.matches(battery))throw new IOException("restore failed");
                 values.put(node,value);
-                if(failApply&&node==Node.WIRED_FCC&&value.value==4400)throw new IOException("readback failed");
+                if(failApply&&node==Node.WIRED_FCC&&value.value==4500)throw new IOException("readback failed");
             }
         }
         Driver driver=new Driver();
         try{
             boolean[] parent={false},off={false};
-            java.util.function.Supplier<Pd20W> load=()->new Pd20W(path.toFile(),"boot-a",driver,()->parent[0],value->off[0]=value);
+            int[] confirmed={2};
+            java.util.function.Supplier<Pd20W> load=()->new Pd20W(path.toFile(),"boot-a",driver,()->parent[0],()->confirmed[0],value->off[0]=value);
             Pd20W preset=load.get();
             check(!preset.snapshot(1).getBoolean("available"));
             try{preset.enable(1);throw new AssertionError("Independent enable accepted");}catch(IOException expected){}
@@ -307,13 +375,14 @@ public final class DaemonBridgeTest {
             restarted.retry(1000,true);
             check(!restarted.ownsWiredVotes()&&driver.values.get(Node.WIRED_FCC).matches(battery));
             restarted.sync(1,false);
-            check(restarted.snapshot(1).getBoolean("enabled")&&driver.values.get(Node.WIRED_FCC).matches(new ForceState(true,4400)));
+            check(restarted.snapshot(1).getBoolean("enabled")&&driver.values.get(Node.WIRED_FCC).matches(new ForceState(true,4500)));
+            check(driver.values.get(Node.WIRED_ICL).matches(new ForceState(true,2500)));
             check(restarted.deadline(true)==Long.MAX_VALUE);
             restarted.changeCurrent(Node.WIRED_ICL,1900);
             restarted.changeCurrent(Node.WIRED_FCC,4100);
             check(restarted.snapshot(1).getBoolean("enabled")&&driver.values.get(Node.WIRED_FCC).matches(new ForceState(true,4100)));
             driver.failApply=true;
-            try{restarted.changeCurrent(Node.WIRED_FCC,4400);throw new AssertionError("Failed readback accepted");}catch(IOException expected){}
+            try{restarted.changeCurrent(Node.WIRED_FCC,4500);throw new AssertionError("Failed readback accepted");}catch(IOException expected){}
             driver.failApply=false;
             check(restarted.snapshot(1).getBoolean("enabled")&&driver.values.get(Node.WIRED_FCC).matches(new ForceState(true,4100)));
             try{restarted.changeCurrent(Node.WIRED_FCC,6001);throw new AssertionError("Out-of-range current accepted");}catch(IOException expected){}
@@ -347,20 +416,17 @@ public final class DaemonBridgeTest {
             restarted=load.get();
             restarted.sync(2,false);
             check(restarted.active()&&driver.writes==writes+3&&restarted.deadline(true)==Long.MAX_VALUE);
-            // A competing vote on either side prevents automatic repair of the other.
+            // A running session restores both missing and replaced votes on restart.
             ForceState external=new ForceState(true,1550);
             driver.values.put(Node.WIRED_ICL,input);
             driver.values.put(Node.WIRED_FCC,external);
             restarted=load.get();
             restarted.sync(2,false);
-            check(off[0]&&!restarted.ownsWiredVotes()&&!restarted.snapshot(2).getBoolean("enabled"));
-            check(driver.writes==writes+3&&driver.values.get(Node.WIRED_FCC).matches(external));
-            restarted.enable(2);
+            check(!off[0]&&restarted.active()&&driver.writes==writes+5);
             driver.values.put(Node.WIRED_ICL,external);
             restarted=load.get();
             restarted.sync(2,false);
-            check(!restarted.active()&&!driver.values.get(Node.WIRED_FCC).active&&driver.values.get(Node.WIRED_ICL).matches(external));
-            restarted.enable(2);
+            check(restarted.active()&&driver.writes==writes+6);
             driver.missing=true;
             check(!restarted.snapshot(2).getBoolean("enabled")&&!restarted.active());
             driver.missing=false;
@@ -368,13 +434,13 @@ public final class DaemonBridgeTest {
             // A readback failure on the second repair must release the entire partial pair.
             restarted.disable();
             restarted.enable(1);
-            restarted.changeCurrent(Node.WIRED_FCC,4400);
+            restarted.changeCurrent(Node.WIRED_FCC,4500);
             driver.values.put(Node.WIRED_ICL,input);
             driver.values.put(Node.WIRED_FCC,input);
             driver.failApply=true;
             restarted=load.get();
             restarted.sync(1,false);
-            // The mock also fails readback on release (same 4400 value, now inactive).
+            // The mock also fails readback on release (same 4500 value, now inactive).
             check(off[0]&&restarted.ownsWiredVotes()&&!restarted.snapshot(1).getBoolean("enabled"));
             check(!driver.values.get(Node.WIRED_ICL).active&&!driver.values.get(Node.WIRED_FCC).active);
             driver.failApply=false;
@@ -391,11 +457,11 @@ public final class DaemonBridgeTest {
             try{reset.reset();}finally{reset.close();}
             check(!Files.exists(path.resolve("pd20w.currents"))&&!restarted.ownsWiredVotes());
             restarted.enable(1);
-            check(driver.values.get(Node.WIRED_FCC).value==4400&&driver.values.get(Node.WIRED_ICL).value==2200);
+            check(driver.values.get(Node.WIRED_FCC).value==4500&&driver.values.get(Node.WIRED_ICL).value==2500);
             restarted.disable();
             restarted=load.get();
             restarted.enable(2);
-            check(driver.values.get(Node.WIRED_FCC).value==2200&&driver.values.get(Node.WIRED_ICL).value==2200);
+            check(driver.values.get(Node.WIRED_FCC).value==2200&&driver.values.get(Node.WIRED_ICL).value==2500);
             driver.missing=true;
             try{restarted.disable();throw new AssertionError("missing vote released");}catch(IOException expected){}
             for(int i=0;i<5;i++){
@@ -429,11 +495,75 @@ public final class DaemonBridgeTest {
                         int baseline=driver.writes;
                         restarted=load.get();
                         restarted.sync(2,off[0]);
-                        check(off[0]&&!restarted.ownsWiredVotes()&&driver.writes==baseline);
-                        check(driver.values.get(changed).matches(external));
-                        check(!driver.values.get(changed==Node.WIRED_ICL?Node.WIRED_FCC:Node.WIRED_ICL).active);
+                        check(!off[0]&&restarted.active()&&driver.writes==baseline+2);
+                        check(driver.values.get(changed).matches(new ForceState(true,changed==Node.WIRED_ICL?2500:2200)));
                     }
                 }
+            }
+            restarted.disable();
+            // The acceleration session alone keeps the normal restore scheduler alive.
+            java.util.concurrent.atomic.AtomicLong now=new java.util.concurrent.atomic.AtomicLong(1000);
+            java.util.concurrent.atomic.AtomicReference<String> saved=new java.util.concurrent.atomic.AtomicReference<>("");
+            try(Closer holder=new Closer(new AdvancedRestore(saved::set,now::get,path.resolve("reserve"),()->null,
+                    "boot-a",null,null,restarted,"",()->{}))){
+                AdvancedRestore r=holder.restore;
+                r.syncOrdinaryAcceleration(2,true,true);
+                check(!r.watchesPower()&&!restarted.ownsWiredVotes());
+                r.syncOrdinaryAcceleration(2,false,true);
+                check(r.wakeDeadline()==now.get()+20_000);
+                driver.values.put(Node.WIRED_ICL,external);
+                now.set(r.wakeDeadline());r.check(()->false);
+                check(restarted.active()&&r.wakeDeadline()==Long.MAX_VALUE);
+                r.apply(Node.WIRED_ICL,1850);
+                r.apply(Node.WIRED_FCC,2000);
+                check(r.watchesPower()&&r.hasTargets()&&new JSONObject(saved.get()).getJSONObject("votes").length()==0);
+                r.observePower(false,now.get());
+                r.observePower(true,now.get());
+                check(r.wakeDeadline()==now.get()+10_000);
+                writes=driver.writes;
+                driver.values.put(Node.WIRED_FCC,input);
+                now.addAndGet(9999);r.check(()->false);
+                check(!restarted.snapshot(2).getBoolean("enabled")&&driver.writes==writes);
+                now.incrementAndGet();r.check(()->false);
+                check(restarted.active()&&driver.writes==writes+1&&driver.values.get(Node.WIRED_FCC).value==2000);
+                driver.values.put(Node.WIRED_ICL,external);
+                driver.values.put(Node.WIRED_FCC,external);
+                now.addAndGet(RetryGate.HOUR);r.check(()->false);
+                check(driver.writes==writes+1&&r.wakeDeadline()==Long.MAX_VALUE);
+                r.screen(true);r.check(()->false);
+                check(driver.writes==writes+3&&restarted.active()&&driver.values.get(Node.WIRED_ICL).value==1850);
+                now.set(r.deadline());r.check(()->false);
+                check(driver.writes==writes+3);
+                r.setEnabled(false);
+                driver.values.put(Node.WIRED_ICL,input);
+                r.observePower(false,now.get());now.addAndGet(RetryGate.HOUR);r.check(()->false);
+                check(driver.writes==writes+3&&!r.watchesPower());
+                r.setEnabled(true);
+                r.observePower(true,now.get());r.observePower(false,now.get());
+                now.set(r.wakeDeadline());r.check(()->false);
+                check(restarted.active()&&driver.writes==writes+4);
+                r.observePower(true,now.get());
+                r.setOrdinaryAcceleration(2,false);
+                check(off[0]&&!r.watchesPower()&&r.deadline()==Long.MAX_VALUE);
+                writes=driver.writes;
+                now.addAndGet(RetryGate.HOUR);r.check(()->false);
+                check(driver.writes==writes&&!restarted.ownsWiredVotes());
+                r.setOrdinaryAcceleration(2,true);
+                driver.values.put(Node.WIRED_ICL,input);
+                confirmed[0]=1;
+                now.set(r.deadline());r.check(()->false);
+                check(off[0]&&!r.watchesPower()&&!driver.values.get(Node.WIRED_ICL).active&&!driver.values.get(Node.WIRED_FCC).active);
+                r.setOrdinaryAcceleration(1,true);
+                driver.values.put(Node.WIRED_ICL,input);
+                driver.values.put(Node.WIRED_FCC,external);
+                driver.failApply=true;
+                now.set(r.deadline());r.check(()->false);
+                check(off[0]&&!r.watchesPower()&&restarted.ownsWiredVotes());
+                check(!driver.values.get(Node.WIRED_ICL).active&&!driver.values.get(Node.WIRED_FCC).active);
+                driver.failApply=false;
+                restarted.retry(now.get(),true);
+                check(!restarted.ownsWiredVotes());
+                confirmed[0]=2;
             }
             restarted.enable(2);
             parent[0]=false;
@@ -872,7 +1002,9 @@ public final class DaemonBridgeTest {
         Path node=root.resolve("reserve"),dt=root.resolve("oplus,reserve_dis_soc");
         java.util.concurrent.atomic.AtomicReference<String> state=new java.util.concurrent.atomic.AtomicReference<>("");
         JSONObject legacy=new JSONObject().put("boot","boot-a").put("appVersionCode",1)
-            .put("reserveSoc",1).put("reserveSocOriginal",3).put("enabled",false);
+            .put("reserveSoc",1).put("reserveSocOriginal",3).put("enabled",false)
+            .put("votes",new JSONObject().put("FV_MIN",4520))
+            .put("upgradePending",new org.json.JSONArray().put("FV_MIN"));
         try{
             Files.write(dt,new byte[]{0,0,0,0});
             check(ReserveSoc.stockValue(true,null,root)==0&&ReserveSoc.stock(null,root)==null);
@@ -881,7 +1013,9 @@ public final class DaemonBridgeTest {
             // A temporarily missing proc node must not consume the one-time migration.
             try(Closer a=new Closer(new AdvancedRestore(state::set,()->100L,node,()->4,"boot-a",null,null,null,legacy.toString(),()->{}))){
                 a.restore.restoreUpgradeDefaults(2,true);
-                check(new JSONObject(state.get()).has("legacyReserveSecond"));
+                JSONObject migrated=new JSONObject(state.get());
+                check(migrated.has("legacyReserveSecond"));
+                check(migrated.getJSONObject("votes").getInt("FV_MIN")==4520&&!migrated.has("upgradePending"));
             }
             Files.writeString(node,"2,1");
             try(Closer a=new Closer(new AdvancedRestore(state::set,()->100L,node,()->4,"boot-a",null,null,null,state.get(),()->{}))){
@@ -931,7 +1065,7 @@ public final class DaemonBridgeTest {
         accelerationConfiguration();
         bridgeRouting();
         parallelRecording();
-        retiredVoocSetting();
+        voocSetting();
         pd20w();
         System.out.println("DaemonBridge: shutdown, command routing, record isolation and ordinary acceleration passed");
     }

@@ -76,7 +76,7 @@ final class ChargingFloatVoltage {
                 int[] inc=cells(directory,"hw-fv-inc-mv");
                 if(inc.length==fv.length&&inc[normal]>=0){
                     long mv=(long)base+inc[normal];
-                    if(mv<=4800)return (int)mv;
+                    if(mv<=4800)return (int)Math.min(4800L,mv+2);
                 }
             }catch(IOException|SecurityException unavailable){/* Use the factory FV with the fallback increment. */}
             return base+15;

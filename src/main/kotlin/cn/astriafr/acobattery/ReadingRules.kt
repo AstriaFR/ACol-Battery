@@ -1,9 +1,27 @@
 package cn.astriafr.acobattery
 
 import java.time.LocalDate
+import java.util.Locale
 import kotlin.math.*
 
 internal object ReadingRules {
+    data class GaugeSoc(val percent:Double,val label:String)
+    fun batterySoc(rm:Double,battFcc:Double,gaugeSoc:Int):GaugeSoc?=when{
+        battFcc.isFinite()&&battFcc>0&&rm in 0.0..battFcc -> {
+            val percent=rm*100/battFcc
+            GaugeSoc(percent,String.format(Locale.US,"%.1f%%",percent))
+        }
+        gaugeSoc in 0..100 -> GaugeSoc(gaugeSoc.toDouble(),"$gaugeSoc%")
+        else -> null
+    }
+    fun validFccEstimate(mah:Double,error:Double)=mah.isFinite()&&mah>0&&error>0&&error<=3
+    fun estimatedFcc(mah:Double,design:Double,error:Double):String {
+        if(!validFccEstimate(mah,error))return "-"
+        fun percent(n:Double)=String.format(Locale.US,"%.1f%%",n)
+        val ratio=if(design.isFinite()&&design>0)"("+percent(mah*100/design)+")" else ""
+        val uncertainty=if(error>1)"(±"+percent(error)+")" else ""
+        return "${mah.roundToInt()}mAh$ratio$uncertainty"
+    }
     const val HALF_CHARGE_CURRENT=1024
     private const val DISCHARGE_REBASE=128
     // Rebased discharge records mark the entire prefix after x=0, up to the new RM peak.
@@ -37,6 +55,14 @@ internal object ReadingRules {
             else -> cv*10
         }
         return rm*mean/1_000_000
+    }
+    // A charging plot shows the higher of the two simultaneously measured cells.
+    // Keep summary/export/raw rows unchanged and fall back to recorded voltage when a cell is absent.
+    fun chargeVoltagePoint(row:DoubleArray):DoubleArray{
+        val first=row.getOrNull(8)?:Double.NaN
+        val second=row.getOrNull(9)?:Double.NaN
+        if(first !in 2200.0..4800.0||second !in 2200.0..4800.0)return row
+        return row.copyOf().also{it[4]=maxOf(first,second)}
     }
     // CSV starts with an unscaled sample, just like the plot. Strip internal quality bits only after scaling.
     fun prepareBatteryExport(row:DoubleArray,cells:Int,kind:String,high:Boolean) {

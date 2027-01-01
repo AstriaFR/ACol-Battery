@@ -23,8 +23,8 @@ parser.add_argument('--key-alias',default=os.environ.get('ACO_KEY_ALIAS','aco'),
 parser.add_argument('--check',action='store_true',help='Check configuration without building or writing project files')
 parser.add_argument('--kotlin-lib',default=os.environ.get('KOTLIN_LIB'),help='Kotlin 2.3.21 compiler and stdlib directory')
 args=parser.parse_args()
-lib=Path(args.kotlin_lib).resolve() if args.kotlin_lib else next((p.parent for p in (app.parent/'.android-toolchain-locationspoofer/gradle-cache/wrapper').rglob('kotlin-compiler-embeddable-2.3.21.jar')),None)
-if not lib:parser.error('Set --kotlin-lib to kotlinc/lib or a Gradle distribution lib directory')
+if not args.kotlin_lib:parser.error('Set --kotlin-lib or KOTLIN_LIB to kotlinc/lib or a Gradle distribution lib directory')
+lib=Path(args.kotlin_lib).expanduser().resolve()
 stdlib=next((p for p in (lib/'kotlin-stdlib-2.3.21.jar',lib/'kotlin-stdlib.jar') if p.is_file()),None)
 if not stdlib:parser.error('Kotlin stdlib not found')
 exe='.exe' if os.name=='nt' else ''
@@ -94,6 +94,7 @@ for path in (app/'runtime').glob('*.sh'):
     script=path.read_bytes().replace(b'\r\n',b'\n').replace(b'\r',b'\n')
     if script.startswith(b'\xef\xbb\xbf'):script=script[3:]
     (build/'payload'/path.name).write_bytes(script)
+run(sys.executable,app/'kernel/bundle.py',build/'payload/bin/advanced.zip')
 payload=app/'src/main/assets/payload.zip'
 with zipfile.ZipFile(payload,'w') as archive:
     for path in sorted((build/'payload').rglob('*')):

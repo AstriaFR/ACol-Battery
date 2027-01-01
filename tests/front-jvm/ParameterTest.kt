@@ -23,6 +23,15 @@ private fun limitSources(){
     packet.put("wireless",JSONObject().put("WLS_FCC",JSONObject().put("ma",1350).put("source","SKIN_VOTER")))
     val next=currentLimits(packet).associateBy{it.key}
     check(next.getValue("UFCS_CURR").value=="8000 mA"&&next.getValue("WLS_FCC").source=="SKIN_VOTER")
+    val wls=packet.getJSONObject("wireless").getJSONObject("WLS_FCC")
+    fun field()=ParameterFieldState(wls,0,false,false)
+    check(!field().canEdit)
+    wls.put("forced",false).put("max",10000).put("effective",1350).put("forceValue",1500)
+    check(field().canEdit&&field().raw==1350&&field().limit==10000)
+    wls.put("forced",true).put("disabledBy","WLS_FASTCHG_DISABLE")
+    check(CurrentLimit("WLS_FCC",wls).disabled&&field().canEdit&&field().raw==1500)
+    wls.put("controlMissing",true)
+    check(!field().canEdit)
 }
 
 private fun floatDecrement(){
@@ -134,11 +143,11 @@ private fun capacityPreset(){
     }
     val reserve=JSONObject().put("editable",true).put("display","3")
     packet.put("reserveSoc",reserve).put("recommendedFvMax",4508)
-    val reserveKey=CapacityPreset.RESERVE_SOC
+    val reserveKey="reserveSoc"
     val withReserve=CapacityPreset(packet,"PJX110")
-    check(withReserve.summary=="—/—/40/4508/1"&&withReserve.pending==otherOnly+mapOf(reserveKey to 1))
+    check(withReserve.summary=="—/—/40/4508"&&withReserve.pending==otherOnly)
     reserve.put("display","1")
-    check(preset(packet).summary.endsWith("/1")&&reserveKey !in preset(packet).pending)
+    check(preset(packet).summary=="—/—/40/4508"&&reserveKey !in preset(packet).pending)
     // A bs profile reports the first field of 3,0 for display only.
     reserve.put("display","3").put("editable",false)
     check(preset(packet).summary=="—/—/40/4508"&&reserveKey !in preset(packet).pending)
@@ -151,7 +160,7 @@ private fun capacityPreset(){
     check(!reserveSocAdjusted("3",3)&&!reserveSocAdjusted("1",-1))
     check(reserveSocAdjusted("0",3,true)&&!reserveSocAdjusted("0",-1,true))
     reserve.put("display","0").put("editable",true).put("zeroVerified",true)
-    check(preset(packet).pending[reserveKey]==1)
+    check(reserveKey !in preset(packet).pending)
     reserve.put("editable",false).put("zeroVerified",false)
     check(reserveKey !in preset(packet).pending)
     for(unverified in listOf("—","0","3,0","6","bad"))check(!reserveSocAdjusted(unverified,3))
@@ -192,7 +201,7 @@ private fun capacityPreset(){
     check(submitPreset("RMX5010"){command->
         if(command=="oplus_votes 1")packet else {writes+=command;JSONObject()}
     }==null)
-    check(writes.count{it=="set_reserve_soc 1"}==1&&writes.last()=="set_oplus_vote FV_MAX 4508")
+    check(writes.none{it.startsWith("set_reserve_soc")}&&writes.last()=="set_oplus_vote FV_MAX 4508")
     println("Capacity preset: model gate, fast-drop priority, fallback, range, ownership and reserve passed")
 }
 
@@ -221,7 +230,56 @@ private fun coolingTables(file:File){
     println("Cooling: "+samples.length()+" cases, $rows rows matched original renderer")
 }
 
+private fun hookRows(){
+    val protocol=JSONObject().put("compatible",true).put("ok",true)
+    check(chargeProtocolLabel(protocol)=="兼容")
+    check(chargeProtocolLabel(protocol.put("grade",2)).contains("完整进阶"))
+    check(chargeProtocolLabel(protocol.put("grade",1)).contains("部分进阶"))
+    check(chargeProtocolLabel(protocol.put("ok",false)).contains("基础回退"))
+    check(chargeProtocolLabel(protocol.put("compatible",false).put("reason","ADSP"))=="ADSP")
+    val page=JSONObject().put("enabled",false).put("apSvooc",false)
+    fun row(name:String)=chargeHooks(page).single{it.name.startsWith(name)}
+    check(chargeHooks(page).size==5&&chargeHooks(page).none{it.inUse||it.available!=null})
+    check(chargeHooks(page).none{it.name.startsWith("AP")||it.name.startsWith("首帧")})
+    val pdoScope=row("PDO").status
+    val ladderScope=row("Ladder").status
+    page.put("enabled",true).put("type",8).put("mask",3).put("armed",2)
+    check(chargeHooks(page).count{it.available==true}==2&&chargeHooks(page).count{it.available!=null}==4)
+    check(!row("Ladder").inUse&&row("Full").inUse&&!row("Warm").inUse)
+    check(row("Ladder").status!=ladderScope&&row("Warm").status!=row("Ladder").status)
+    check(row("PDO").status==pdoScope)
+    page.put("pps55Supported",true)
+    check(row("PPS").available==null&&!row("PPS").inUse)
+    page.put("pps55Enabled",true)
+    check(row("PPS").available==false)
+    page.put("mask",11).put("armed",11).put("pps55Limit",5000)
+    check(row("PPS").available==true&&!row("PPS").inUse)
+    page.put("pps55Active",true)
+    check(row("PPS").inUse&&row("PPS").status.contains("5000"))
+    page.put("pps55Limit",3000)
+    check(!row("PPS").inUse)
+    page.put("type",15).put("pps55Limit",5000)
+    check(!row("PPS").inUse&&row("PPS").available==null)
+    page.remove("pps55Supported")
+    page.put("type",15).put("mask",31).put("armed",15).put("pdoHits",4).put("pdoRecovered",3)
+    check(chargeHooks(page).count{it.available==true}==5)
+    check(row("Ladder").inUse&&row("PDO").inUse&&row("Warm").inUse&&!row("TFG").inUse)
+    check(row("PDO").status.contains("4")&&row("PDO").status.contains("3"))
+    page.put("tfgLimit",1600).put("blocked",22).put("ladderHits",90).put("patched",12)
+    check(row("TFG").status.contains("1600")&&row("Full").status.contains("22")&&row("Ladder").status.contains("90"))
+    page.put("apSvooc",true).put("type",14).put("armed",8).put("initSent",1).put("initOrig",3700)
+    check(chargeHooks(page).size==7&&row("首帧").status.contains("3700"))
+    check(row("PDO").status==pdoScope&&row("Ladder").status==ladderScope&&!row("AP").inUse)
+    page.put("armed",7).put("apSeen",52)
+    check(row("AP").inUse&&row("AP").status.contains("52"))
+    page.put("recovering",true)
+    check(chargeHooks(page).none{it.inUse})
+    page.put("recovering",false).put("enabled",false)
+    check(chargeHooks(page).none{it.inUse})
+}
+
 fun main(args:Array<String>){
+    hookRows()
     limitSources()
     floatDecrement()
     capacityPreset()

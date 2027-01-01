@@ -40,6 +40,7 @@ public final class RuntimeUpdateTest {
         try{
             File valid=archive(root,RuntimePayload.FILES,11);File output=Files.createTempDirectory(root,"extract-").toFile();
             RuntimePayload.extract(valid,output,hash(valid));
+            check(RuntimePayload.packagedDaemon(new FileInputStream(valid)).equals(RuntimePayload.daemonHash(output)),"APK and deployed JAR must match");
             for(String name:RuntimePayload.FILES){byte[] data=Files.readAllBytes(new File(output,name).toPath());check(data.length==11&&data[0]==37,"Payload bytes changed");}
             RuntimePayload.discard(output);check(!output.exists(),"Extracted cache not removed");
             rejectedPayload(valid,root,"wrong-hash");
@@ -51,7 +52,9 @@ public final class RuntimeUpdateTest {
             zip=archive(root,Collections.singletonList("bin/daemon.dex.jar"),8*1024*1024+1);rejectedPayload(zip,root,hash(zip));
             if(args.length==2){
                 output=Files.createTempDirectory(root,"real-payload-").toFile();
-                RuntimePayload.extract(new File(args[0]),output,args[1]);RuntimePayload.discard(output);
+                RuntimePayload.extract(new File(args[0]),output,args[1]);
+                check(RuntimePayload.packagedDaemon(new FileInputStream(args[0])).equals(RuntimePayload.daemonHash(output)),"Real payload JAR mismatch");
+                RuntimePayload.discard(output);
             }
         }finally{
             try(java.util.stream.Stream<Path> files=Files.walk(root)){files.sorted(Comparator.reverseOrder()).forEach(path->{try{Files.delete(path);}catch(IOException e){throw new UncheckedIOException(e);}});}
@@ -171,9 +174,91 @@ public final class RuntimeUpdateTest {
         }
     }
 
+    static void verifiedRecovery()throws Exception{
+        try(Fixture f=new Fixture(true)){
+            RuntimeTransaction t=f.transaction();
+            File zip=archive(f.base.toPath(),RuntimePayload.FILES,49);
+            String version=hash(zip),contents=RuntimePayload.extract(zip,f.stage,version);
+            String trusted=RuntimePayload.daemonHash(f.stage);
+            // Both markers claim success even though the live JAR is from an older release.
+            write(new File(f.base,"runtime.version"),version);write(new File(f.runtime,"daemon.sha256"),trusted);
+            check(!trusted.equals(RuntimePayload.daemonHash(f.runtime)),"Test requires mixed installation");
+            t.applyVerified(version,"updater",f.control,contents);
+            try{t.recoverVerified(token->true,f.control,trusted);throw new AssertionError("Live updater interrupted");}
+            catch(IOException expected){}
+            check(f.stops==1,"Recovery bypassed owner check");
+            t.recoverVerified(token->false,f.control,trusted);
+            check(f.starts==0&&!new File(f.base,"initialized").exists(),"Older recorder must not restart after migration");
+            check(trusted.equals(RuntimePayload.daemonHash(f.runtime)),"Verified new runtime replaced by stale backup");
+            check(!new File(f.base,"runtime.version").exists(),"Uncommitted image marked ready");
+            f.protectedData();
+            t.applyVerified(version,"retry",f.control,contents);
+            write(new File(f.runtime,RuntimePayload.DAEMON),"unexpected replacement");
+            try{t.commit("retry");throw new AssertionError("Commit accepted changed daemon");}catch(IOException expected){}
+            t.recoverVerified(token->false,f.control,trusted);
+            check(trusted.equals(RuntimePayload.daemonHash(f.runtime)),"Same-image recovery failed");
+            t.applyVerified(version,"final",f.control,contents);t.commit("final");
+            check(read(new File(f.runtime,"daemon.sha256")).equals(trusted)&&read(new File(f.base,"runtime.version")).equals(version),"Missing committed hashes");
+            f.protectedData();
+        }
+        try(Fixture f=new Fixture(true)){
+            RuntimeTransaction t=f.transaction();
+            // Legacy journal lacks digest fields, has a stale backup and an incomplete live image.
+            t.apply("old-hash","legacy",f.control,false);
+            write(new File(f.runtime,RuntimePayload.DAEMON),"old-version-16");
+            write(new File(f.stage,RuntimePayload.DAEMON),"old-version-16");
+            t.recoverVerified(token->false,f.control,"a".repeat(64));
+            check(f.starts==0&&!new File(f.runtime,RuntimePayload.DAEMON).exists(),"Legacy recorder remains executable");
+            for(String name:new String[]{"initialized","runtime.version","update.pending","update.installed","update.transaction"})
+                check(!new File(f.base,name).exists(),"Stale state: "+name);
+            f.protectedData();
+            File zip=archive(f.base.toPath(),RuntimePayload.FILES,70);
+            String version=hash(zip),contents=RuntimePayload.extract(zip,f.stage,version);
+            t.applyVerified(version,"retry",f.control,contents);t.commit("retry");
+            check(RuntimePayload.daemonHash(f.runtime).equals(RuntimePayload.packagedDaemon(new FileInputStream(zip))),"Legacy journal blocked repair");
+            f.protectedData();
+        }
+    }
+    static void sqliteRecovery()throws Exception{
+        try{Class.forName("org.sqlite.JDBC");}catch(ClassNotFoundException unavailable){return;}
+        try(Fixture f=new Fixture(true)){
+            // Replace only this test's sentinels with an isolated WAL-mode database.
+            for(String name:new String[]{"records.db","records.db-wal","records.db-shm"})Files.delete(f.base.toPath().resolve(name));
+            String url="jdbc:sqlite:"+new File(f.base,"records.db");
+            try(var db=java.sql.DriverManager.getConnection(url);var sql=db.createStatement()){
+                sql.execute("PRAGMA journal_mode=WAL");sql.execute("PRAGMA wal_autocheckpoint=0");
+                sql.execute("PRAGMA user_version=16");
+                sql.execute("CREATE TABLE sessions(id INTEGER PRIMARY KEY, active INTEGER)");
+                sql.execute("INSERT INTO sessions VALUES(1,1)");
+                sql.execute("PRAGMA wal_checkpoint(TRUNCATE)");
+                RuntimeTransaction t=f.transaction();
+                File zip=archive(f.base.toPath(),RuntimePayload.FILES,57);
+                String version=hash(zip),contents=RuntimePayload.extract(zip,f.stage,version);
+                t.applyVerified(version,"first",f.control,contents);
+                sql.execute("PRAGMA user_version=17");
+                sql.execute("CREATE TABLE charge_events(session INTEGER, kind TEXT)");
+                sql.execute("INSERT INTO charge_events VALUES(1,'warm')");
+                Path wal=f.base.toPath().resolve("records.db-wal");
+                byte[] original=Files.readAllBytes(wal);
+                t.recoverVerified(token->false,f.control,RuntimePayload.daemonHash(f.stage));
+                t.applyVerified(version,"second",f.control,contents);t.commit("second");
+                check(f.starts==0&&original.length>0&&Arrays.equals(original,Files.readAllBytes(wal)),"Migration WAL changed during repair");
+            }
+            try(var db=java.sql.DriverManager.getConnection(url);var sql=db.createStatement()){
+                try(var row=sql.executeQuery("PRAGMA user_version")){check(row.next()&&row.getInt(1)==17,"Database downgraded");}
+                try(var row=sql.executeQuery("SELECT active,kind FROM sessions JOIN charge_events ON sessions.id=charge_events.session")){
+                    check(row.next()&&row.getInt(1)==1&&row.getString(2).equals("warm"),"Active session or event lost");
+                }
+                try(var row=sql.executeQuery("PRAGMA integrity_check")){check(row.next()&&row.getString(1).equals("ok"),"Damaged database");}
+            }
+            System.out.println("SQLite: schema 17, WAL, active session, events and integrity preserved");
+        }
+    }
     public static void main(String[] args)throws Exception{
         payloadValidation(args);
         transactions();
+        verifiedRecovery();
+        sqliteRecovery();
         System.out.println("RuntimeUpdate: payload validation, extraction guards and transactional install/rollback passed");
     }
 }

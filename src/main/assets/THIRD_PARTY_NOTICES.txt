@@ -1,0 +1,36 @@
+ACol 电池 · 第三方声明
+Copyright 2026 AstriaFR.
+源码与构建说明 https://github.com/AstriaFR/ACol-Battery
+项目采用 GPL-2.0-only，见 LICENSE-GPL-2.0.txt。许可文件路径相对于 APK 的 assets/ 目录。
+
+op13-cvchg 2.5.0
+Copyright (C) 2025-2026 aapplle
+模块作者署名为枫落1911（versionCode=157）。上游项目 https://github.com/aapplle/op13-cvchg
+许可为 GPL-2.0-only，上游原文见 LICENSE-op13-cvchg.txt。按许可条款提供，不附带担保。
+ACol 的改动（2026-12-29 至 2026-12-30）
+  kernel/hooks.h 改写自 src/cvchg.c 的 A–G 组，涉及阶梯电压、判满、温区、
+  UFCS PDO、AP SVOOC、TFG 和 PPS 过流阈值。kernel/acol_charge.c 通过 ACol ABI 1
+  按单协议管理内核钩子的注册、状态回读、超时和撤销。
+  Java 后台参考 src/rust/control/、src/rust/device.rs 和 src/rust/power.rs。
+  AdvancedChargePolicy 改写电压控制、PPS 步进等待和 TFG 规则。
+  AdvancedHandshake 和 AdvancedChargeDevice 分别参考重协商和设备参数读取逻辑。
+  AdvancedPps55 改写 PPS 5 A 解锁的机型筛选、过流阈值回读和适配器功率计算。
+  AdvancedBusGuard 改写母线保护、硬断检测和 PPS 恒压校正。
+  AdvancedIsolation 参考重协商时的协议隔离顺序。
+  AdvancedChargeTest 使用 src/rust/tests.rs 中的 PJD110 充电样本回放。
+  上游 src/cvchg.c 的 SHA-256 为 caf0ced3840a775f3a32d49b42a1c4e61b10f2806ff8d469f7b341bd2a320f1c。
+  详见对应版本源码中的 THIRD_PARTY_NOTICES.md 和 kernel/README.md。
+
+PlusPlusBattery
+Copyright (c) 2024 Runhui Zhou
+https://github.com/dijia1124/PlusPlusBattery
+电池字段、电芯识别与补偿反推方法参考该项目。MIT 许可见 LICENSE-PlusPlusBattery-MIT.txt。
+
+Roboto
+Copyright 2011 The Roboto Project Authors (https://github.com/googlefonts/roboto-classic)
+性能监视器使用部分数字和符号轮廓。SIL OFL 1.1 许可见 branding/acol-monitor-OFL.txt。
+
+Kotlin 标准库
+版权归 JetBrains 及其贡献者所有。Apache License 2.0 见 LICENSE-Kotlin-stdlib-Apache-2.0.txt。
+LICENSE-Kotlin-stdlib-exception.txt 中的例外仅适用于 AstriaFR 有权授予该许可的代码，
+不改变 op13-cvchg 或其他第三方代码的许可。

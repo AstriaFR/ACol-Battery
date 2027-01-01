@@ -26,6 +26,13 @@ final class ChargingLog {
         if(head.length==values.length)for(int i=0;i<head.length;i++)result.put(head[i].trim(),values[i].trim());
         return result;
     }
+    // Control and event thresholds use the gauge SOC. Display and statistics use Reading.pct.
+    static double controlSoc(Map<String,String> log){
+        double gauge=Core.parse(log.get("batt_soc"));
+        if(Core.validPercentage(gauge))return gauge;
+        double ui=Core.parse(log.get("ui_soc"));
+        return Core.validPercentage(ui)?ui:Double.NaN;
+    }
     // IBAT uses the same signed mA convention as BCC, including while discharging.
     static void applyCurrent(Core.Reading r,Map<String,String> log){
         if(Core.finite(r.current))return;
@@ -43,16 +50,21 @@ final class ChargingLog {
         Map<String,String> data(){return data;}
         double temperature(){return Core.parse(data.getOrDefault("batt_temp",""))/10.0;}
         void applyCharging(Core.Reading r){
-            r.chargingProtocol=null;
-            r.chargingType=0;r.chargingPowerMw=0;r.wiredVbusMv=Double.NaN;
+            r.chargingProtocol=null;r.transientProtocol=false;
+            r.chargePaused=false;r.wiredOffline=false;
+            r.chargingType=0;r.chargingPowerMw=0;r.wiredVbusMv=r.logSoc=Double.NaN;
             if(!r.onlineKnown||!r.online)return;
+            r.logSoc=controlSoc(data);
             Integer type=BatteryService.integer(data.get("charge_type"));
             r.wiredOffline="0".equals(data.get("wired_online"));
+            r.chargePaused="0".equals(data.get("mmi_chg"))||"4".equals(data.get("prop_status"));
             if(type!=null&&type>0&&!r.wiredOffline){
                 r.chargingProtocol=BatteryService.chargingProtocolName(type);
                 if(r.chargingProtocol!=null)r.chargingType=type;
-                r.wiredVbusMv=BatteryService.num(data.get("wired_vbus_mv"));
             }
+            // The driver can clear charge_type before it reports a sustained 5 V fallback.
+            if(!r.wiredOffline&&(type!=null&&type>0||"1".equals(data.get("wired_online"))))
+                r.wiredVbusMv=BatteryService.num(data.get("wired_vbus_mv"));
             Core.applyTail(r,Core.parse(data.getOrDefault("fv_mv","")),
                 Core.parse(data.getOrDefault("batt_full","")),Core.parse(data.getOrDefault("mmi_chg","")));
         }

@@ -1,0 +1,28 @@
+ACol Battery - Kotlin Standard Library Linking and Distribution Exception
+
+Copyright (C) 2026 AstriaFR.
+
+As an additional permission to the GNU General Public License, version 2
+only (GPL-2.0-only), AstriaFR grants recipients of the ACol Battery code
+for which it holds the relevant copyrights permission to compile, link
+(statically or dynamically), inline, optimize and otherwise combine that
+code with the Kotlin Standard Library distributed by JetBrains under the
+Apache License, Version 2.0, including modified versions of that library
+distributed under the same license, and to distribute the resulting
+combined work in source or executable form, including as an Android APK.
+
+This permission allows the Kotlin Standard Library and its incorporated
+portions to remain under their applicable original license terms. The
+ACol Battery code covered by GPL-2.0-only remains subject to all other
+terms of that license, including its corresponding source code
+requirements. Recipients must comply with the applicable licenses and
+preserve required copyright and license notices. This exception does not
+grant permission to combine or distribute ACol Battery with any other
+otherwise incompatible library, nor does it change the license of any
+third-party code.
+
+If you modify ACol Battery, you may extend this exception to your
+modifications, but you are not required to do so. If you do not wish to
+extend it to your modifications, you may omit the exception for those
+modifications. This exception does not affect any rights previously
+granted under GPL-2.0-only.

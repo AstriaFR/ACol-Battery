@@ -54,7 +54,7 @@ final class RecordNoticeViews {
         String voltage=metric(volts,charging?"%.3f":"%.2f","V");
         String temperature=metric(number(sample,"temp"),"%.1f","℃");
         if(charging){
-            String compactProtocol=detail.replaceFirst(" (?=\\d+(?:\\.\\d+)?W$)","");
+            String compactProtocol=ChargeProtocolText.compact(detail);
             boolean dual=sample.getBoolean("dualCell");
             double first=number(sample,"cell1Mv"),second=number(sample,"cell2Mv");
             String brief=dual?cellPair(first,second,volts,false):"当前"+voltage;

@@ -175,6 +175,7 @@ private fun JSONArray.sample(record:JSONObject?,high:Boolean):DoubleArray{
 private fun JSONArray.samples(record:JSONObject?=null,high:Boolean=false)=List(length()){getJSONArray(it).sample(record,high)}
 // CSV export uses samples() directly and keeps the original charge-positive current.
 private fun List<DoubleArray>.forPlot(kind:String):List<DoubleArray> = when(kind){
+    "charge"->map(ReadingRules::chargeVoltagePoint)
     "discharge"->filter{!it[7].isFinite()||it[7]>=20000}.onEach{if(it[5] !in 0.0..15.0)it[5]=Double.NaN}
     "game"->onEach{it[3] = -it[3]}
     else->this
@@ -230,7 +231,7 @@ private fun Front.fetch(id:Long,perf:Boolean,ticket:Int):Dataset {
     check(ticket==generation&&!closed)
     val after=rows.lastOrNull()?.get(0)?.toLong()?.plus(1)?:0L
     // A discharge rebase must still update the same sample arrays in both lists.
-    val plotted=if(kind=="discharge")rows.forPlot(kind).toMutableList() else rows.apply{
+    val plotted=if(kind=="discharge"||kind=="charge")rows.forPlot(kind).toMutableList() else rows.apply{
         if(kind=="game")forPlot(kind)
     }
     val bounds=CurveBounds(signals,kind).apply{scan(plotted)}
@@ -468,6 +469,7 @@ internal fun Front.detail(preview:JSONObject?){
                 note.update(String.format(java.util.Locale.US,"%,d 个采样点 · 缺样 %d · 异常 %d",data.rows.size,r.optInt("missed"),r.optInt("anomalies")))
             }
             sampleCount(record)
+            val events=if(kind=="charge")chargeEventList(id) else null
             contentReady()
             refresh={refreshPerf?.invoke();updateEnergy?.invoke(null)}
             if(record.active){
@@ -492,6 +494,7 @@ internal fun Front.detail(preview:JSONObject?){
                         }
                         summary(r,pkt)
                         sampleCount(r)
+                        if(r.active)events?.invoke(pkt.optLong("chargeEventRevision",-1L))
                         if(!r.active)reload() else updateEnergy?.invoke(pkt)
                     }
                 }

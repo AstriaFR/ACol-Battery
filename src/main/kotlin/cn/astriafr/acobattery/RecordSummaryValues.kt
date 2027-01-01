@@ -100,6 +100,7 @@ internal class LiveCharge(reading:JSONObject){
         !receiver&&!reading.optBoolean("wirelessOverlap")&&reading.optDouble("usbInputCurrent").isFinite()&&
             (reading.optString("targetInputCurrentSource")=="WIRED_ICL"||mv>0&&mv<=5400)
     }
+    val showTargetInput=!showUsbMeasurements&&reading.optDouble("targetInputCurrent").isFinite()
     val reverse=when(reading.optString("wirelessTx")){
         "enable"->"等待连接"
         "charging"->"正在反充"+(reading.optInt("wirelessTxMw").takeIf{it>0}?.let{" · "+units(it)+" W"}?:"")
@@ -121,7 +122,9 @@ internal class LiveCharge(reading:JSONObject){
         when{
             reading.optBoolean("wirelessOverlap")->"有线 / 无线接入"
             reading.optBoolean("wirelessHolding")->"无线连接保持"
-            receiver->reading.optString("wirelessProtocol","无线充电")
+            receiver->reading.optString("wirelessProtocol","").ifBlank{
+                if(reading.optBoolean("wirelessRx")&&name.isNotBlank())name else "无线充电"
+            }
             name.isBlank()->"—"
             usb>0&&usb<5400&&name in listOf("USB PD PPS","VOOC","SUPERVOOC","UFCS")->"$name(5V)"
             else->name
@@ -143,12 +146,17 @@ internal object ChargeProtocolText {
             null,"—"->return "—"
             "USB PD PPS"->"PPS"
             "SUPERVOOC"->"SVOOC"
+            "无线快充 PD_65W"->if(mw in 100L..300000L)"无线 PD" else "无线 PD_65W"
             else->protocol.takeIf{it.isNotBlank()}?:return "—"
         }
         if(mw !in 100L..300000L)return name
         val watts=String.format(Locale.US,"%.1f",mw/1000.0).removeSuffix(".0")
         return "$name ${watts}W"
     }
+
+    @JvmStatic fun compact(detail:String):String = detail
+        .replace("AIRSUPERVOOC","AirSVOOC")
+        .replaceFirst(Regex(" (?=\\d+(?:\\.\\d+)?W$)"),"")
 }
 
 /** A live packet can be newer than the last sample. Completed records never use live readings. */

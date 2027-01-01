@@ -12,6 +12,7 @@ import static cn.astriafr.acobattery.daemon.DeferredStats.queryUsage;
 
 /** Session lifecycle, sample persistence, minute accounting and usage attribution for a RecordTrack. */
 final class TrackRecorder {
+    private static final String TAIL_LOCK="confirmed_tail_v1";
     private final Main host;
 
     TrackRecorder(Main host) {
@@ -22,7 +23,8 @@ final class TrackRecorder {
         Main.requirePower(r);
         t.clearSession();
         JSONObject progress = null;
-        boolean rebooted = false, finalized = false;
+        boolean rebooted = false, finalized = false, finishTail = false;
+        String tailLock = t.game ? "" : host.runtimeValue(TAIL_LOCK);
         try {
             String value = host.runtimeValue(t.progressKey());
             if (t.game && value.isEmpty()) value = host.runtimeValue("session_progress_v1");
@@ -42,6 +44,21 @@ final class TrackRecorder {
                     int savedCells = c.getInt(8);
                     boolean differentCells = savedCells != 0 && savedCells != r.cellCount;
                     long savedStart = c.getLong(3), savedEnd = c.getLong(4), wallStart = c.getLong(5);
+                    if (t.session < 0 && !game && "charge".equals(kind) && tailLock.startsWith(id + ":")) {
+                        try {
+                            long lockedAt = Long.parseLong(tailLock.substring(tailLock.indexOf(':') + 1));
+                            if (lockedAt >= savedStart && lockedAt <= savedEnd) {
+                                t.fullGate.confirm(lockedAt);
+                                if (!r.online || !sameBoot || differentCells || t.fullGate.complete(r.elapsed)) {
+                                    // No synthetic current interval while the collector was absent.
+                                    t.session=id;t.state=1;t.startElapsed=savedStart;t.startWall=wallStart;
+                                    t.previous=lastSample(id,savedStart,wallStart,savedCells);
+                                    finishTail=true;
+                                    continue;
+                                }
+                            }
+                        } catch (NumberFormatException ignored) {}
+                    }
                     if (t.session < 0 && !differentCells && Core.resumeSession(savedBoot, host.boot, kind, game, r.online, t.game, savedStart, savedEnd, r.elapsed)) {
                         Core.Reading saved = lastSample(id, savedStart, wallStart, r.cellCount);
                         Long resumedStart = sameBoot ? Long.valueOf(savedStart) : saved == null ? null : Core.rebaseSessionStart(savedStart, savedEnd, saved.wall, r);
@@ -56,7 +73,10 @@ final class TrackRecorder {
                             rebooted = !sameBoot;
                             t.dischargeStart.reset(false, Double.NaN, 0);
                             if (rebooted) saved.elapsed = t.startElapsed + (saved.elapsed - savedStart);
-                            if (t.state == 1) t.fullGate.vendorLogSeen = ("" + id).equals(host.runtimeValue("charge_log_session"));
+                            if (t.state == 1) {
+                                t.floating = host.store.inFloat(id);
+                                host.store.restoreWarmEvents(id,t.warmEvents);
+                            }
                             boolean hasCheckpoint = sameBoot && progress != null && progress.optLong("session", -1) == id && host.boot.equals(progress.optString("boot"));
                             if (hasCheckpoint) {
                                 Core.Reading checkpoint = restoreReading(progress.optJSONObject("previous"));
@@ -99,7 +119,7 @@ final class TrackRecorder {
                     finalized = true;
                 }
             }
-            if (t.session >= 0) {
+            if (t.session >= 0 && !finishTail) {
                 host.db.execSQL("UPDATE sessions SET cell_count=? WHERE id=? AND cell_count=0", new Object[]{r.cellCount, t.session});
                 if (rebooted) host.db.execSQL("UPDATE sessions SET boot=?,start_elapsed=? WHERE id=?", new Object[]{host.boot, t.startElapsed, t.session});
                 if (t.game) host.gameMode.saveIntervals(t.session);
@@ -108,6 +128,12 @@ final class TrackRecorder {
             host.db.setTransactionSuccessful();
         } finally {
             host.db.endTransaction();
+        }
+        if (finishTail) {
+            finish(t, r.online ? "full_tail_confirmed" : "unplugged");
+            t.state=r.online?2:0;
+            if (!r.online && t.firstDischargeAt<0) host.saveDischargeDelay(false,r.elapsed);
+            return;
         }
         if (finalized) pruneCompletedRecords();
         if (t.session >= 0) return;
@@ -224,7 +250,22 @@ final class TrackRecorder {
         append(t, r);
     }
 
+    void flushChargeEvents(){
+        RecordTrack t=host.normalTrack;
+        // Keep the opening events during the plug debounce, before a session ID exists.
+        if(host.recordingEnabled&&host.candidateAt>=0&&host.candidate!=null&&host.candidate.online&&t.state!=1)return;
+        try{host.store.appendEvents(t,host.chargingAcceleration.events().drain(t.state==1?ChargeAnomalies::readVote:null));}
+        catch(RuntimeException failure){FallbackDiagnostics.record("充电事件",failure);}
+    }
+
     void finish(RecordTrack t, String reason) throws JSONException {
+        boolean unplugged="unplugged".equals(reason);
+        if(unplugged&&!t.game&&t.state==1&&t.fullGate.confirmed())reason="full_tail_confirmed";
+        if(!t.game&&t.state==1){
+            if(t.previous!=null&&("full_tail_confirmed".equals(reason)||"unplugged".equals(reason)))
+                host.chargingAcceleration.events().exitFloat(t,t.previous.elapsed);
+            flushChargeEvents();
+        }
         Integer cycles = null, tailFloatVoltage = null;
         JSONObject batterySnapshot = null;
         boolean tail = t.session >= 0 && "full_tail_confirmed".equals(reason);
@@ -245,7 +286,6 @@ final class TrackRecorder {
                 }
             }
             if (batterySnapshot != null) tailFloatVoltage = integer(batterySnapshot.optString("floatVoltageMv"));
-            batterySnapshot = BatteryHistorySnapshot.withTailRm(batterySnapshot, tailRm);
         }
         host.db.beginTransaction();
         try {
@@ -256,15 +296,22 @@ final class TrackRecorder {
                     System.err.println("Final minute statistics skipped: " + e.getClass().getSimpleName());
                 }
             }
-            if ("full_tail_confirmed".equals(reason))
+            if (t.fullGate.confirmed())host.db.execSQL("DELETE FROM runtime WHERE key=?",new Object[]{TAIL_LOCK});
+            if (unplugged&&!t.game)host.db.execSQL("DELETE FROM runtime WHERE key='full_tail_boot'");
+            if (tail&&!unplugged)
                 host.db.execSQL("INSERT OR REPLACE INTO runtime(key,value) VALUES('full_tail_boot',?)", new Object[]{host.boot});
             if (tail && nextCompensationFloor != host.batteryCompensationFloor)
                 host.db.execSQL("INSERT OR REPLACE INTO runtime(key,value) VALUES(?,?)", new Object[]{Main.BATTERY_COMPENSATION_FLOOR, nextCompensationFloor ? "1" : "0"});
             if (t.session >= 0) {
-                if (tail) host.db.execSQL("INSERT OR IGNORE INTO battery_history(source_session,completed_wall,cycles,snapshot) VALUES(?,?,?,?)", new Object[]{t.session, t.previous != null && t.previous.wall > 0 ? t.previous.wall : System.currentTimeMillis(), cycles, batterySnapshot == null ? null : batterySnapshot.toString()});
                 // Keep the existing column so historical FV_MAX readings share the same field as FV_MIN.
                 host.db.execSQL("UPDATE sessions SET active=0,reason=?,tail_cycles=?,tail_float_voltage_max_mv=? WHERE id=?",
                     new Object[]{reason, cycles, tailFloatVoltage, t.session});
+                if (tail) {
+                    if (batterySnapshot == null) batterySnapshot = new JSONObject();
+                    batterySnapshot.put("recordFcc", jsonValue(host.store.tailCapacity(t.session)));
+                    host.db.execSQL("INSERT OR IGNORE INTO battery_history(source_session,completed_wall,cycles,snapshot) VALUES(?,?,?,?)",
+                        new Object[]{t.session, t.previous != null && t.previous.wall > 0 ? t.previous.wall : System.currentTimeMillis(), cycles, batterySnapshot.toString()});
+                }
                 host.store.retention.finishSmall(t.session, SettingsStore.smallRecordWhere(host.settings));
             }
             host.db.setTransactionSuccessful();
@@ -382,8 +429,6 @@ final class TrackRecorder {
                     nullable(recordedPower), quality, t.state == 0 && t.previous != null && !rebooted ? dt : null,
                     nullable(GameMetrics.selected(batteryMetrics, GameMetrics.VOLTAGE, r.cell1)), nullable(GameMetrics.selected(batteryMetrics, GameMetrics.VOLTAGE, r.cell2)),
                     nullable(storedTemp), r.online ? 1 : 0, r.wall, nullable(t.state == 0 && !fast ? r.memoryUsedGB : Double.NaN), nullable(t.state == 0 && !fast ? r.memoryTotalGB : Double.NaN)});
-            if (t.state == 1 && r.online && r.vendorLogRead && !t.fullGate.vendorLogSeen)
-                host.db.execSQL("INSERT OR REPLACE INTO runtime(key,value) VALUES('charge_log_session',?)", new Object[]{"" + t.session});
             if (powerBoundary) {
                 // Settle only the old side of the boundary. Charging RM gains
                 // must neither become app drain nor suppress later discharge.
@@ -411,6 +456,8 @@ final class TrackRecorder {
             // page write to every second of charging or game graph sampling.
             if (!fast || t.previous == null || resumed || powerBoundary) checkpoint(t, r);
             if (t.state == 1) observeProtocol(t, r);
+            if (t.state==1 && !t.game && !t.fullGate.confirmed() && t.fullGate.update(r,t.sampling.expected))
+                host.db.execSQL("INSERT OR REPLACE INTO runtime(key,value) VALUES(?,?)",new Object[]{TAIL_LOCK,t.session+":"+r.elapsed});
             host.db.setTransactionSuccessful();
         } catch (Exception error) {
             t.dischargeStart.reset(oldStartOpen, oldPeak, oldBelowPeak);
@@ -420,7 +467,17 @@ final class TrackRecorder {
             host.db.endTransaction();
         }
         if (t.state == 1) {
-            t.fullGate.observe(r);
+            ChargeEvents events=host.chargingAcceleration.events();
+            if(resumed||rebooted)t.protocolFull.clear();
+            t.warmEvents.observe(r,events);
+            try {
+                events.observeFloat(t,r,
+                    () -> read(PS+"battery/charge_type"),BatteryService::floatVoltageMv);
+            } catch (SecurityException ignored) {
+                // Missing access to an optional vote must not interrupt curve sampling.
+            }
+            if(!t.game)t.anomalies.observe(t,r,events,(quality&1)!=0||rebooted,
+                ChargeAnomalies::readVote,ChargeAnomalies::manualPause);
             long x = r.elapsed - t.startElapsed;
             if (r.online && host.screenStateAvailable() && t.sampling.interactive && (quality & RecordNotification.invalidChargeQuality(x)) == 0) {
                 host.chargeNoticeSession = t.session;

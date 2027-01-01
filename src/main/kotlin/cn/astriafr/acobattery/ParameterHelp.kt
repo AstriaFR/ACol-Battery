@@ -70,8 +70,14 @@ internal fun Front.parameterHelp(){
             space(4)
             row{
                 gravity=Gravity.TOP
+                isBaselineAligned=false
                 put(text("  •",13,muted),21,16)
-                put(paragraph(options.getJSONArray(i)),-2,0,1f)
+                put(paragraph(options.getJSONArray(i)).apply{
+                    // Mixed monospace and CJK runs need full font bounds on the last line.
+                    includeFontPadding=true
+                    gravity=Gravity.TOP
+                    setPadding(paddingLeft,paddingTop,paddingRight,paddingBottom+dp(4))
+                },-2,0,1f)
             }
         }
     }

@@ -12,8 +12,13 @@ import cn.astriafr.acobattery.common.*;
 final class BatteryService {
     final Context ctx;
     private final Integer designCapacityMah;
+    final GaugeFcc gaugeFcc;
     BatteryService(Context ctx){
+        this(ctx,new GaugeFcc("","",ignored->{}));
+    }
+    BatteryService(Context ctx,GaugeFcc gaugeFcc){
         this.ctx=ctx;
+        this.gaugeFcc=gaugeFcc;
         designCapacityMah=readDesignCapacityMah(read(BAT+"design_capacity"),new File(PS));
     }
 
@@ -301,6 +306,36 @@ final class BatteryService {
     static Map<String,String> readBatteryLog(){
         return readBatteryLogSample(null).data();
     }
+    static int gaugeSoc(String chipSoc,Map<String,String> log){
+        Integer soc=integer(chipSoc);
+        if(soc==null||soc<0||soc>100)soc=integer(log.get("batt_soc"));
+        return soc!=null&&soc>=0&&soc<=100?soc:-1;
+    }
+    static int gaugeRm(double batteryRm,Map<String,String> log){
+        if(batteryRm>0&&batteryRm<=20000)return (int)Math.round(batteryRm);
+        Integer rm=integer(log.get("batt_rm"));
+        return rm!=null&&rm>0?rm:0;
+    }
+    static int unplugSoc(){
+        String chip=read(BAT+"chip_soc");
+        int soc=gaugeSoc(chip,Collections.emptyMap());
+        return soc>=0?soc:gaugeSoc(chip,readBatteryLog());
+    }
+    static GaugeFcc.Estimate settledFcc(){
+        Map<String,String> log=readBatteryLog();
+        Integer direct=integer(log.get("batt_fcc"));
+        if(direct!=null&&direct>0)return null;
+        return GaugeFcc.estimate(gaugeRm(num(read(BAT+"battery_rm")),log),gaugeSoc(read(BAT+"chip_soc"),log));
+    }
+    void foregroundFcc(JSONObject info,Map<String,String> log,Core.Reading r,boolean charging)throws JSONException{
+        int direct=info.optInt("battFcc");
+        if(direct>0&&r.rm>=0&&r.rm<=direct)return;
+        int soc=gaugeSoc(read(BAT+"chip_soc"),log);
+        if(soc>=0)info.put("gaugeSoc",soc);
+        if(direct>0)return;
+        int rm=gaugeRm("battery_rm".equals(r.rmSource)?r.rm:Double.NaN,log);
+        GaugeFcc.put(info,gaugeFcc.foreground(r.elapsed,rm,soc,charging&&soc>=70&&soc<90));
+    }
     static Integer chargingTemperature(String value){
         Integer parsed=integer(value);
         return parsed!=null&&parsed>=-400&&parsed<=1250?parsed:null;
@@ -342,46 +377,107 @@ final class BatteryService {
         }catch(Exception ignored){cycles=null;}
         return cycles;
     }
+    enum BatteryInfoUse { DASHBOARD, MORE, HISTORY }
+
+    static final class BatteryProfile {
+        final String type,serial,date;
+        final List<int[]> coefficients;
+        BatteryProfile(String type,String serial,String date,List<int[]> coefficients){
+            this.type=type;this.serial=serial;this.date=date;this.coefficients=coefficients;
+        }
+        boolean complete(){return !type.isEmpty()&&!serial.isEmpty()&&!date.isEmpty()&&!coefficients.isEmpty();}
+    }
+    // Per More-page subscription. Stable identification and device-tree reads are
+    // throttled; live cutoff/FCC/SOH and historical captures are always sampled separately.
+    static final class MoreProfileCache {
+        private BatteryProfile profile;
+        private long next;
+        BatteryProfile get(long now,java.util.function.Supplier<BatteryProfile> read){
+            if(profile==null||now>=next){
+                profile=read.get();
+                next=now+(profile.complete()?60_000L:10_000L);
+            }
+            return profile;
+        }
+    }
+    private static BatteryProfile batteryProfile(boolean identity){
+        String type=readBatteryType();byte[] coefficients=new byte[0];
+        String tree="/proc/device-tree/soc/oplus,mms_gauge/";
+        String[] paths=type.matches("[A-Za-z0-9_.-]+")?new String[]{tree+type+"/deep_spec,term_coeff",tree+"deep_spec,term_coeff"}:new String[]{tree+"deep_spec,term_coeff"};
+        for(String path:paths)try{coefficients=Files.readAllBytes(Paths.get(path));break;}catch(IOException ignored){}
+        return new BatteryProfile(type,identity?read(BAT+"battery_sn"):"",identity?read(BAT+"battery_manu_date"):"",BatteryDetails.coefficients(coefficients));
+    }
     JSONObject batteryInfoSnapshot(boolean compensationFloorConfirmed)throws Exception {
         return batteryInfoSnapshot(compensationFloorConfirmed,Double.NaN);
     }
     JSONObject batteryInfoSnapshot(boolean compensationFloorConfirmed,double tailRm)throws Exception {
-        return batteryInfoSnapshot(compensationFloorConfirmed,tailRm,readBatteryLog());
+        return batteryInfo(BatteryInfoUse.HISTORY,compensationFloorConfirmed,tailRm,readBatteryLog());
     }
     static Integer floatVoltageMv(){
         Long value=OplusVotes.readEffectiveValue(OplusVotes.Node.FV_MIN);
         return value!=null&&Core.cellVoltage(value)?value.intValue():null;
     }
-    JSONObject batteryInfoSnapshot(boolean compensationFloorConfirmed,double tailRm,Map<String,String> batteryLog)throws Exception {
-        Integer fcc=integer(read(BAT+"battery_fcc")),soh=integer(read(BAT+"battery_soh"));
+    JSONObject batteryInfo(BatteryInfoUse use,boolean compensationFloorConfirmed,double tailRm,Map<String,String> batteryLog)throws Exception {
+        return batteryInfo(use,compensationFloorConfirmed,tailRm,batteryLog,null);
+    }
+    JSONObject batteryInfo(BatteryInfoUse use,boolean compensationFloorConfirmed,double tailRm,Map<String,String> batteryLog,MoreProfileCache moreCache)throws Exception {
+        Integer fcc=integer(read(BAT+"battery_fcc")),battFcc=integer(batteryLog.get("batt_fcc"));
         if(fcc!=null&&fcc<=0)fcc=null;
-        if(soh!=null&&(soh<=0||soh>100))soh=null;
+        if(battFcc!=null&&battFcc<=0)battFcc=null;
         Integer cutoff=BatteryDetails.termVoltage(read("/proc/oplus-votable/GAUGE_TERM_VOLTAGE/status")),design=designCapacityMah();
-        String type=readBatteryType();byte[] coefficients=new byte[0];
-        String tree="/proc/device-tree/soc/oplus,mms_gauge/";
-        String[] paths=type.matches("[A-Za-z0-9_.-]+")?new String[]{tree+type+"/deep_spec,term_coeff",tree+"deep_spec,term_coeff"}:new String[]{tree+"deep_spec,term_coeff"};
-        for(String path:paths)try{coefficients=Files.readAllBytes(Paths.get(path));break;}catch(IOException ignored){}
-        List<int[]> table=BatteryDetails.coefficients(coefficients);
-        JSONArray relationships=new JSONArray();
-        for(int[] row:table)relationships.put(new JSONObject().put("cutoffMv",row[0]).put("fccOffset",row[1]).put("sohOffset",row[2]));
+        JSONObject info=new JSONObject().put("fcc",jsonValue(fcc)).put("battFcc",jsonValue(battFcc))
+            .put("cutoffMv",jsonValue(cutoff)).put("designCapacity",jsonValue(design));
+        if(use!=BatteryInfoUse.MORE){
+            info.put("cycles",jsonValue(readCycleCount())).put("floatVoltageMv",jsonValue(floatVoltageMv()));
+            GaugeFcc.put(info,battFcc==null?gaugeFcc.cached():null);
+        }
+        if(use==BatteryInfoUse.DASHBOARD){
+            Integer qmax=integer(batteryLog.get("batt_qmax"));
+            return info.put("qmax",jsonValue(BatteryDetails.normalizeQmax(qmax,fcc,design)));
+        }
+
+        Integer soh=integer(read(BAT+"battery_soh"));
+        if(soh!=null&&(soh<=0||soh>100))soh=null;
+        BatteryProfile profile=use==BatteryInfoUse.MORE&&moreCache!=null?
+            moreCache.get(SystemClock.elapsedRealtime(),()->batteryProfile(true)):batteryProfile(use==BatteryInfoUse.MORE);
+        List<int[]> table=profile.coefficients;
         Integer lowest=BatteryDetails.lowestCutoff(table);
         boolean confirmed=BatteryDetails.confirmCompensationFloor(compensationFloorConfirmed,cutoff,lowest,fcc,tailRm);
         boolean useFloor=confirmed&&cutoff!=null&&lowest!=null&&cutoff<lowest;
         Integer calculationCutoff=useFloor?lowest:cutoff;
-        boolean noCompensation=BatteryDetails.noCompensation(calculationCutoff,table);
-        Double rawSoh=BatteryDetails.rawSoh(soh,calculationCutoff,table,useFloor);
-        Integer rawFcc=BatteryDetails.rawFcc(fcc,rawSoh,calculationCutoff,table,design);
-        Integer rawFccAbove=BatteryDetails.rawFccAbove(fcc,soh,calculationCutoff,table,design);
-        Integer qmax=integer(batteryLog.get("batt_qmax"));
-        Integer cycles=readCycleCount();
-        return new JSONObject().put("cycles",jsonValue(cycles)).put("fcc",jsonValue(fcc)).put("rawFcc",jsonValue(rawFcc)).put("rawFccAbove",jsonValue(rawFccAbove))
-            .put("soh",jsonValue(soh)).put("rawSoh",jsonValue(rawSoh)).put("qmax",jsonValue(BatteryDetails.normalizeQmax(qmax,fcc,design)))
-            .put("cutoffMv",jsonValue(cutoff)).put("floatVoltageMv",jsonValue(floatVoltageMv()))
-            .put("compensationCutoffMv",jsonValue(calculationCutoff))
-            .put("compensationFloorConfirmed",confirmed).put("designCapacity",jsonValue(design)).put("noCompensation",noCompensation)
-            .put("serial",jsonValue(optionalText(read(BAT+"battery_sn"))))
-            .put("manufactureDate",jsonValue(optionalText(read(BAT+"battery_manu_date"))))
-            .put("batteryType",jsonValue(optionalText(type))).put("coefficients",relationships);
+        info.put("soh",jsonValue(soh)).put("compensationCutoffMv",jsonValue(calculationCutoff))
+            .put("compensationFloorConfirmed",confirmed).put("noCompensation",BatteryDetails.noCompensation(calculationCutoff,table));
+        if(use==BatteryInfoUse.MORE){
+            JSONArray relationships=new JSONArray();
+            for(int[] row:table)relationships.put(new JSONObject().put("cutoffMv",row[0]).put("fccOffset",row[1]).put("sohOffset",row[2]));
+            info.put("coefficients",relationships).put("serial",jsonValue(optionalText(profile.serial)))
+                .put("manufactureDate",jsonValue(optionalText(profile.date)))
+                .put("batteryType",jsonValue(optionalText(profile.type)));
+            return info.put("legacyCapacity",legacyCapacity(info,table));
+        }
+        Integer battSoh=integer(batteryLog.get("batt_soh"));
+        if(battSoh!=null&&(battSoh<=0||battSoh>100))battSoh=null;
+        Double rawSoh=battSoh!=null?Double.valueOf(battSoh):BatteryDetails.rawSoh(soh,calculationCutoff,table,useFloor);
+        Integer rawFcc=battFcc!=null?null:BatteryDetails.rawFcc(fcc,rawSoh,calculationCutoff,table,design);
+        Integer rawFccAbove=battFcc!=null?null:BatteryDetails.rawFccAbove(fcc,soh,calculationCutoff,table,design,battSoh);
+        return info.put("battSoh",jsonValue(battSoh)).put("rawSoh",jsonValue(rawSoh))
+            .put("rawFcc",jsonValue(rawFcc)).put("rawFccAbove",jsonValue(rawFccAbove));
+    }
+    // The legacy comparison reverses the system's compensation even when gauge readings exist.
+    static JSONObject legacyCapacity(JSONObject info,List<int[]> table)throws JSONException {
+        int cutoff=info.optInt("cutoffMv"),tier=info.optInt("compensationCutoffMv",cutoff);
+        JSONObject result=new JSONObject();
+        if(info.optBoolean("noCompensation")){
+            if(BatteryHistorySnapshot.uncompensatedFccLimited(info,cutoff,true))result.put("fccAbove",info.get("fcc"));
+            return result;
+        }
+        if(cutoff<=0||table.isEmpty())return result;
+        Integer soh=info.isNull("soh")?null:info.getInt("soh");
+        int fcc=info.optInt("fcc"),design=info.optInt("designCapacity");
+        Double rawSoh=BatteryDetails.rawSoh(soh,tier,table,tier>cutoff);
+        return result.put("rawSoh",jsonValue(rawSoh))
+            .put("rawFcc",jsonValue(BatteryDetails.rawFcc(fcc,rawSoh,tier,table,design)))
+            .put("rawFccAbove",jsonValue(BatteryDetails.rawFccAbove(fcc,soh,tier,table,design)));
     }
     static JSONObject readingJson(Core.Reading r,boolean doubleCellCurrent,boolean halfChargeCurrent)throws JSONException {
         JSONObject o=new JSONObject();

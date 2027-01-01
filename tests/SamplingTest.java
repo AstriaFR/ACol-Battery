@@ -3,6 +3,7 @@ package cn.astriafr.acobattery.daemon;
 import java.util.concurrent.atomic.*;
 import java.nio.file.*;
 import java.nio.charset.StandardCharsets;
+import cn.astriafr.acobattery.daemon.BatteryService.BatteryInfoUse;
 
 public final class SamplingTest {
     static void check(boolean value){if(!value)throw new AssertionError();}
@@ -31,22 +32,24 @@ public final class SamplingTest {
             sampling.chargeMs=step;check(sampling.interval(1)==step);
             sampling.sampled(1,500);check(sampling.next==500+step);
             Core.FullGate gate=new Core.FullGate();
-            for(long t=0;t<=180000;t+=step)check(gate.update(tail(t),step)==(t==180000));
+            for(long t=0;t<=60000;t+=step)check(gate.update(tail(t),step)==(t==60000));
+            check(gate.progress(60000)==1);
         }
         Core.FullGate gate=new Core.FullGate();
-        for(long t=0;t<=170000;t+=10000)check(!gate.update(tail(t),10000));
-        check(!gate.update(tail(190000),10000)); // A missing sample resets confirmation.
+        for(long t=0;t<=50000;t+=10000)check(!gate.update(tail(t),10000));
+        check(!gate.update(tail(70000),10000)&&gate.progress(70000)==0);
 
         Core.FullGate changing=new Core.FullGate();
-        for(long t=0;t<=100000;t+=2000)check(!changing.update(tail(t),2000));
-        for(long t=110000;t<180000;t+=10000)check(!changing.update(tail(t),10000));
-        check(changing.update(tail(180000),10000));
+        for(long t=0;t<=30000;t+=2000)check(!changing.update(tail(t),2000));
+        check(changing.progress(30000)==.5);
+        for(long t=40000;t<60000;t+=10000)check(!changing.update(tail(t),10000));
+        check(changing.update(tail(60000),10000));
 
         for(double[] missing:new double[][]{{Double.NaN,1,1},{4450,Double.NaN,1},{4450,1,Double.NaN},{4450,2,1},{4450,1,-1}}){
             Core.FullGate limited=new Core.FullGate();Core.Reading r=tail(0);
             Core.applyTail(r,missing[0],missing[1],missing[2]);check(r.valid());
             for(long t=0;t<=600000;t+=10000){r.elapsed=t;check(!limited.update(r,10000));}
-            for(long t=610000;t<=790000;t+=10000){r=tail(t);check(limited.update(r,10000)==(t==790000));}
+            for(long t=610000;t<=670000;t+=10000){r=tail(t);check(limited.update(r,10000)==(t==670000));}
         }
         Core.Reading notFull=tail(0);Core.applyTail(notFull,4450,0,0);
         check(!new Core.FullGate().update(notFull));
@@ -126,67 +129,203 @@ public final class SamplingTest {
     static void electricalTail(){
         for(int seconds:new int[]{1,10}){
             Core.FullGate gate=new Core.FullGate();long step=seconds*1000L;
-            for(long t=0;t<=300000;t+=step)check(gate.update(electrical(t),step)==(t==300000));
+            for(long t=0;t<=120000;t+=step)check(gate.update(electrical(t),step)==(t==120000));
+            check(gate.deadline()==180000);
         }
         Core.Reading r=electrical(0);check(!r.valid()&&Core.FullGate.electricalCandidate(r));
         r.vmax=4408;check(!Core.FullGate.electricalCandidate(r));
         r.vmax=4410;check(Core.FullGate.electricalCandidate(r));
         r.vmax=4430;
-        for(double current:new double[]{-50,50,Double.NaN,Double.POSITIVE_INFINITY}){r.current=current;check(!Core.FullGate.electricalCandidate(r));}
-        for(double current:new double[]{-49.999,0,49.999}){r.current=current;check(Core.FullGate.electricalCandidate(r));}
+        for(double current:new double[]{-100.001,Double.NaN,Double.POSITIVE_INFINITY,Double.NEGATIVE_INFINITY}){r.current=current;check(!Core.FullGate.electricalCandidate(r));}
+        for(double current:new double[]{-100,-99.999,0,500}){r.current=current;check(Core.FullGate.electricalCandidate(r));}
         r.cellCount=0;check(!Core.FullGate.electricalCandidate(r));
-        r.cellCount=1;r.vmin=4400;r.current=100;check(!Core.FullGate.electricalCandidate(r));
-        r.current=-99.999;check(Core.FullGate.electricalCandidate(r));
+        r.cellCount=1;r.vmin=4400;r.current=-200.001;check(!Core.FullGate.electricalCandidate(r));
+        r.current=-200;check(Core.FullGate.electricalCandidate(r));
         r.online=false;check(!Core.FullGate.electricalCandidate(r));
         r.online=true;r.onlineKnown=false;check(!Core.FullGate.electricalCandidate(r));
 
         Core.FullGate gate=new Core.FullGate();
-        for(long t=0;t<=290000;t+=10000)check(!gate.update(electrical(t),10000));
-        check(!gate.update(electrical(310000),10000)&&gate.progress(310000)==0);
-        for(long t=320000;t<=610000;t+=10000)check(gate.update(electrical(t),10000)==(t==610000));
-        r=electrical(620000);r.online=false;check(!gate.update(r,10000)&&gate.progress(620000)==0);
+        for(long t=0;t<=50000;t+=10000)check(!gate.update(electrical(t),10000));
+        check(!gate.update(electrical(70000),10000)&&gate.progress(70000)==0);
+        for(long t=80000;t<=190000;t+=10000)check(gate.update(electrical(t),10000)==(t==190000));
+        r=electrical(200000);r.online=false;check(gate.update(r,10000)&&gate.progress(200000)==1);
 
         gate=new Core.FullGate();
-        for(long t=0;t<=150000;t+=10000)check(!gate.update(tail(t),10000));
-        for(long t=160000;t<=760000;t+=10000)check(gate.update(electrical(t),10000)==(t==760000));
+        for(long t=0;t<=50000;t+=10000)check(!gate.update(tail(t),10000));
+        for(long t=60000;t<=180000;t+=10000)check(gate.update(electrical(t),10000)==(t==180000));
 
         gate=new Core.FullGate();
-        for(long t=0;t<=600000;t+=10000){
-            r=electrical(t);if(t==240000)Core.applyTail(r,4490,0,1);
-            check(gate.update(r,10000)==(t==600000));
-            if(t==300000)check(gate.progress(t)==.5);
+        for(long t=0;t<=120000;t+=10000){
+            r=electrical(t);if(t==20000)Core.applyTail(r,4490,0,1);
+            check(gate.update(r,10000)==(t==120000));
+            if(t==60000)check(gate.progress(t)==.5);
         }
-        check(gate.vendorLogSeen&&gate.electricalDuration()==600000);
-        gate.interrupt();check(gate.vendorLogSeen&&gate.electricalDuration()==600000&&gate.progress(600000)==0);
-        gate.reset();check(!gate.vendorLogSeen&&gate.electricalDuration()==300000);
+        gate.interrupt();check(gate.progress(130000)==1);
+        r=electrical(140000);r.current=-2500;r.vmax=4200;
+        check(gate.update(r,10000)&&!gate.complete(179999)&&gate.complete(180000));
+        gate.reset();check(gate.progress(180000)==0);
         check(!gate.update(electrical(300000),10000)&&!gate.update(electrical(290000),10000)&&gate.progress(290000)==0);
 
         for(int cells:new int[]{1,2}){
-            gate=new Core.FullGate();r=tail(0);r.cellCount=cells;r.current=cells==2?50:100;
-            for(long t=0;t<=600000;t+=10000){r.elapsed=t;check(!gate.update(r,10000));}
+            for(double charging:new double[]{200.001,200,-500}){
+                gate=new Core.FullGate();r=tail(0);r.cellCount=cells;r.current=-charging/cells;
+                for(long t=0;t<=60000;t+=10000){
+                    r.elapsed=t;check(gate.update(r,10000)==(charging<=200&&t==60000));
+                }
+                if(charging<=200)check(!gate.complete(119999)&&gate.complete(120000));
+            }
         }
     }
 
     static void resumeAfterTail(){
+        RecordTrack track=new RecordTrack(false);track.state=1;track.sampling.next=190000;
+        track.fullGate.confirm(60000);
+        check(track.sampleDeadline()==120000&&track.wakeDeadline()==120000);
+        check(!track.sampleDue(false,119999)&&track.sampleDue(false,120000));
+        track.clearSession();check(!track.fullGate.confirmed()&&track.sampleDeadline()==190000);
         Core.FullGate gate=new Core.FullGate();
-        Core.Reading r=electrical(0);r.cellCount=1;r.current=-75;check(!gate.resumedCharging(r));
-        r.elapsed=15000;r.current=-100;check(!gate.resumedCharging(r));
-        r.elapsed=16000;check(!gate.resumedCharging(r));
+        Core.Reading r=electrical(0);r.cellCount=1;r.current=-200;check(!gate.resumedCharging(r));
+        r.elapsed=15000;check(!gate.resumedCharging(r));
+        r.elapsed=16000;r.current=-200.001;check(!gate.resumedCharging(r));
         r.elapsed=30000;r.current=Double.NaN;check(!gate.resumedCharging(r));
-        r.elapsed=45000;r.current=-100;check(!gate.resumedCharging(r));
+        r.elapsed=45000;r.current=-200.001;check(!gate.resumedCharging(r));
         r.elapsed=90000;check(!gate.resumedCharging(r));
+        r.elapsed=104999;check(!gate.resumedCharging(r));
         r.elapsed=105000;check(gate.resumedCharging(r));
 
         gate.interrupt();r.cellCount=2;
-        r.elapsed=120000;r.current=-49;check(!gate.resumedCharging(r));
-        r.elapsed=135000;r.current=60;check(!gate.resumedCharging(r));
-        r.elapsed=150000;r.current=-50;r.full=true;check(!gate.resumedCharging(r));
+        r.elapsed=120000;r.current=-100;check(!gate.resumedCharging(r));
+        r.elapsed=135000;r.current=500;check(!gate.resumedCharging(r));
+        r.elapsed=150000;r.current=-100.001;r.full=true;check(!gate.resumedCharging(r));
         r.elapsed=165000;r.full=false;check(!gate.resumedCharging(r));
         r.elapsed=180000;r.online=false;check(!gate.resumedCharging(r));
         r.elapsed=195000;r.online=true;check(!gate.resumedCharging(r));
         r.elapsed=210000;check(gate.resumedCharging(r));
     }
 
+    static void legacyCapacity()throws Exception{
+        var table=java.util.List.of(new int[]{3000,800,3},new int[]{3150,1000,7});
+        var info=new org.json.JSONObject().put("cutoffMv",3150).put("designCapacity",6500)
+            .put("fcc",6304).put("soh",99).put("battFcc",5900).put("battSoh",95);
+        var calculated=BatteryService.legacyCapacity(info,table);
+        check(calculated.getDouble("rawSoh")==93&&calculated.getInt("rawFcc")==5374);
+        check(info.getInt("battFcc")==5900&&info.getInt("battSoh")==95);
+        info.put("fcc",6500);
+        var capped=BatteryService.legacyCapacity(info,table);
+        check(capped.isNull("rawFcc")&&capped.getInt("rawFccAbove")==5569);
+        info.put("fcc",5728).put("cutoffMv",2850).put("noCompensation",true)
+            .put("coefficients",new org.json.JSONArray().put(new org.json.JSONObject()
+                .put("cutoffMv",3000).put("fccOffset",800).put("sohOffset",3)));
+        var plain=BatteryService.legacyCapacity(info,table);
+        check(plain.getInt("fccAbove")==5728&&plain.isNull("rawFcc")&&plain.isNull("rawSoh"));
+        info.put("soh",68).put("compensationFloorConfirmed",true).put("compensationCutoffMv",3000).put("noCompensation",false);
+        var floor=BatteryService.legacyCapacity(info,table);
+        check(floor.getDouble("rawSoh")==66.5&&floor.getInt("rawFcc")==5196);
+        check(BatteryService.legacyCapacity(info,java.util.List.of()).length()==0);
+    }
+
+    static void batteryLogCapacity()throws Exception{
+        var service=new BatteryService(null);
+        var log=ChargingLog.sample(null,"/",path->path.endsWith("_head")?
+            ",fcc_ma,batt_soh,batt_rm,batt_fcc,batt_qmax":",300,93,2200,5374,5999").data();
+        var dashboard=service.batteryInfo(BatteryInfoUse.DASHBOARD,false,Double.NaN,log);
+        check(dashboard.getInt("battFcc")==5374&&dashboard.getInt("qmax")==5999);
+        check(!dashboard.has("coefficients")&&!dashboard.has("serial")&&!dashboard.has("legacyCapacity"));
+        var more=service.batteryInfo(BatteryInfoUse.MORE,false,Double.NaN,log);
+        check(more.has("coefficients")&&more.has("serial")&&more.has("legacyCapacity"));
+        check(!more.has("rawSoh")&&!more.has("rawFcc")&&!more.has("qmax"));
+        var direct=service.batteryInfo(BatteryInfoUse.HISTORY,false,Double.NaN,log);
+        check(!direct.has("legacyCapacity")&&!direct.has("serial"));
+        check(direct.getInt("battFcc")==5374&&direct.getInt("battSoh")==93&&direct.isNull("rawFccAbove"));
+        check(!direct.has("qmax"));
+        log.remove("batt_fcc");
+        var partial=service.batteryInfo(BatteryInfoUse.HISTORY,false,Double.NaN,log);
+        check(partial.isNull("battFcc")&&partial.getDouble("rawSoh")==93);
+        for(String invalid:new String[]{"0","-1","","null","NaN","2147483648"}){
+            log.put("batt_fcc",invalid);log.put("batt_soh","101");
+            var bad=service.batteryInfo(BatteryInfoUse.HISTORY,false,Double.NaN,log);
+            check(bad.isNull("battFcc")&&bad.isNull("battSoh"));
+        }
+        log.remove("batt_soh");log.put("batt_fcc","5828");
+        check(service.batteryInfo(BatteryInfoUse.DASHBOARD,false,Double.NaN,log).getInt("battFcc")==5828);
+    }
+    static void gaugeFccRound()throws Exception{
+        var log=new java.util.HashMap<String,String>();
+        log.put("ui_soc","91");
+        check(BatteryService.gaugeSoc("",log)==-1);
+        log.put("batt_soc","42");log.put("batt_rm","2520");
+        check(BatteryService.gaugeSoc("40",log)==40&&BatteryService.gaugeSoc("101",log)==42);
+        check(BatteryService.gaugeSoc("0",log)==0&&BatteryService.gaugeSoc("100",log)==100);
+        check(BatteryService.gaugeRm(Double.NaN,log)==2520&&BatteryService.gaugeRm(2600,log)==2600);
+        check(GaugeFcc.estimate(960,16)==null&&GaugeFcc.estimate(1020,17).mah==6000);
+        check(GaugeFcc.estimate(0,50)==null&&GaugeFcc.estimate(5900,101)==null);
+        var saved=new AtomicReference<String>();
+        var round=new GaugeFcc("boot","",saved::set);
+        check(round.foreground(0,0,0,false)==null);
+        var first=round.foreground(1,2520,42,false);
+        check(first.mah==6000&&Math.abs(first.errorPct()-50.0/42)<1e-8);
+        check(round.foreground(2,1300,20,false)==first);
+        check(round.foreground(3,4800,80,false).mah==6000);
+        check(round.foreground(4,3800,69,true).mah==6000);
+        check(round.foreground(5,4270,70,true).mah==6100);
+        check(round.foreground(6,4340,70,true).mah==6100);
+        check(round.foreground(7,4402,71,true).mah==6200);
+        check(round.foreground(8,4402,71,false).mah==6000);
+        check(!round.unplug(0,75)&&!round.unplug(1,25)&&round.deadline()==Long.MAX_VALUE);
+        check(round.unplug(1000,76)&&!round.unplug(2000,76)&&round.deadline()==31000);
+        var restore=new GaugeFcc("boot",saved.get(),saved::set);
+        check(restore.deadline()==31000&&restore.cached().mah==6000);
+        check(new GaugeFcc("other",saved.get(),saved::set).deadline()==Long.MAX_VALUE);
+        restore.reconnect();
+        check(restore.deadline()==Long.MAX_VALUE&&restore.cached().mah==6000);
+        var offline=new PowerInputs.Result(false,false);
+        check(restore.unplug(2000,100));
+        restore.settle(31999,offline,()->{throw new AssertionError();});
+        restore.settle(32000,offline,()->GaugeFcc.estimate(6400,100));
+        restore.settle(32001,offline,()->{throw new AssertionError();});
+        restore=new GaugeFcc("boot",saved.get(),saved::set);
+        check(restore.foreground(32001,6410,100,false).mah==6400);
+        check(restore.foreground(32002,6420,100,true).mah==6400);
+        var falling=new GaugeFcc("boot",saved.get(),ignored->{});
+        check(falling.foreground(32003,6237,99,false).mah==6300);
+        check(falling.foreground(32004,6240,99,false).mah==6300&&falling.cached().mah==6300);
+        check(restore.foreground(32002,4500,75,false).mah==6400);
+        check(restore.foreground(32003,5500,89,false).mah==6400);
+        check(restore.foreground(32004,0,90,false).mah==6400);
+        check(restore.foreground(32005,5580,90,false).mah==6200);
+        check(restore.foreground(32006,5600,90,false).mah==6200);
+        restore=new GaugeFcc("boot",saved.get(),saved::set);
+        check(restore.foreground(32007,5700,90,false).mah==6200);
+        check(restore.foreground(32008,6300,100,false).mah==6300);
+        check(restore.foreground(32009,6400,100,false).mah==6300);
+        check(restore.foreground(32010,6076,98,false).mah==6200);
+        check(restore.foreground(32011,4600,80,false).mah==6300);
+        check(restore.unplug(33000,80));
+        restore.settle(63000,new PowerInputs.Result(true,false),()->{throw new AssertionError();});
+        check(restore.cached().mah==6300);
+        check(restore.unplug(64000,76));
+        restore.settle(94000,offline,()->GaugeFcc.estimate(4500,75));
+        check(restore.cached().mah==6000&&restore.cached().soc==75);
+        check(restore.foreground(93999,5580,90,true).mah==6000);
+        var service=new BatteryService(null,restore);
+        var info=service.batteryInfo(BatteryInfoUse.DASHBOARD,false,Double.NaN,log);
+        check(info.getInt("estimatedFcc")==6000&&info.isNull("battFcc"));
+        var live=new Core.Reading();live.elapsed=94001;live.rmSource="android";live.rm=8888;
+        log.put("prop_status","1");log.put("batt_soc","70");log.put("batt_rm","4340");
+        service.foregroundFcc(info,log,live,ChargingLog.isCharging(log));
+        check(info.getInt("gaugeSoc")==70&&info.getInt("estimatedFcc")==6200&&restore.cached().mah==6000);
+        log.put("batt_fcc","6100");
+        info=service.batteryInfo(BatteryInfoUse.DASHBOARD,false,Double.NaN,log);
+        live.rm=4100;
+        service.foregroundFcc(info,log,live,true);
+        check(info.getInt("battFcc")==6100&&info.isNull("estimatedFcc")&&!info.has("gaugeSoc"));
+        live.rm=Double.NaN;
+        service.foregroundFcc(info,log,live,true);
+        check(info.getInt("gaugeSoc")==70&&info.isNull("estimatedFcc"));
+        check(restore.unplug(95000,95));
+        restore.settle(125000,offline,()->null);
+        check(new GaugeFcc("boot",saved.get(),saved::set).cached()==null);
+    }
     static void optionalChargingLog(){
         Core.Reading r=new Core.Reading();r.online=false;
         check(ChargingLog.apply(r,null,"/vendor/",path->{throw new AssertionError("Read while unplugged");})==null);
@@ -228,6 +367,12 @@ public final class SamplingTest {
             ChargingLog.sample(null,"/vendor/",path->path.endsWith("_head")?"charge_type":type).applyCharging(r);
             check(r.chargingProtocol==null);
         }
+        ChargingLog.sample(null,"/vendor/",path->path.endsWith("_head")?
+            "charge_type,wired_online,wired_vbus_mv,mmi_chg":"0,1,5020,0").applyCharging(r);
+        check(r.chargingProtocol==null&&r.wiredVbusMv==5020&&r.chargePaused);
+        ChargingLog.sample(null,"/vendor/",path->path.endsWith("_head")?
+            "charge_type,wired_online,wired_vbus_mv,mmi_chg":"0,0,5020,1").applyCharging(r);
+        check(!Core.finite(r.wiredVbusMv)&&!r.chargePaused);
     }
 
     private static void removeFixture(Path root)throws java.io.IOException{
@@ -320,14 +465,16 @@ public final class SamplingTest {
             var log=new java.util.HashMap<String,String>();
             log.put("wired_online","1");
             class Probe {
+                boolean wired;
                 org.json.JSONObject read()throws Exception{
                     var r=new org.json.JSONObject();
-                    live.append(r,1000,0,1,"0".equals(log.get("wired_online")),Double.NaN,log);
+                    wired=live.append(r,1000,0,1,"0".equals(log.get("wired_online")),Double.NaN,log);
                     return r;
                 }
             }
             Probe probe=new Probe();
             var r=probe.read();
+            check(probe.wired);
             check(r.getDouble("usbInputVoltage")==4942&&r.getDouble("usbInputCurrent")==494);
             check(Math.abs(r.getDouble("usbInputWatts")-2.441348)<1e-8&&!r.has("handshake"));
             Files.writeString(current,"0");
@@ -352,10 +499,10 @@ public final class SamplingTest {
             live.append(home,1500,0,1,false,9000,null);
             check(!home.has("usbInputWatts")&&!home.has("usbInputCurrent"));
             log.put("wired_online","0");
-            check(!probe.read().has("usbInputWatts"));
+            check(!probe.read().has("usbInputWatts")&&!probe.wired);
             log.put("wired_online","1");
             Files.writeString(online,"0");
-            check(!probe.read().has("usbInputCurrent"));
+            check(!probe.read().has("usbInputCurrent")&&!probe.wired);
         }finally{removeFixture(root);}
     }
 
@@ -470,7 +617,7 @@ public final class SamplingTest {
             check(!probe.get(75200,15,5000).has("handshake"));
             Files.writeString(usb.resolve("online"),"0");
             var wireless=probe.get(75300,15,5000);
-            check(!wireless.has("chargingProtocol")&&wireless.getJSONObject("handshake").getInt("mw")==50000);
+            check("无线充电".equals(wireless.getString("chargingProtocol"))&&wireless.getJSONObject("handshake").getInt("mw")==50000);
             Files.writeString(supply.resolveSibling("wireless").resolve("online"),"0");
             check(!probe.get(75400,15,5000).has("handshake"));
             Files.writeString(usb.resolve("voltage_now"),"9000000");
@@ -801,7 +948,17 @@ public final class SamplingTest {
             log.put("prop_status",status);
             check(!ChargingThermal.confirmedOffline(false,log));
         }
-        log.put("prop_status","2");log.put("batt_full","1");
+        log.put("prop_status","1");
+        check(ChargingLog.isCharging(log)); // wireless, no wired protocol reported
+        log.put("wired_online","1");
+        for(String type:new String[]{"0","1","8","13","14","15","99"}){
+            log.put("charge_type",type);
+            check(ChargingLog.isCharging(log));
+        }
+        log.put("wired_online","0");
+        log.put("batt_full","1");
+        check(!ChargingLog.isCharging(log));
+        log.put("prop_status","2");
         check(!ChargingThermal.confirmedOffline(false,log));
         check(ChargingThermal.pollInterval(false,true)==60000);
         check(ChargingThermal.pollInterval(false,false)==15000);
@@ -814,11 +971,182 @@ public final class SamplingTest {
         check(ChargingThermal.fullCheckDue(1,0,false,true,true)); // settings changed
     }
 
+    private static void shellTemperatureSources(){
+        ShellTemperature.Reading sample=ShellTemperature.select(ShellTemperature.parseProc(" 30989\n"),"360",()->{
+            throw new AssertionError("valid Horae temperature must skip the emulated zone");
+        });
+        check(sample.control==309&&sample.curve==309);
+        sample=ShellTemperature.select(ShellTemperature.parseProc("42200"),"330",()->360);
+        check(sample.control==422&&sample.curve==422&&sample.proc==422);
+        for(String bad:new String[]{null,"","unavailable","0","-1","125001","-40001","99999999999"}){
+            sample=ShellTemperature.select(ShellTemperature.parseProc(bad),"317",()->360);
+            check(sample.control==360&&sample.curve==317&&sample.proc==null);
+        }
+        sample=ShellTemperature.select(null,"394",()->360);
+        check(sample.control==394&&sample.curve==394);
+        sample=ShellTemperature.select(null,null,()->367);
+        check(sample.control==367&&sample.curve==367);
+        sample=ShellTemperature.select(null,"354",()->null);
+        check(sample.control==354&&sample.curve==354);
+        sample=ShellTemperature.select(null,"bad",()->null);
+        check(sample.control==null&&sample.curve==null);
+    }
+
+    private static void shellSamplerZones()throws Exception{
+        Path root=Files.createTempDirectory("acol-shell-sampler");
+        Path skin=root.resolve("thermal_zone0"),back=root.resolve("thermal_zone1");
+        try{
+            Files.createDirectories(skin);
+            Files.createDirectories(back);
+            Files.write(skin.resolve("type"),"skin".getBytes(StandardCharsets.UTF_8));
+            Files.write(skin.resolve("temp"),"41000".getBytes(StandardCharsets.UTF_8));
+            Files.write(back.resolve("type"),"shell_back".getBytes(StandardCharsets.UTF_8));
+            Files.write(back.resolve("temp"),"37000".getBytes(StandardCharsets.UTF_8));
+            ShellTemperature.Sampler controller=new ShellTemperature.Sampler(root);
+            ShellTemperature.Sampler display=new ShellTemperature.Sampler(root);
+            check(controller.read(0,"390",320).control==320);
+            check(display.read(0,"390",320).control==320);
+            check(controller.read(1,"350",null).control==370);
+            check(display.read(1,"350",null).control==370);
+            check(display.read(2,"390",null).control==390);
+            check(display.read(2,"390",null).curve==390);
+            Files.write(back.resolve("temp"),"bad".getBytes(StandardCharsets.UTF_8));
+            check(display.read(3,"355",null).control==355);
+            check(display.read(4,"bad",null).control==null);
+            Files.write(back.resolve("temp"),"38000".getBytes(StandardCharsets.UTF_8));
+            check(controller.read(4,"350",null).control==380);
+            check(display.read(4,"350",null).control==350);
+            check(display.read(60001,"350",null).control==380);
+        }finally{
+            for(Path zone:new Path[]{skin,back}){
+                Files.deleteIfExists(zone.resolve("type"));
+                Files.deleteIfExists(zone.resolve("temp"));
+                Files.deleteIfExists(zone);
+            }
+            Files.deleteIfExists(root);
+        }
+    }
+
+    static void chargerDetails()throws Exception{
+        ChargerDetails.Capabilities caps=new ChargerDetails.Capabilities();
+        ChargerDetails d=new ChargerDetails(caps);
+        java.util.Map<String,String> nodes=new java.util.HashMap<>();
+        java.util.Map<String,String> log=new java.util.HashMap<>();
+        nodes.put("/sys/class/power_supply/battery/resistance","85000");
+        nodes.put("/proc/oplus-votable/UFCS_CURR/status","UFCS_CURR: ADAPTER_IMAX_VOTER: en=1, v=6000\n"+
+            "UFCS_CURR: CABLE_MAX_VOTER: en=1 v=5000\nUFCS_CURR: MAX_VOTER: en=1 v=4000");
+        nodes.put("/proc/oplus-votable/PPS_CURR/status","PPS_CURR: CABLE_MAX_VOTER: en=0 v=3000\n"+
+            "UFCS_CURR: ADAPTER_IMAX_VOTER: en=1 v=9000");
+        java.util.function.Function<String,String> read=p->nodes.getOrDefault(p,"");
+        d.transition(true,15,5000,12000);
+        String stat="OPLUS_CHG[TRACK]([oplus_chg_track_stats_emit_adapter][5092]): adapter_stat session:101 "+
+            "stat[power_mode:wired adapter_t:ufcs_oplus last_adapter_t:unknow adapter_id:0x4642 emark_power:132000 power:100000]";
+        for(String prefix:new String[]{"6,120,4999999,-;","14,121,6000000,-;"}){
+            byte[] bytes=(prefix+stat).getBytes(StandardCharsets.US_ASCII);
+            d.message(bytes,bytes.length);
+            check(!d.values(log,read,true).has("adapterId"));
+        }
+        byte[] bytes=("6,122,5000000,-;"+stat).getBytes(StandardCharsets.US_ASCII);
+        d.message(bytes,bytes.length);
+        d.accept("OPLUS_CHG[UFCS] emark: cable_type=oplus, hw_ver=170, curr_max=12000 mA, vol_max=20000mV,");
+        d.accept("OPLUS_CHG[UFCS] mos_node_impedance: r_mohm = 320, iin = 5000");
+        d.accept("OPLUS_CHG[UFCS] input_node_impedance: r_mohm = 200, iin = 1799");
+        d.accept("OPLUS_CHG[UFCS] input_node_impedance: r_mohm = 500, iin = 5000");
+        check(!d.values(log,read,true).has("inputMohm"));
+        for(int r:new int[]{93,88,41})d.accept("OPLUS_CHG[UFCS] ufcs_input_node: r_mohm="+r+", iin=1800");
+        org.json.JSONObject v=d.values(log,read,true);
+        check(v.getString("adapterType").equals("ufcs_oplus")&&v.getString("adapterId").equals("0x4642"));
+        check(v.getInt("reportedMw")==100000&&v.getInt("adapterLimitMa")==6000&&v.getInt("cableLimitMa")==5000);
+        check(v.getInt("emarkMv")==20000&&v.getInt("emarkMa")==12000&&v.getInt("inputMohm")==88);
+        check(v.getInt("batteryResistanceRaw")==85000);
+        for(int i=0;i<32;i++)d.accept("OPLUS_CHG[UFCS] input_node: r_mohm=120, iin=3000");
+        check(d.values(log,read,true).getInt("inputMohm")==120);
+        d.accept(stat.replace("session:101","session:102"));
+        check(!d.values(log,read,true).has("inputMohm")&&!d.values(log,read,true).has("emarkMv"));
+        d.accept("OPLUS_CHG[ADSP] PD_SOURCECAP_DONE");
+        check(!d.values(log,read,true).has("adapterId"));
+        d.accept("OPLUS_CHG[UFCS] oplus_ufcs_set_adapter_id set adapter_id=17986");
+        check(d.values(log,read,true).getString("adapterId").equals("0x4642"));
+        d.transition(true,8,5000,14000);
+        log.put("adapter_id","0x69");
+        nodes.put("/sys/class/oplus_chg/common/adapter_power","55000");
+        v=d.values(log,read,true);
+        check(v.getInt("adapterMw")==55000&&!v.has("adapterId")&&!v.has("cableLimitMa")&&!v.has("adapterLimitMa"));
+        d.transition(true,14,5000,14500);
+        check(d.values(log,read,true).getString("adapterId").equals("0x69"));
+        d.transition(false,0,15000,15000);
+        v=d.values(log,read,true);
+        check(v.length()==3&&v.getInt("batteryResistanceRaw")==85000&&v.getInt("adapterMw")==55000);
+        // No session cache after disconnect, but valid current driver readings remain visible.
+        d.accept(stat);
+        d.accept("OPLUS_CHG[UFCS] emark: cable_type=oplus, curr_max=12000 mA, vol_max=20000mV,");
+        v=d.values(log,read,true);
+        check(!v.has("adapterType")&&!v.has("adapterId")&&!v.has("reportedMw")&&!v.has("emarkMa")&&!v.has("inputMohm"));
+        d.transition(false,15,16000,16000);
+        v=d.values(log,read,true);
+        check(v.has("chargeType")&&v.getInt("adapterLimitMa")==6000&&v.getInt("cableLimitMa")==5000);
+        d.transition(false,0,17000,17000);
+        nodes.clear();log.clear();
+        check(d.values(log,read,true).length()==0);
+        log.put("charge_type","0");
+        nodes.put("/sys/class/oplus_chg/common/adapter_power","0");
+        nodes.put("/proc/oplus-votable/UFCS_CURR/status","UFCS_CURR: ADAPTER_IMAX_VOTER: en=0 v=0\nUFCS_CURR: CABLE_MAX_VOTER: en=0 v=0");
+        v=d.values(log,read,true,p->p.equals("/dev/kmsg")||nodes.containsKey(p));
+        org.json.JSONObject available=v.getJSONObject("available");
+        check(v.getInt("adapterMw")==0&&available.optBoolean("adapterType")&&available.optBoolean("adapterMw"));
+        check(available.optBoolean("adapterLimitMa")&&available.optBoolean("cableLimitMa")&&!v.has("adapterLimitMa")&&!v.has("cableLimitMa"));
+        check(available.optBoolean("emark")&&available.optBoolean("inputMohm")&&!available.optBoolean("batteryResistanceRaw"));
+        check(!v.has("adapterId")&&!v.has("reportedMw")&&!v.has("emarkMa")&&!v.has("inputMohm"));
+        v=d.values(log,read,true,p->p.endsWith("/battery/resistance"));
+        check(v.getJSONObject("available").optBoolean("batteryResistanceRaw")&&!v.has("batteryResistanceRaw"));
+        // Capability flags survive reopening, but no old session values do.
+        ChargerDetails reopened=new ChargerDetails(caps);
+        java.util.function.Predicate<String> present=p->p.equals("/dev/kmsg")||nodes.containsKey(p);
+        v=reopened.values(log,read,true,present);
+        check(v.getJSONObject("available").optBoolean("emark")&&v.getJSONObject("available").optBoolean("inputMohm")&&!v.has("emarkMa")&&!v.has("inputMohm"));
+        nodes.put("/proc/oplus-votable/UFCS_CURR/status","temporary read error");
+        v=reopened.values(log,read,true,present);
+        check(v.getJSONObject("available").optBoolean("adapterLimitMa")&&v.getJSONObject("available").optBoolean("cableLimitMa")&&!v.has("adapterLimitMa"));
+        nodes.put("/proc/oplus-votable/UFCS_CURR/status","UFCS_CURR: MAX_VOTER: en=1 v=9000");
+        v=reopened.values(log,read,true,present);
+        check(!v.getJSONObject("available").optBoolean("adapterLimitMa")&&!v.getJSONObject("available").optBoolean("cableLimitMa"));
+        ChargerDetails fresh=new ChargerDetails();
+        v=fresh.values(log,read,true,present);
+        check(!v.getJSONObject("available").optBoolean("emark")&&!v.getJSONObject("available").optBoolean("inputMohm"));
+        // A transient log-content read failure must not hide a supported driver field.
+        java.util.Map<String,String> noLog=java.util.Collections.emptyMap();
+        v=fresh.values(noLog,read,true,p->p.endsWith("battery_log_head")||p.endsWith("battery_log_content"));
+        check(v.getJSONObject("available").optBoolean("adapterType")&&!v.has("chargeType"));
+        // Unknown plug time must not accept older kernel messages.
+        fresh.transition(true,15,0,20000);
+        byte[] older=("6,200,19999999,-;"+stat).getBytes(StandardCharsets.US_ASCII);
+        fresh.message(older,older.length);
+        check(!fresh.values(log,read,true).has("adapterId"));
+        byte[] current=("6,201,20000000,-;"+stat).getBytes(StandardCharsets.US_ASCII);
+        fresh.message(current,current.length);
+        check(fresh.values(log,read,true).has("adapterId"));
+    }
+
+    static void batteryProfileCache(){
+        BatteryService.MoreProfileCache cache=new BatteryService.MoreProfileCache();
+        java.util.concurrent.atomic.AtomicInteger reads=new java.util.concurrent.atomic.AtomicInteger();
+        BatteryService.BatteryProfile first=new BatteryService.BatteryProfile("type","serial","date",java.util.Collections.singletonList(new int[]{2700,20,1}));
+        BatteryService.BatteryProfile incomplete=new BatteryService.BatteryProfile("type","","",java.util.Collections.emptyList());
+        java.util.function.Supplier<BatteryService.BatteryProfile> loader=()->reads.incrementAndGet()==1?first:incomplete;
+        check(cache.get(1000,loader)==first&&cache.get(60999,loader)==first&&reads.get()==1);
+        check(cache.get(61000,loader)==incomplete&&cache.get(70999,loader)==incomplete&&reads.get()==2);
+        check(cache.get(71000,loader)==incomplete&&reads.get()==3);
+    }
+
     public static void main(String[] args)throws Exception{
+        chargerDetails();
+        batteryProfileCache();
+        shellTemperatureSources();
+        shellSamplerZones();
         protocolVoteRecovery();
         powerRetries();chargingStandby();
         monitorSize();monitorPosition();monitorTint();
-        reuseGameCharge();chargeTail();electricalTail();resumeAfterTail();optionalChargingLog();
+        reuseGameCharge();chargeTail();electricalTail();resumeAfterTail();optionalChargingLog();batteryLogCapacity();legacyCapacity();gaugeFccRound();
         screenFallback();missedScreenOn();powerInputFallback();systemPowerFallback();usageCaptureCadence();
         chargingHandshake();usbInputMeasurements();alternateBatteryAndGaugeFallback();batteryLogCurrent();performanceAndMemoryMetrics();
         System.out.println("Sampling: charge reuse, tail rules, fallbacks, battery discovery and performance/memory metrics passed");

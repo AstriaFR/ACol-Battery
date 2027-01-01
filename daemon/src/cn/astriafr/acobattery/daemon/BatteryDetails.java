@@ -91,12 +91,15 @@ public final class BatteryDetails {
         return value>0&&value<=Integer.MAX_VALUE?(int)value:null;
     }
     public static Integer rawFccAbove(Integer fcc,Integer soh,Integer cutoff,List<int[]> coefficients,Integer design){
+        return rawFccAbove(fcc,soh,cutoff,coefficients,design,null);
+    }
+    static Integer rawFccAbove(Integer fcc,Integer soh,Integer cutoff,List<int[]> coefficients,Integer design,Integer gaugeSoh){
         if(fcc==null||fcc<=0||cutoff==null||cutoff<=0)return null;
         int[] row=coefficient(coefficients,cutoff);
         if(row==null||row[1]<=0)return null;
-        int maxRaw=maxRawSoh(soh,row[2]);
+        int maxRaw=gaugeSoh!=null?gaugeSoh:maxRawSoh(soh,row[2]);
         boolean fccCapped=design!=null&&design>0&&fcc>=design;
-        if(!fccCapped&&(soh==null||!ambiguousRawSoh(soh,row[2],maxRaw)))return null;
+        if(!fccCapped&&(gaugeSoh!=null||soh==null||!ambiguousRawSoh(soh,row[2],maxRaw)))return null;
         // The largest possible SOH gives the largest offset. Print a strict lower bound.
         long bound=(long)fcc-(long)row[1]*(maxRaw==0?100:maxRaw)/100-1;
         return bound>0?(int)bound:null;

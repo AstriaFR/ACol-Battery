@@ -135,6 +135,38 @@ static int restore_fv(const struct lease *state,int *attempt) {
     return !state->fv_active||(read_number(value)==state->fv_saved&&read_number(active)==enabled&&write_fv(active,1));
 }
 
+// A separate marker also covers shell simulation when acceleration is off.
+// Never accept a path from the marker or reset a zone that changed identity.
+#include "advanced_watchdog.h"
+#define SHELL_MARKER DATA "/shell-temperature.lease"
+#ifndef THERMAL_ROOT
+#define THERMAL_ROOT "/sys/class/thermal"
+#endif
+static int recover_shell_temperature(const char *boot) {
+    FILE *file=fopen(SHELL_MARKER,"r");
+    if(!file)return errno==ENOENT;
+    char saved[37],extra,type[32],path[128];
+    unsigned zone;
+    int valid=fscanf(file,"%36s %6u %c",saved,&zone,&extra)==2&&strlen(saved)==36&&!ferror(file);
+    fclose(file);
+    if(!valid)return 0;
+    if(!strcmp(saved,boot)){
+        snprintf(path,sizeof(path),THERMAL_ROOT "/thermal_zone%u/type",zone);
+        file=fopen(path,"r");
+        if(!file)return 0;
+        int matches=fscanf(file,"%31s",type)==1&&!strcmp(type,"shell_back");
+        fclose(file);
+        if(!matches)return 0;
+        snprintf(path,sizeof(path),THERMAL_ROOT "/thermal_zone%u/emul_temp",zone);
+        int fd=open(path,O_WRONLY|O_CLOEXEC);
+        if(fd<0)return 0;
+        int written=write(fd,"0",1)==1;
+        close(fd);
+        if(!written)return 0;
+    }
+    return unlink(SHELL_MARKER)==0||errno==ENOENT;
+}
+
 // Retry reads only. Never replay an earlier driver write after an uncertain result.
 static const char *recover_lease_issue(const char *boot,int *attempt) {
     struct lease state;
@@ -201,7 +233,7 @@ static int wait_lease_change(int fd,const sigset_t *mask) {
         for(ssize_t pos=0;pos<count;){
             const struct inotify_event *event=(const struct inotify_event *)(buffer+pos);
             if(event->mask&(IN_IGNORED|IN_UNMOUNT|IN_DELETE_SELF|IN_MOVE_SELF|IN_Q_OVERFLOW))return -1;
-            if(event->len&&!strcmp(event->name,LEASE_NAME))changed=1;
+            if(event->len&&(!strcmp(event->name,LEASE_NAME)||!strcmp(event->name,ADV_NAME)))changed=1;
             pos+=sizeof(*event)+event->len;
         }
         if(changed)return 0;
@@ -235,7 +267,10 @@ static int supervise_recorder(void) {
         long long now;
         do{now=elapsed_ms();}while(now<0&&retry_startup(&attempt));
         issue=now<0?"原生监护无法读取 CLOCK_BOOTTIME":recover_lease_issue(boot,&attempt);
+        if(!recover_shell_temperature(boot)&&!issue)issue="无法解除壳温模拟";
     }
+    int advanced_ready=has_boot&&recover_advanced(boot);
+    if(!advanced_ready&&!issue)issue="进阶接管尚未恢复";
     int watch=issue==NULL;
     struct sigaction sa;
     memset(&sa,0,sizeof(sa));
@@ -256,7 +291,9 @@ static int supervise_recorder(void) {
         sigaction(SIGCHLD,&dfl,NULL);
         sigprocmask(SIG_SETMASK,&oldmask,NULL);
         if(prctl(PR_SET_PDEATHSIG,SIGKILL)<0||getppid()!=supervisor)_exit(1);
+        unsetenv("ACO_ADVANCED_WATCHDOG");
         if(watch){
+            if(advanced_ready&&setenv("ACO_ADVANCED_WATCHDOG","1",1)<0)_exit(1);
             if(setenv("ACO_CHARGING_WATCHDOG","1",1)<0)_exit(1);
             unsetenv("ACO_CHARGING_WATCHDOG_ERROR");
         }else{
@@ -287,7 +324,10 @@ static int supervise_recorder(void) {
         int live=load_lease(boot,&state);
         long long now=elapsed_ms();
         int active=live==1&&strcmp(state.node,"-")!=0;
-        if((live!=0&&live!=1)||(active&&(now<0||now>=state.deadline))){
+        struct advanced_lease adv;
+        int advanced=advanced_load(boot,&adv);
+        if((live!=0&&live!=1)||(active&&(now<0||now>=state.deadline))||
+            (advanced!=0&&(advanced!=1||now<0||now>=adv.deadline))){
             // Switch to a blocking wait so the recorder cannot write after recovery.
             kill(child,SIGKILL);
             timed_out=1;
@@ -295,7 +335,7 @@ static int supervise_recorder(void) {
             continue;
         }
         // Cooldown and FV alone need exit recovery but have no deadline.
-        if(!active&&can_wait){
+        if(!active&&!advanced&&can_wait){
             if(lease_fd<0){
                 lease_fd=watch_lease();
                 if(lease_fd>=0)continue; // Re-read after arming to close the rename race.
@@ -306,7 +346,8 @@ static int supervise_recorder(void) {
         sigtimedwait(&chld,NULL,&wait_step);
     }
     if(lease_fd>=0)close(lease_fd);
-    if(has_boot)recover_lease(boot);
+    // Revoke the forced current before restoring the PPS overcurrent threshold.
+    if(has_boot){recover_lease(boot);recover_advanced(boot);recover_shell_temperature(boot);}
     if(timed_out)return 75;
     return WIFEXITED(status)?WEXITSTATUS(status):1;
 }

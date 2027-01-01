@@ -16,15 +16,14 @@ import org.json.JSONObject;
 final class WirelessCharging {
     static final String ACTION="set_wireless";
     private static final String RX="WLS_RX_DISABLE", QUIET="WLS_QUIET_MODE", FAST_OFF="WLS_FASTCHG_DISABLE";
-    private static final String[] CURRENTS={"WLS_NOR_ICL","WLS_NOR_FCC","WLS_FCC"};
+    private static final OplusVotes.Node[] CURRENTS={OplusVotes.Node.WLS_NOR_ICL,OplusVotes.Node.WLS_NOR_FCC,OplusVotes.Node.WLS_FCC};
     private static final String[] MODES={"bpp","epp","epp-plus","airvooc","airsvooc"};
     private static final String[] TYPES={"无线充电","Qi BPP","Qi EPP","Qi EPP+","AIRVOOC","AIRSUPERVOOC","无线快充 PD_65W"};
     private static final Pattern TYPE=Pattern.compile("(?:^|,)\\s*wls_type=(\\d{1,2})(?:,|$)");
     private final Path root,psy,proc,oplus;
-    private final Writer writer;
-    interface Writer {void write(Path path,String value)throws IOException;}
+    private final OplusVotes.Writer writer;
     WirelessCharging(Path root){this(root,OplusVotes::write);}
-    WirelessCharging(Path root,Writer writer){
+    WirelessCharging(Path root,OplusVotes.Writer writer){
         this.root=root;this.writer=writer;
         psy=root.resolve("sys/class/power_supply");
         proc=root.resolve("proc/wireless");
@@ -112,11 +111,48 @@ final class WirelessCharging {
         int icon=number(oplus.resolve("common/protocol_type"));
         return icon==1||icon==2||number(oplus.resolve("battery/fast_charge"))==1;
     }
-    JSONObject tier()throws JSONException{
+    int tierMw(){
         int mw=number(oplus.resolve("common/adapter_power"));
-        return mw>=100&&mw<=300000?new JSONObject().put("source","wireless").put("mw",mw):null;
+        return mw>=100&&mw<=300000?mw:0;
     }
-    boolean receiving(){return supply(true)!=null&&!transmitting(tx());}
+    JSONObject tier()throws JSONException{
+        int mw=tierMw();
+        return mw>0?new JSONObject().put("source","wireless").put("mw",mw):null;
+    }
+
+    static final class Link {
+        static final Link HOLD=new Link(-1,"无线连接保持"), OVERLAP=new Link(-1,"有线 / 无线接入"), TX=new Link(-1,"—");
+        final int type;
+        final String protocol;
+        private Link(int type,String protocol){this.type=type;this.protocol=protocol;}
+        boolean receiving(){return type>=0;}
+    }
+
+    // Some receivers publish the tier before the actual protocol name.
+    static boolean moreSpecific(String next,String previous){
+        if(!TYPES[0].equals(previous)&&!"无线快充".equals(previous))return false;
+        for(int i=1;i<TYPES.length;i++)if(TYPES[i].equals(next))return true;
+        return false;
+    }
+
+    // A null link leaves the wired path in charge. Transitional states are live-only.
+    private Link link(Path path,boolean usb){
+        boolean keep=holding(path);
+        if(keep)return usb?null:Link.HOLD;
+        int type=type();
+        if(type==7)return usb?null:Link.TX;
+        if(usb)return number(path.resolve("voltage_now"))>0&&number(path.resolve("current_now"))>0
+            ?Link.OVERLAP:null;
+        return new Link(type,type>0&&type<TYPES.length?TYPES[type]:fastHint()?"无线快充":TYPES[0]);
+    }
+
+    Link recordLink(boolean wiredOffline){
+        Path path=supply(true);
+        if(path==null)return null;
+        boolean usb=!wiredOffline&&Boolean.TRUE.equals(PowerInputs.parseOnline(read(psy.resolve("usb/online"))));
+        if(transmitting(tx()))return usb?null:Link.TX;
+        return link(path,usb);
+    }
 
     // A true return consumes the adapter stream. Never recycle a USB cache for RX.
     boolean append(JSONObject r,Boolean usb,boolean wiredOffline,boolean details)throws JSONException{
@@ -131,30 +167,26 @@ final class WirelessCharging {
         }
         Path path=supply(true);
         if(path==null)return false;
-        boolean keep=holding(path);
-        if(Boolean.TRUE.equals(usb)&&!wiredOffline){
-            if(!keep&&number(path.resolve("voltage_now"))>0&&number(path.resolve("current_now"))>0){
-                r.put("wirelessOverlap",true);
-                return true;
-            }
-            return false;
+        Link link=link(path,Boolean.TRUE.equals(usb)&&!wiredOffline);
+        if(link==null)return false;
+        if(link==Link.OVERLAP){
+            r.put("wirelessOverlap",true);
+            return true;
         }
-        if(keep){
+        if(link==Link.HOLD){
             r.put("wirelessRx",true).put("wirelessHolding",true);
             return true;
         }
-        int type=type();
-        if(type==7){
+        if(link==Link.TX){
             if(details)r.put("wirelessTx","enable");
             return true;
         }
         r.put("wirelessRx",true);
-        String protocol=type>0&&type<TYPES.length?TYPES[type]:fastHint()?"无线快充":TYPES[0];
-        r.put("wirelessProtocol",protocol);
+        r.put("chargingProtocol",link.protocol).put("wirelessProtocol",link.protocol);
         r.put("handshake",tier());
         if(details){
             measurements(r,path);
-            limits(r,type);
+            limits(r,link.type);
         }
         return true;
     }
@@ -199,15 +231,21 @@ final class WirelessCharging {
     private static boolean editable(Path control,Vote vote){
         return vote.valid&&bit(vote.value)&&!"DEBUG_FORCE_CLIENT".equals(vote.winner)&&Files.isWritable(control);
     }
+    synchronized void applyCurrent(OplusVotes.Node node,Integer value,OplusVotes.Writer write)throws IOException{
+        if(!node.wirelessCurrent()||value!=null&&!supported())throw new IOException("无线充电接口不可用。");
+        OplusVotes.applyOverride(status(node.name()).getParent(),value,write);
+    }
     synchronized JSONObject settings()throws JSONException{
         if(!supported())return null;
         JSONObject out=new JSONObject();
         Vote rx=vote(RX),quiet=vote(QUIET),off=vote(FAST_OFF);
-        for(String key:CURRENTS){
+        for(OplusVotes.Node node:CURRENTS){
+            String key=node.name();
             Vote vote=vote(key);
             if(!vote.valid)continue;
-            JSONObject data=new JSONObject();
-            if(vote.value>=0)data.put("ma",vote.value);
+            JSONObject data=new JSONObject().put("max",node.maximum);
+            if(vote.value>=0)data.put("ma",vote.value).put("effective",vote.value);
+            OplusVotes.describeForce(node,status(key).getParent(),data);
             if(!"none".equals(vote.winner))data.put("source",vote.winner);
             String gate="WLS_FCC".equals(key)?FAST_OFF:"WLS_NOR_ICL".equals(key)?"WLS_NOR_INPUT_DISABLE":"WLS_NOR_OUT_DISABLE";
             Vote block=rx.value==1?rx:FAST_OFF.equals(gate)?off:vote(gate);

@@ -190,10 +190,12 @@ internal open class Design(val app:MainActivity) {
         },25,51)
         put(Space(app),1,8)
     }
-    fun LinearLayout.toggle(name:String,checked:Boolean,custom:(()->Unit)?=null,info:(()->Unit)?=null,enabled:Boolean=true,change:(Boolean)->Unit){
+    fun LinearLayout.toggle(name:String,checked:Boolean,custom:(()->Unit)?=null,info:(()->Unit)?=null,enabled:Boolean=true,
+                            beforeSwitch:(LinearLayout.()->Unit)?=null,change:(Boolean)->Unit){
         val bar=box(true)
         bar.heading(name,info=info)
         if(custom!=null)bar.customize(click=custom)
+        beforeSwitch?.invoke(bar)
         bar.put(switchView(checked),24,42).alpha=if(enabled)1f else .45f
         bar.isEnabled=enabled
         if(enabled)bar.press{change(!checked)}

@@ -9,8 +9,9 @@ import java.util.zip.*;
 
 /** Extract our signed APK's payload without a root manager's BusyBox. */
 public final class RuntimePayload {
+    public static final String DAEMON="bin/daemon.dex.jar";
     public static final List<String> FILES=Collections.unmodifiableList(Arrays.asList(
-        "bin/daemon.dex.jar","bin/libcurvewait.so","bin/aco-launcher","boot.sh","service.sh","transfer.sh"));
+        DAEMON,"bin/libcurvewait.so","bin/aco-launcher","bin/advanced.zip","boot.sh","service.sh","transfer.sh"));
     private static final long MAX_FILE_BYTES=8*1024*1024, MAX_TOTAL_BYTES=32*1024*1024;
     private RuntimePayload(){}
 
@@ -21,6 +22,31 @@ public final class RuntimePayload {
         StringBuilder value=new StringBuilder();
         for(byte b:digest)value.append(String.format(Locale.ROOT,"%02x",b&255));
         return value.toString();
+    }
+    private static String jarHash(InputStream in)throws IOException{
+        MessageDigest hash;
+        try{hash=sha256();}catch(java.security.NoSuchAlgorithmException impossible){throw new AssertionError(impossible);}
+        byte[] buffer=new byte[16384];int n,total=0;
+        while((n=in.read(buffer))!=-1){
+            total+=n;
+            if(total>MAX_FILE_BYTES)throw new IOException("后台程序大小异常。");
+            hash.update(buffer,0,n);
+        }
+        if(total==0)throw new IOException("后台程序内容为空。");
+        return hex(hash.digest());
+    }
+    /** Read the JAR inside the signed APK, independently of the outer ZIP fingerprint. */
+    public static String packagedDaemon(InputStream payload)throws IOException{
+        try(ZipInputStream zip=new ZipInputStream(payload)){
+            ZipEntry entry;
+            while((entry=zip.getNextEntry())!=null)if(DAEMON.equals(entry.getName()))return jarHash(zip);
+        }
+        throw new IOException("后台安装文件缺少记录程序。");
+    }
+    public static String daemonHash(File directory)throws IOException{
+        File jar=new File(directory,DAEMON);
+        if(!Files.isRegularFile(jar.toPath(),LinkOption.NOFOLLOW_LINKS))throw new IOException("后台程序缺失或路径异常。");
+        try(InputStream in=new FileInputStream(jar)){return jarHash(in);}
     }
     private static String contentsDigest(byte[][] entries)throws Exception{
         MessageDigest hash=sha256();

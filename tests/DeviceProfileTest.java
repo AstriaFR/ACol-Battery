@@ -1,5 +1,6 @@
 package cn.astriafr.acobattery.daemon;
 
+import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
@@ -37,10 +38,10 @@ public final class DeviceProfileTest {
     private static void adapterGroups(){
         check(ChargingThermal.protocol(8)==OplusVotes.Node.PPS_CURR,"PPS control");
         check(ChargingThermal.protocol(15)==OplusVotes.Node.UFCS_CURR,"UFCS control");
-        check(!Arrays.asList(ChargingCompatibility.PROTOCOLS).contains(OplusVotes.Node.VOOC_CURR),
-            "never clear a manual VOOC vote on enable");
+        check(ChargingThermal.protocol(14)==OplusVotes.Node.VOOC_CURR,"SVOOC current");
+        check(Arrays.asList(ChargingCompatibility.PROTOCOLS).contains(OplusVotes.Node.VOOC_CURR),"probe SVOOC");
         for(int type=1;type<=16;type++){
-            boolean vendor=type!=8&&type!=15;
+            boolean vendor=type!=8&&type!=15&&type!=14;
             check((ChargingThermal.protocol(type)==null)==vendor,"protocol routing "+type);
             check(ChargingThermal.coolDownOnly(true,type)==vendor,"vendor current "+type);
             check(!ChargingThermal.coolDownOnly(false,type),"offline "+type);
@@ -51,10 +52,149 @@ public final class DeviceProfileTest {
             check(AdapterVoltage.group(8,flag).maxCurrent(9300,4600)==4600,"PPS current");
             check(AdapterVoltage.group(15,flag).maxCurrent(9300,4600)==("4".equals(flag)?9300:4600),"UFCS current");
             check(AdapterVoltage.group(8,flag)==THIRD_PARTY,"PPS");
-            check(AdapterVoltage.group(14,flag)==UNKNOWN,"SVOOC has no current or voltage group");
+            check(AdapterVoltage.group(14,flag)==ORIGINAL,"SVOOC uses original adapter settings");
             check(AdapterVoltage.group(15,flag)==("4".equals(flag)?ORIGINAL:THIRD_PARTY),"UFCS "+flag);
             check(AdapterVoltage.group(13,flag)==UNKNOWN&&AdapterVoltage.group(null,flag)==UNKNOWN,"other");
         }
+    }
+
+    private static void voocPhy(Path tree)throws Exception{
+        Path dir=Files.createDirectories(tree.resolve("soc/oplus,vooc"));
+        Files.writeString(dir.resolve("force_active"),"0");
+        Files.writeString(dir.resolve("force_val"),"-22");
+        JSONObject manual=new JSONObject();
+        OplusVotes.describeForce(OplusVotes.Node.VOOC_CURR,dir,manual);
+        check(!manual.optBoolean("forced",true)&&!manual.optBoolean("controlMissing"),"inactive VOOC can be edited");
+        Path mode=dir.resolve("oplus,voocphy_support");
+        check(!ChargingCompatibility.apVoocPhy(tree),"missing PHY");
+        for(int value:new int[]{0,1,2,3,4,-1}){
+            Files.write(mode,cell(value));
+            check(ChargingCompatibility.apVoocPhy(tree.resolve("missing"),tree)==(value==2||value==3),"PHY "+value);
+        }
+        Files.write(mode,new byte[]{0,0,0,2,0});
+        check(!ChargingCompatibility.apVoocPhy(tree),"malformed PHY");
+        Files.write(mode,cell(3));
+        Files.writeString(dir.resolve("status"),"disabled\0");
+        check(!ChargingCompatibility.apVoocPhy(tree),"disabled PHY");
+        Files.writeString(dir.resolve("status"),"okay\0");
+        check(ChargingCompatibility.apVoocPhy(tree),"enabled AP");
+    }
+
+    private static void shellSimulation(Path root)throws Exception{
+        for(boolean manual:new boolean[]{false,true}){
+            check(ShellTemperature.selectedTarget(true,true,true,manual,351,340)==340,"advanced ignores basic switch");
+            check(ShellTemperature.selectedTarget(true,true,false,manual,351,340)==(manual?351:0),"restore basic switch");
+            check(ShellTemperature.selectedTarget(false,true,true,manual,351,340)==0,"master off");
+            check(ShellTemperature.selectedTarget(true,false,true,manual,351,340)==0,"stop on disconnect");
+        }
+        check(ShellTemperature.configuredEnabled(true,true,true,false),"acceleration starts with simulation");
+        check(!ShellTemperature.configuredEnabled(true,true,false,false),"unsupported auto-start stays off");
+        check(!ShellTemperature.configuredEnabled(true,false,true,false),"unrelated changes preserve manual disable");
+        check(ShellTemperature.configuredEnabled(true,false,false,true),"unrelated changes preserve manual enable");
+        check(!ShellTemperature.configuredEnabled(false,false,true,true),"main switch disables simulation");
+        check(ShellTemperature.restoreEnabled(true,true,""),"default on with acceleration and supported interface");
+        check(ShellTemperature.restoreEnabled(true,true,"1"),"restore enabled");
+        check(!ShellTemperature.restoreEnabled(true,true,"0"),"preserve manual disable on restart");
+        check(!ShellTemperature.restoreEnabled(false,true,"1"),"main switch off");
+        check(!ShellTemperature.restoreEnabled(true,false,"1"),"unsupported interface stays off");
+        ShellTemperature shell=new ShellTemperature(root,root.toFile(),"test-boot");
+        Path dir=Files.createDirectory(root.resolve("thermal_zone12"));
+        Path emul=Files.writeString(dir.resolve("emul_temp"),"0");
+        Path marker=root.resolve("shell-temperature.lease");
+        Files.writeString(dir.resolve("type"),"skin");
+        check(!shell.applied(),"indicator initially off");
+        check(!shell.available(0),"do not emulate skin");
+        Files.writeString(dir.resolve("type"),"shell_back");
+        check(shell.available(60_000),"shell_back emulation present");
+        check(shell.target()==345,"default emulation target");
+        shell.setTarget(360);
+        shell.update(0,true,410,()->ShellTemperature.parseProc("35999"));
+        check(!shell.active()&&shell.deadline()==15000,"warm battery cannot override a cooler shell");
+        check(!shell.applied(),"enabled below threshold");
+        shell.update(14999,true,410,()->{throw new AssertionError("early poll");});
+        shell.update(15000,true,320,()->ShellTemperature.parseProc("36000"));
+        check(shell.active()&&Files.readString(emul).equals("36000")&&
+            Files.readString(marker).trim().equals("test-boot 12"),"36 C shell with cool battery");
+        check(shell.applied(),"override applied");
+        Files.writeString(emul,"0");
+        shell.update(29999,true,320,()->{throw new AssertionError("early rearm");});
+        check(Files.readString(emul).equals("0")&&shell.deadline()==30000,"unchanged deadline");
+        shell.update(30000,true,320,()->391);
+        check(shell.active()&&Files.readString(emul).equals("36000"),"rearm after 15 s");
+        Files.writeString(dir.resolve("temp"),"36000");
+        shell.update(45000,true,410,()->359);
+        check(!shell.active()&&Files.readString(emul).startsWith("0")&&!Files.exists(marker),"release below 36 C");
+        shell.update(60000,true,369,()->null);
+        check(!shell.active(),"battery fallback stays off below 37 C despite emulated zone");
+        shell.update(75000,true,370,()->null);
+        check(shell.active()&&Files.readString(emul).equals("36000"),"37 C battery triggers 36 C emulation");
+        shell.update(75001,false,400,()->400);
+        check(!shell.active()&&!shell.applied()&&shell.deadline()==0&&!Files.exists(marker),"stop before deadline");
+        shell.update(75002,true,400,()->400);
+        check(shell.active(),"immediate on restart");
+        shell.update(75003,true,495,()->400);
+        check(!shell.applied(),"thermal pause clears active indicator");
+        shell.update(75004,true,476,()->400);
+        check(!shell.active(),"hot hold");
+        shell.update(75005,false,480,()->400);
+        shell.update(75006,true,480,()->400);
+        check(!shell.active(),"pause does not erase hot hold");
+        shell.update(75007,true,475,()->400);
+        check(shell.active(),"resume");
+        shell.update(75008,true,null,()->400);
+        check(!shell.active()&&!Files.exists(marker),"battery protection requires valid reading");
+        shell.update(90000,true,370,()->null);
+        shell.update(105000,true,351,()->null);
+        check(shell.active(),"battery fallback holds above 35 C");
+        shell.update(120000,true,350,()->null);
+        check(!shell.active()&&!Files.exists(marker),"battery fallback releases at 35 C");
+        shell.update(135000,true,360,()->null);
+        check(!shell.active(),"no restart in battery hysteresis band");
+        shell.update(150000,true,360,()->360);
+        check(shell.active(),"valid shell reading overrides battery start threshold");
+        shell.update(165000,true,360,()->null);
+        check(shell.active(),"temporary loss of raw shell preserves active state in band");
+        shell.update(180000,true,380,()->359);
+        check(!shell.active(),"recovered shell reading overrides warm battery");
+        check(shell.target()==360,"configured emulation target");
+        for(String bad:new String[]{null,"","319","371","0320","35.5","NaN"})
+            check(ShellTemperature.parseTarget(bad)<0,"reject invalid target "+bad);
+        long now=180001;
+        for(int value=320;value<=370;value++){
+            int target=ShellTemperature.parseTarget(Integer.toString(value));
+            check(target==value,"target precision");
+            shell.setTarget(target);
+            check(shell.deadline()==0,"immediate recheck on target edit");
+            shell.update(now,true,400,()->target-1);
+            check(!shell.active(),"below shell threshold");
+            shell.update(now+=15000,true,300,()->target);
+            check(shell.active()&&Files.readString(emul).equals(Integer.toString(target*100)),"shell target "+target);
+            shell.update(now+=15000,true,target-10,()->null);
+            check(!shell.active(),"release at battery offset");
+            shell.update(now+=15000,true,target+9,()->null);
+            check(!shell.active(),"below battery offset");
+            shell.update(now+=15000,true,target+10,()->null);
+            check(shell.active(),"start at battery offset");
+            shell.update(now+=15000,true,target-9,()->null);
+            check(shell.active(),"hold within hysteresis");
+            shell.update(now+=15000,true,target-10,()->null);
+            check(!shell.active(),"release at lower offset");
+        }
+        shell.update(now+=15000,true,340,()->380);
+        shell.setTarget(335);
+        shell.update(++now,true,340,()->380);
+        check(Files.readString(emul).equals("33500"),"apply edited target immediately while active");
+        shell.setTarget(360);
+        shell.update(++now,true,400,()->350);
+        check(!shell.active()&&!shell.applied()&&!Files.exists(marker),"release immediately after raising target");
+        Files.delete(emul);
+        Files.createDirectory(emul);
+        try{shell.update(now+15000,true,400,()->380);throw new AssertionError("expected write failure");}
+        catch(IOException expected){}
+        check(shell.active()&&!shell.applied(),"pending cleanup after failed write must not light the indicator");
+        Files.delete(emul);
+        Files.writeString(emul,"0");
+        shell.release();
     }
 
     private static void adapterLimits(Path tree)throws Exception{
@@ -378,6 +518,38 @@ public final class DeviceProfileTest {
         check(region.policy(50001,350)==Handoff.NORMAL,"verified lower region takes precedence");
         check(region.policy(50002,349)==Handoff.NORMAL,"below 35 C in a lower region");
         check(new ChargingTemperatureRegion(dir,null).policy(0,349)==Handoff.NORMAL,"missing metadata");
+        Layout zones=region.layout();
+        zones.voocItem=14;zones.voocWarm=8;zones.ppsWarm=7;zones.ufcsWarm=8;
+        zones.ppsStatus=16;zones.ufcsStatus=17;
+        Path vooc=Files.createDirectories(dir.resolveSibling("vooc"));
+        Files.writeString(vooc.resolve("data"),"8");
+        Files.writeString(vooc.resolve("item_id"),"9");
+        check(!region.voocWarm(),"wrong VOOC selector");
+        Files.writeString(vooc.resolve("item_id"),"14");
+        check(region.voocWarm(),"exact VOOC warm enum");
+        String pps="OPLUS_CHG[PPS]: pps_temp_cur_range = 7, pps_fastchg_batt_temp_status = 16";
+        String ufcs="OPLUS_CHG[UFCS]: the ret: 3000, the temp =441, status = 17";
+        String svooc="OPLUS_CHG[VOOC]: vooc_temp_cur_range[8] fastchg_batt_temp_status[15]";
+        check("PPS".equals(ChargeWarmEvents.reported(pps,zones,8,0)),"PPS range");
+        check(ChargeWarmEvents.reported(pps,zones,15,0)==null&&ChargeWarmEvents.reported(pps,null,8,0)==null,"unverified protocol");
+        check("UFCS".equals(ChargeWarmEvents.reported(ufcs,zones,2,15)),"UFCS before fallback");
+        check("SVOOC".equals(ChargeWarmEvents.reported(svooc,zones,14,0))&&
+            "VOOC".equals(ChargeWarmEvents.reported(svooc,zones,13,0)),"VOOC source");
+        check("全局".equals(ChargeWarmEvents.reported("OPLUS_CHG[CHG_COMM]: temp region = warm",null,0,0)),"exact common");
+        check("HOT".equals(ChargeWarmEvents.reported("OPLUS_CHG[CHG_COMM]: temp region = hot",null,0,0)),"exact global HOT");
+        check(ChargeWarmEvents.reported("OPLUS_CHG[CHG_COMM]: temp region = hot-high",null,0,0)==null,"no inferred HOT");
+        check(ChargeWarmEvents.reported("OPLUS_CHG[CHG_COMM]: temp region = normal-high",zones,0,0)==null,"not global warm");
+        check(ChargeWarmEvents.reported("OPLUS_CHG[PPS]: pps_temp_cur_range = 8",zones,8,0)==null,"no hardcoded enum");
+        check(ChargeWarmEvents.reported("OPLUS_CHG[PPS]: allow pps charging, cur_temp_range=7, full_temp_range=7",zones,8,0)==null,"ignore historical range");
+        var events=new ChargeEvents();
+        var monitor=new ChargeWarmEvents();
+        var r=new Core.Reading();r.temp=43.7;r.elapsed=3000;
+        monitor.mark("全局",r,events);monitor.mark("全局",r,events);
+        r.temp=44.1;r.elapsed=6000;monitor.mark("PPS",r,events);
+        var marks=events.drain();
+        check(marks.size()==2&&marks.get(0).battery==437&&marks.get(1).battery==441&&marks.get(1).at==6000,"separate WARM observations");
+        monitor.clear();monitor.mark("PPS",r,events);
+        check(events.drain().size()==1,"new charge rearms WARM");
     }
 
     public static void main(String[] args)throws Exception{
@@ -385,6 +557,8 @@ public final class DeviceProfileTest {
         voltageThresholds();
         Path root=Files.createTempDirectory("acol-profile-");
         try{
+            shellSimulation(Files.createDirectory(root.resolve("thermal")));
+            voocPhy(Files.createDirectory(root.resolve("vooc")));
             adapterLimits(Files.createDirectory(root.resolve("adapter")));
             protocolWarmBoundaries(Files.createDirectory(root.resolve("warm")));
             ppsCurve(Files.createDirectory(root.resolve("pps")));
@@ -402,6 +576,8 @@ public final class DeviceProfileTest {
             Layout real=parse(moduleBtf(Path.of(module)));
             check(real!=null,"real driver enum lookup");
             System.out.println("Driver NORMAL="+real.normal+", MAX="+real.count+", MMS item="+real.item);
+            System.out.println("WARM ranges PPS="+real.ppsWarm+", UFCS="+real.ufcsWarm+", VOOC="+real.voocWarm+
+                ", status PPS="+real.ppsStatus+", UFCS="+real.ufcsStatus+", VOOC item="+real.voocItem);
         }
         System.out.println("Device profiles: adapter limits, voltage thresholds, fast-drop SOC and temperature regions passed");
     }

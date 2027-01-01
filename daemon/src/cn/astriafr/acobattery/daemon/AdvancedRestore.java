@@ -3,7 +3,6 @@ package cn.astriafr.acobattery.daemon;
 import android.database.sqlite.SQLiteDatabase;
 import android.database.sqlite.SQLiteDatabaseCorruptException;
 import android.os.SystemClock;
-import cn.astriafr.acobattery.common.FallbackDiagnostics;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.function.Consumer;
@@ -17,7 +16,6 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
-import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -30,9 +28,7 @@ final class AdvancedRestore {
     private static final long INTERVAL=60*60_000L, BOOT_DELAY=20_000L, POWER_DELAY=10_000L;
     private static final long NONE=Long.MAX_VALUE;
     private static final EnumSet<OplusVotes.Node> ACCELERATION_CONFLICTS=EnumSet.of(OplusVotes.Node.COOL_DOWN,
-        OplusVotes.Node.PPS_CURR,OplusVotes.Node.UFCS_CURR,OplusVotes.Node.UFCS_DISABLE);
-    // Also filters pending releases saved by earlier versions. Keep both wired current settings.
-    private static final EnumSet<OplusVotes.Node> UPGRADE_DEFAULTS=EnumSet.of(OplusVotes.Node.FV_MIN,OplusVotes.Node.VOOC_CURR);
+        OplusVotes.Node.PPS_CURR,OplusVotes.Node.UFCS_CURR,OplusVotes.Node.VOOC_CURR,OplusVotes.Node.UFCS_DISABLE);
 
     private final Consumer<String> persist;
     private final LongSupplier elapsed;
@@ -42,7 +38,6 @@ final class AdvancedRestore {
     private final GaugeUpdate gaugeUpdate;
     private final Runnable wake;
     private final EnumMap<OplusVotes.Node,Integer> targets=new EnumMap<>(OplusVotes.Node.class);
-    private EnumSet<OplusVotes.Node> upgradePending=EnumSet.noneOf(OplusVotes.Node.class);
     private long appVersionCode;
     private String reserveTarget,reserveOriginal,legacyReserveSecond;
     private boolean reserveResetPending;
@@ -76,12 +71,10 @@ final class AdvancedRestore {
         if(saved.isEmpty())return;
         try{
             JSONObject state=new JSONObject(saved),votes=state.optJSONObject("votes");
-            // Retired settings go directly to cleanup, never through the auto-restore worker.
-            if(votes!=null&&votes.has("VOOC_CURR"))upgradePending.add(OplusVotes.Node.VOOC_CURR);
             if(votes!=null)for(OplusVotes.Node node:OplusVotes.Node.values()){
                 if(node.editable()&&votes.has(node.name())){
                     int value=votes.getInt(node.name());
-                    if(node==OplusVotes.Node.WIRED_FCC||node==OplusVotes.Node.WIRED_ICL)value=Math.min(value,node.maximum);
+                    if(node==OplusVotes.Node.WIRED_FCC||node==OplusVotes.Node.WIRED_ICL||node==OplusVotes.Node.VOOC_CURR)value=Math.min(value,node.maximum);
                     targets.put(node,value);
                 }
             }
@@ -99,9 +92,7 @@ final class AdvancedRestore {
             if(!state.optBoolean("reserveFirstOnly"))legacyReserveSecond=reserveTarget;
             else if(ReserveSoc.valid(legacy))legacyReserveSecond=legacy;
             appVersionCode=state.optLong("appVersionCode");
-            JSONArray pending=state.optJSONArray("upgradePending");
-            if(pending!=null)for(int i=0;i<pending.length();i++)for(OplusVotes.Node node:UPGRADE_DEFAULTS)
-                if(node.name().equals(pending.optString(i)))upgradePending.add(node);
+            // Ignore obsolete pending vote releases; preserve the user's saved manual settings.
             boolean enabled=state.optBoolean("enabled",true);
             boolean sameBoot=Core.sameBoot(state.optString("boot"),boot);
             if(sameBoot&&state.optBoolean("reserveZeroVerified")&&("0".equals(reserveTarget)||reserveResetPending))
@@ -128,7 +119,9 @@ final class AdvancedRestore {
     }
 
     boolean enabled(){return schedule.enabled;}
-    synchronized boolean hasTargets(){return !targets.isEmpty()||(reserveTarget!=null&&!reserve.bsManaged());}
+    synchronized boolean hasTargets(){
+        return !targets.isEmpty()||(reserveTarget!=null&&!reserve.bsManaged())||pd20w!=null&&pd20w.hasRestoreTarget();
+    }
     boolean screen(boolean on){
         if(screenOn==on)return false;
         screenOn=on;
@@ -163,12 +156,10 @@ final class AdvancedRestore {
         JSONObject votes=new JSONObject();
         for(Map.Entry<OplusVotes.Node,Integer> target:targets.entrySet())
             votes.put(target.getKey().name(),target.getValue());
-        JSONArray pending=new JSONArray();
-        for(OplusVotes.Node node:upgradePending)pending.put(node.name());
         Schedule current=schedule;
         JSONObject state=new JSONObject().put("enabled",current.enabled).put("boot",boot)
             .put("next",current.next).put("bootAt",current.bootAt).put("powerAt",powerAt).put("mode",0).put("votes",votes)
-            .put("appVersionCode",appVersionCode).put("upgradePending",pending);
+            .put("appVersionCode",appVersionCode);
         state.put("reserveFirstOnly",true);
         if(legacyReserveSecond!=null)state.put("legacyReserveSecond",legacyReserveSecond);
         if(reserveTarget!=null)state.put("reserveSoc",Integer.parseInt(reserveTarget));
@@ -195,35 +186,46 @@ final class AdvancedRestore {
         if(closed)throw new IOException("后台正在结束，请稍后重试。");
     }
 
+    private void clearSchedule(){
+        schedule=new Schedule(schedule.enabled,NONE,NONE);
+        powerOnline=null;powerAt=NONE;
+    }
+
     private void targetsChanged()throws JSONException{
         Schedule current=schedule;
-        if(!current.enabled||!hasTargets()){
-            schedule=new Schedule(current.enabled,NONE,NONE);
-            powerOnline=null;powerAt=NONE;
-        }else if(current.next==NONE)schedule=new Schedule(true,elapsed.getAsLong()+INTERVAL,NONE);
+        if(!current.enabled||!hasTargets())clearSchedule();
+        else if(current.next==NONE)schedule=new Schedule(true,elapsed.getAsLong()+INTERVAL,NONE);
         save();wake.run();
     }
 
-    private void forgetOrdinaryTargets()throws JSONException {
-        boolean removed=targets.remove(OplusVotes.Node.WIRED_ICL)!=null;
-        removed|=targets.remove(OplusVotes.Node.WIRED_FCC)!=null;
-        if(removed)targetsChanged();
+    private void ordinaryChanged(boolean startup)throws JSONException {
+        // The session owns both targets. Never copy them into the independent manual restore list.
+        boolean removed=false;
+        if(pd20w.hasRestoreTarget()){
+            removed=targets.remove(OplusVotes.Node.WIRED_ICL)!=null;
+            removed|=targets.remove(OplusVotes.Node.WIRED_FCC)!=null;
+            // A fresh boot can create the first target after the saved schedule was loaded.
+            if(startup&&schedule.enabled&&schedule.next==NONE){
+                long at=elapsed.getAsLong()+BOOT_DELAY;
+                schedule=new Schedule(true,at+INTERVAL,at);
+                save();
+                return;
+            }
+        }
+        if(removed||schedule.enabled&&hasTargets()!=(schedule.next!=NONE))targetsChanged();
     }
 
     synchronized void setOrdinaryAcceleration(int cells,boolean enabled)throws IOException,JSONException{
         ensureOpen();
-        if(enabled){
-            pd20w.enable(cells);
-            forgetOrdinaryTargets();
-        }else{
-            if(pd20w.active())forgetOrdinaryTargets();
-            pd20w.disable();
-        }
+        try{
+            if(enabled)pd20w.enable(cells);
+            else pd20w.disable();
+        }finally{ordinaryChanged(false);}
     }
 
-    synchronized void syncOrdinaryAcceleration(int cells,boolean optedOut)throws JSONException{
+    synchronized void syncOrdinaryAcceleration(int cells,boolean optedOut,boolean startup)throws JSONException{
         pd20w.sync(cells,optedOut);
-        if(pd20w.active())forgetOrdinaryTargets();
+        ordinaryChanged(startup);
     }
 
     synchronized void apply(OplusVotes.Node node,Integer value)throws IOException,JSONException{
@@ -238,16 +240,11 @@ final class AdvancedRestore {
                 targetsChanged();
             }
             if(Pd20W.uses(node)&&pd20w.ownsWiredVotes()){
-                if(!pd20w.active()){
+                try{
                     if(value==null||value==0)pd20w.disable();
-                    else throw new IOException("正在恢复普通充电加速的电流，请稍后重试。");
-                }else if(value==null||value==0){
-                    forgetOrdinaryTargets();
-                    pd20w.disable();
-                }else{
-                    pd20w.changeCurrent(node,value);
-                    forgetOrdinaryTargets();
-                }
+                    else if(!pd20w.active())throw new IOException("正在恢复普通充电加速的电流，请稍后重试。");
+                    else pd20w.changeCurrent(node,value);
+                }finally{ordinaryChanged(false);}
                 wake.run();
                 return;
             }
@@ -322,7 +319,10 @@ final class AdvancedRestore {
 
     synchronized void setMode(int requested)throws IOException,JSONException{
         ensureOpen();
-        OplusVotes.setChargingMode(requested);
+        synchronized(OplusVotes.class){
+            if(chargingAcceleration!=null)chargingAcceleration.beforeManualOverride(OplusVotes.Node.CHG_DISABLE);
+            OplusVotes.setChargingMode(requested);
+        }
     }
 
     synchronized String reset()throws IOException,JSONException{
@@ -355,18 +355,11 @@ final class AdvancedRestore {
             long previousVersion=appVersionCode,previousPowerAt=powerAt;
             Boolean previousPower=powerOnline;
             Schedule previousSchedule=schedule;
-            EnumMap<OplusVotes.Node,Integer> previousTargets=targets.clone();
-            EnumSet<OplusVotes.Node> previousPending=upgradePending.clone();
-            if(appVersionCode>0||updatedInstall){
-                for(OplusVotes.Node node:UPGRADE_DEFAULTS)
-                    if(targets.remove(node)!=null)upgradePending.add(node);
-            }
             appVersionCode=versionCode;
-            // Save the new version, pending releases and cleared restore targets together.
+            // Save the new version without clearing any manual vote targets.
             try{targetsChanged();}
             catch(JSONException|RuntimeException failure){
-                appVersionCode=previousVersion;upgradePending=previousPending;
-                targets.clear();targets.putAll(previousTargets);
+                appVersionCode=previousVersion;
                 schedule=previousSchedule;powerOnline=previousPower;powerAt=previousPowerAt;
                 throw failure;
             }
@@ -380,20 +373,6 @@ final class AdvancedRestore {
                 // Keep the pending migration for the next startup, outside periodic auto-restore.
             }
         }
-        if(upgradePending.isEmpty())return;
-        synchronized(OplusVotes.class){
-            for(OplusVotes.Node node:upgradePending.clone()){
-                // A manual override saved after an interrupted upgrade takes precedence.
-                if(!targets.containsKey(node))try{
-                    OplusVotes.restoreIfAdjusted(node,gaugeUpdate);
-                }catch(IOException failure){
-                    FallbackDiagnostics.record("应用升级恢复 "+node.name(),failure);
-                    continue;
-                }
-                upgradePending.remove(node);
-            }
-        }
-        save();
     }
 
     static String restoreHardwareDefaults(ChargingThermal chargingAcceleration,Pd20W pd20w,GaugeUpdate gaugeUpdate){
@@ -414,6 +393,15 @@ final class AdvancedRestore {
             }
             // Release acceleration's ownership before clearing the underlying manual votes.
             if(chargingAcceleration!=null){
+                try{
+                    chargingAcceleration.setShellSimulation(false);
+                    chargingAcceleration.setShellTarget(ShellTemperature.DEFAULT_TARGET);
+                }
+                catch(SQLiteDatabaseCorruptException damaged){throw damaged;}
+                catch(IOException|RuntimeException failure){
+                    if(failed.length()>0)failed.append("、");
+                    failed.append("壳温模拟");
+                }
                 try{chargingAcceleration.reset();}
                 catch(SQLiteDatabaseCorruptException damaged){throw damaged;}
                 catch(IOException|RuntimeException failure){
@@ -463,6 +451,14 @@ final class AdvancedRestore {
             saveQuietly();
         }
         synchronized(this){
+            if(pd20w!=null&&mayRestore(next,allowScreenOff,paused)){
+                pd20w.restoreIfNeeded();
+                if(!hasTargets()){
+                    clearSchedule();
+                    saveQuietly();
+                    return;
+                }
+            }
             if(reserveTarget!=null&&!reserve.bsManaged()&&mayRestore(next,allowScreenOff,paused)){
                 try{applyReserve(reserveTarget);}
                 catch(IOException|JSONException|RuntimeException ignored){/* Unavailable or strategy-controlled; wait for next scheduled check. */}
@@ -477,7 +473,8 @@ final class AdvancedRestore {
                     synchronized(OplusVotes.class){
                         if(Pd20W.uses(node)&&pd20w.ownsWiredVotes())continue;
                         if(node==OplusVotes.Node.FV_MAX&&chargingAcceleration.ownsFloatVoltage())continue;
-                        if(chargingAcceleration.enabled()&&ACCELERATION_CONFLICTS.contains(node))continue;
+                        if(node==OplusVotes.Node.VOOC_CURR?chargingAcceleration.managesVooc():
+                            chargingAcceleration.enabled()&&ACCELERATION_CONFLICTS.contains(node))continue;
                         chargingAcceleration.beforeManualOverride(node);
                         OplusVotes.restoreIfUnforced(node,value,gaugeUpdate);
                     }

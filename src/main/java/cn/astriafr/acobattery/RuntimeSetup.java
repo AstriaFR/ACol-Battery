@@ -31,13 +31,24 @@ final class RuntimeSetup {
         return "if [ ! -e "+file+" ]; then (set -C; printf '%s' "+quote(value)+" > "+file+") 2>/dev/null || [ -s "+file+" ]; fi; ";
     }
     static String hasOwner(){return "[ -s "+BASE+"/owner.user ] && [ -s "+BASE+"/owner.cert ]";}
-    static String existingPreflight(Context context,String version)throws Exception{
-        return "if [ \"$(id -u)\" != 0 ]; then echo NOT_ROOT; else "+ownerCheck(context,false)+"; "+existingState(version)+"; fi";
+    static String daemonHash(Context context)throws java.io.IOException{
+        return RuntimePayload.packagedDaemon(context.getAssets().open("payload.zip"));
     }
-    static String existingState(String version){
+    static String existingPreflight(Context context,String version,String hash)throws Exception{
+        return "if [ \"$(id -u)\" != 0 ]; then echo NOT_ROOT; else "+ownerCheck(context,false)+"; "+existingState(version,hash)+"; fi";
+    }
+    static String matchesJar(String jar,String hash){
+        if(!hash.matches("[a-f0-9]{64}"))throw new IllegalArgumentException("后台程序摘要无效。");
+        String path=quote(jar);
+        return "[ -f "+path+" ] && [ -s "+path+" ] && [ ! -L "+path+" ] && aco_sum=$(/system/bin/sha256sum "+path
+            +" 2>/dev/null || /system/bin/toybox sha256sum "+path+" 2>/dev/null) && [ \"${aco_sum%% *}\" = "+quote(hash)+" ]";
+    }
+    static String existingState(String version,String hash){
         return "if [ -f "+BASE+"/update.transaction ]; then echo RECOVER; elif "+hasOwner()
-            +" && [ -f "+BASE+"/initialized ] && [ -f "+RUNTIME+"/bin/daemon.dex.jar ] && [ ! -e "+BASE+"/update.pending ]"
-            +" && [ ! -e "+BASE+"/cleanup.request ] && [ \"$(cat "+BASE+"/runtime.version 2>/dev/null)\" = "+quote(version)+" ]; then echo READY; else echo SETUP; fi";
+            +" && [ -f "+BASE+"/initialized ] && [ ! -e "+BASE+"/update.pending ] && [ ! -e "+BASE+"/update.installed ]"
+            +" && [ ! -e "+BASE+"/cleanup.request ] && [ \"$(cat "+BASE+"/runtime.version 2>/dev/null)\" = "+quote(version)+" ]"
+            +" && [ \"$(cat "+RUNTIME+"/daemon.sha256 2>/dev/null)\" = "+quote(hash)+" ]"
+            +" && "+matchesJar(RUNTIME+"/"+RuntimePayload.DAEMON,hash)+"; then echo READY; else echo SETUP; fi";
     }
     static String stage(File source){
         StringBuilder command=new StringBuilder(
@@ -53,20 +64,15 @@ final class RuntimeSetup {
             .append(") || { echo '无法完整复制并校验后台安装文件。'; false; }").toString();
     }
     static String permissions(String directory){
-        return "/system/bin/chmod 700 "+directory+" "+directory+"/bin "+directory+"/bin/aco-launcher "+directory+"/boot.sh "+directory+"/service.sh "+directory+"/transfer.sh && /system/bin/chmod 600 "+directory+"/bin/daemon.dex.jar "+directory+"/bin/libcurvewait.so";
+        return "/system/bin/chmod 700 "+directory+" "+directory+"/bin "+directory+"/bin/aco-launcher "+directory+"/boot.sh "+directory+"/service.sh "+directory+"/transfer.sh && /system/bin/chmod 600 "+directory+"/bin/daemon.dex.jar "+directory+"/bin/libcurvewait.so "+directory+"/bin/advanced.zip";
     }
     static String install(String version,String contentsDigest){
         return "CLASSPATH="+STAGE+"/bin/daemon.dex.jar /system/bin/app_process /system/bin cn.astriafr.acobattery.daemon.Admin apply-update "+quote(version)+" \"$$\" "+quote(contentsDigest);
     }
-    static String recover(){return recover(null);}
-    static String recover(File verifiedJar){
-        String journal=BASE+"/update.transaction",jar="/bin/daemon.dex.jar";
-        String candidates=verifiedJar==null?STAGE+jar+" "+RUNTIME+jar+" "+BASE+"/runtime.rollback"+jar:quote(verifiedJar.getAbsolutePath());
-        return "(if [ ! -f "+journal+" ]; then exit 0; fi; "
-            +"for aco_recovery in "+candidates+"; do "
-            +"[ -s \"$aco_recovery\" ] || continue; "
-            +"CLASSPATH=\"$aco_recovery\" /system/bin/app_process /system/bin cn.astriafr.acobattery.daemon.Admin recover-update && exit 0; "
-            +"[ -f "+journal+" ] || exit 0; done; exit 1)";
+    static String recover(File verifiedJar,String hash){
+        return "if [ -f "+BASE+"/update.transaction ]; then "+matchesJar(verifiedJar.getAbsolutePath(),hash)
+            +" || { echo '后台恢复程序校验失败。'; exit 1; }; CLASSPATH="+quote(verifiedJar.getAbsolutePath())
+            +" /system/bin/app_process /system/bin cn.astriafr.acobattery.daemon.Admin recover-update "+quote(hash)+"; fi";
     }
     static String cleanStage(){
         StringBuilder command=new StringBuilder("/system/bin/rm -f");

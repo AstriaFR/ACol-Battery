@@ -87,8 +87,8 @@ internal fun Curve.describe(row:DoubleArray):List<String> = buildList{
                 add("$title  "+display+" "+s.unit)
                 if(kind=="discharge"&&s.key=="power")add("放电速率(估算)  "+if(energyWh>0&&v.isFinite())(-100*v/energyWh).f(2)+"%/h" else "缺失")
             }
-            "fcc"->add("满充容量  "+(if(row.getOrNull(7)?.let{it>0}==true)"＞" else "")+value(v,0)+" mAh")
-            "tailRm"->add("尾充剩余电量  "+value(v,0)+" mAh")
+            "fcc"->add("电量计满充容量  "+(if(row[HistoryTrend.BOUND]>0)"＞" else "")+value(v,0)+" mAh")
+            "recordFcc"->add("充电记录估算容量  "+value(v,0)+" mAh")
             "rm"->add("剩余容量  "+value(v,0))
             "energy"->add("剩余能量  "+value(v,1)+" Wh")
             else->add(s.name+"  "+value(v,s.digits)+" "+s.unit)

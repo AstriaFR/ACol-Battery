@@ -10,6 +10,7 @@ import static cn.astriafr.acobattery.daemon.BatteryService.*;
 final class RecordStore {
     static final int SCHEMA_VERSION=17;
     private static final int RECORD_PAGE_SIZE=30;
+    long chargeEventRevision;
     static final String SAMPLING_DEFAULTS_MIGRATION="sampling_defaults_14184";
     final SQLiteDatabase db;
     final RecordRetention retention;
@@ -22,6 +23,8 @@ final class RecordStore {
         RecordRetention.initRuntime(db);
         db.execSQL("CREATE TABLE IF NOT EXISTS sessions(id INTEGER PRIMARY KEY AUTOINCREMENT,kind TEXT NOT NULL,start_wall INTEGER,start_elapsed INTEGER,boot TEXT,end_elapsed INTEGER,pct_start REAL,pct_end REAL,rm_start REAL,rm_end REAL,active INTEGER NOT NULL,reason TEXT,missed INTEGER DEFAULT 0,anomalies INTEGER DEFAULT 0)");
         db.execSQL("CREATE TABLE IF NOT EXISTS samples(session INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,x INTEGER NOT NULL,rm REAL,pct REAL,current REAL,voltage REAL,power REAL,quality INTEGER NOT NULL,interval_ms INTEGER,PRIMARY KEY(session,x)) WITHOUT ROWID");
+        db.execSQL("CREATE TABLE IF NOT EXISTS charge_events(seq INTEGER PRIMARY KEY,session INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,x INTEGER NOT NULL,kind TEXT NOT NULL,mode TEXT,reason TEXT,from_ma INTEGER,to_ma INTEGER,mv INTEGER,batt INTEGER,skin INTEGER)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS charge_events_session ON charge_events(session,seq)");
         db.execSQL("CREATE TABLE IF NOT EXISTS apps(session INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,pkg TEXT NOT NULL,ms INTEGER NOT NULL,mah REAL NOT NULL,energy_mwh REAL NOT NULL DEFAULT 0,energy_ms INTEGER NOT NULL DEFAULT 0,mah_ms INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(session,pkg)) WITHOUT ROWID");
         db.execSQL("CREATE TABLE IF NOT EXISTS screen_spans(session INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,start_wall INTEGER NOT NULL,end_wall INTEGER NOT NULL,screen_on INTEGER NOT NULL,PRIMARY KEY(session,start_wall,end_wall)) WITHOUT ROWID");
         db.execSQL("CREATE TABLE IF NOT EXISTS screen_app_spans(session INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,start_wall INTEGER NOT NULL,end_wall INTEGER NOT NULL,pkg TEXT NOT NULL,PRIMARY KEY(session,start_wall,end_wall)) WITHOUT ROWID");
@@ -103,8 +106,9 @@ final class RecordStore {
     }
     JSONObject recordBatteryHistory(JSONObject info,long wall)throws Exception {
         JSONObject snapshot=BatteryHistorySnapshot.capture(info);
+        snapshot.put("recordFcc",jsonValue(latestRecordFcc()));
         boolean available=false;
-        for(String key:new String[]{"cycles","qmax","fcc","soh","cutoffMv","floatVoltageMv"})if(!snapshot.isNull(key)){available=true;break;}
+        for(String key:new String[]{"cycles","battFcc","estimatedFcc","recordFcc","battSoh","fcc","soh","cutoffMv","floatVoltageMv"})if(!snapshot.isNull(key)){available=true;break;}
         if(!available)throw new IOException("当前电池信息暂不可用，请稍后重试。");
         Integer cycles=integer(snapshot.opt("cycles").toString());long id;
         db.beginTransaction();try{
@@ -149,6 +153,56 @@ final class RecordStore {
         }
         return out.put("points",points).put("wallTimes",walls).put("end",end).put("performanceThrough",through)
             .put("cursor",after+1).put("more",more);
+    }
+    Integer tailCapacity(long id){
+        return tailCapacities(Collections.singleton(id)).get(id);
+    }
+    // Older snapshots may need a tail integral. Read the missing sessions in one indexed query.
+    private Map<Long,Integer> tailCapacities(Collection<Long> ids){
+        if(ids.isEmpty())return Collections.emptyMap();
+        String[] args=new String[ids.size()];
+        int index=0;
+        for(long id:ids)args[index++]=Long.toString(id);
+        String sql="SELECT s.x,s.pct,s.rm,s.current,s.quality,h.cell_count,h.id FROM sessions h JOIN samples s ON s.session=h.id "+
+            "WHERE h.id IN ("+String.join(",",Collections.nCopies(args.length,"?"))+") AND h.kind='charge' AND h.active=0 AND h.reason='full_tail_confirmed' "+
+            "AND s.x BETWEEN (SELECT MIN(x) FROM samples WHERE session=h.id AND x>=0 AND pct=100) "+
+            "AND h.end_elapsed-h.start_elapsed ORDER BY h.id,s.x";
+        Map<Long,Integer> result=new HashMap<>();
+        try(Cursor c=db.rawQuery(sql,args)){
+            Core.TailCapacity estimate=null;
+            long session=0;
+            while(c.moveToNext()){
+                if(estimate==null||session!=c.getLong(6)){
+                    if(estimate!=null)result.put(session,estimate.mah());
+                    session=c.getLong(6);
+                    estimate=new Core.TailCapacity(c.getInt(5));
+                }
+                estimate.sample(c.getLong(0),c.getDouble(1),c.getDouble(2),
+                    c.isNull(3)?Double.NaN:c.getDouble(3),c.getInt(4));
+            }
+            if(estimate!=null)result.put(session,estimate.mah());
+        }
+        return result;
+    }
+    private long lastTailId=-1;
+    private Integer lastTailFcc;
+    synchronized Integer latestRecordFcc(){
+        // Manual snapshots never become the source of a later estimate.
+        try(Cursor c=db.rawQuery("SELECT s.id,b.snapshot FROM sessions s LEFT JOIN battery_history b ON b.source_session=s.id "+
+                "WHERE s.kind='charge' AND s.active=0 AND s.reason='full_tail_confirmed' ORDER BY s.id DESC LIMIT 1",null)){
+            if(!c.moveToFirst())return null;
+            long id=c.getLong(0);
+            if(id!=lastTailId){
+                String text=c.getString(1);
+                JSONObject saved=text==null||text.isEmpty()||"null".equals(text)?new JSONObject():new JSONObject(text);
+                lastTailFcc=saved.has("recordFcc")?integer(saved.optString("recordFcc")):tailCapacity(id);
+                lastTailId=id;
+            }
+            return lastTailFcc;
+        }catch(Exception e){
+            FallbackDiagnostics.record("读取充电记录估算满充容量",e);
+            return null;
+        }
     }
     JSONObject chargeIntegral(long id,long startWall,long duration)throws Exception{
         int cells;
@@ -250,6 +304,92 @@ final class RecordStore {
             }
         }return result;
     }
+    void restoreWarmEvents(long session,ChargeWarmEvents warm){
+        try(Cursor c=db.rawQuery("SELECT CASE WHEN kind='hot' THEN 'HOT' ELSE mode END FROM charge_events WHERE session=? AND kind IN ('warm','hot')",new String[]{""+session})){
+            while(c.moveToNext())warm.restore(c.getString(0));
+        }
+    }
+    boolean inFloat(long session){
+        try(Cursor c=db.rawQuery("SELECT kind FROM charge_events WHERE session=? AND kind IN ('float','float_exit') ORDER BY seq DESC LIMIT 1",new String[]{""+session})){
+            return c.moveToFirst()&&"float".equals(c.getString(0));
+        }
+    }
+    // Read committed curve samples, including those recorded before a collector restart.
+    private int floatExitCurrent(long session,long exitX){
+        String sql="SELECT s.current,h.cell_count,s.quality FROM samples s JOIN sessions h ON h.id=s.session "+
+            "WHERE s.session=? AND s.x>=(SELECT x FROM charge_events WHERE session=? AND kind='float' ORDER BY seq DESC LIMIT 1) "+
+            "AND s.x<? AND s.online=1 AND s.current>0 ORDER BY s.x DESC";
+        double peak=0;
+        int count=0;
+        try(Cursor c=db.rawQuery(sql,new String[]{""+session,""+session,""+exitX})){
+            while(count<3&&c.moveToNext()){
+                double ma=Core.sampleCurrent(c.getDouble(0),c.getInt(1),c.getInt(2));
+                if(!Core.finite(ma)||ma<=10)continue;
+                peak=Math.max(peak,ma);
+                count++;
+            }
+        }
+        return (int)Math.round(peak);
+    }
+    private static final class ProtocolSample {
+        Long ma,mv;
+    }
+    // Select one complete frame from the two latest valid samples before the vote.
+    private ProtocolSample protocolFullSample(long session,long x){
+        String sql="SELECT s.x,s.cell1,s.cell2,s.current,s.quality,h.cell_count,s.online "+
+            "FROM samples s JOIN sessions h ON h.id=s.session WHERE s.session=? AND s.x<=? ORDER BY s.x DESC";
+        ProtocolSample sample=new ProtocolSample();
+        try(Cursor c=db.rawQuery(sql,new String[]{""+session,""+x})){
+            if(!c.moveToNext()||c.getLong(0)!=x||c.getInt(6)!=1)return sample;
+            int valid=0;
+            double best=0;
+            while(valid<2&&(c.getInt(4)&(1|Core.REBOOT_GAP))==0&&c.moveToNext()&&c.getInt(6)==1){
+                int quality=c.getInt(4),cells=c.getInt(5);
+                if((quality&Core.UNCLASSIFIED_CELLS)!=0||c.isNull(1)||c.isNull(3))continue;
+                double mv=c.getDouble(1),raw=c.getDouble(3);
+                if(!Core.cellVoltage(mv)||!Core.validGaugeCurrent(raw))continue;
+                if(cells==2){
+                    if(c.isNull(2)||!Core.cellVoltage(c.getDouble(2)))continue;
+                    mv=Math.max(mv,c.getDouble(2));
+                }else if(cells!=1)continue;
+                valid++;
+                if(mv<=best)continue;
+                best=mv;
+                sample.mv=Math.round(mv);
+                sample.ma=Math.round(Core.sampleCurrent(raw,cells,quality));
+            }
+            return sample;
+        }
+    }
+    void appendEvents(RecordTrack track,List<ChargeEvents.Event> events){
+        if(events.isEmpty()||track.game||track.state!=1||track.session<=0)return;
+        db.beginTransaction();
+        try{
+            for(ChargeEvents.Event e:events){
+                // Control can run just before the first battery reading on a new connection.
+                long x=e.at-track.startElapsed;
+                if(x < -1000)continue;
+                Number fromMa=e.fromMa,mv=e.mv;
+                if("float_exit".equals(e.kind))fromMa=floatExitCurrent(track.session,x);
+                if("protocol_full".equals(e.kind)){
+                    ProtocolSample sample=protocolFullSample(track.session,x);
+                    fromMa=sample.ma;mv=sample.mv;
+                }
+                db.execSQL("INSERT INTO charge_events(session,x,kind,mode,reason,from_ma,to_ma,mv,batt,skin) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                    new Object[]{track.session,Math.max(0,x),e.kind,e.mode,e.reason,fromMa,e.toMa,mv,
+                        e.battery==ChargeEvents.UNKNOWN?null:e.battery,e.skin==ChargeEvents.UNKNOWN?null:e.skin});
+            }
+            db.setTransactionSuccessful();
+        }finally{db.endTransaction();}
+        chargeEventRevision++;
+    }
+    JSONObject chargeEvents(long id,long after)throws JSONException{
+        // Keep socket replies bounded. A sequence cursor retains simultaneous events.
+        JSONArray events=rows("SELECT seq,x,kind,mode,reason,from_ma,to_ma,mv,batt,skin FROM charge_events WHERE session=? AND seq>? ORDER BY seq LIMIT 128",
+            new String[]{""+id,""+after});
+        return new JSONObject().put("ok",true).put("events",events).put("more",events.length()==128)
+            .put("chargeEventRevision",chargeEventRevision);
+    }
     JSONObject detailRecord(long id)throws JSONException {
         JSONArray records=rows("SELECT sessions.*,ABS(pct_end-pct_start) AS delta_pct,"+
             "CASE WHEN active=0 THEN (SELECT wall FROM samples WHERE session=sessions.id "+
@@ -319,34 +459,56 @@ final class RecordStore {
         try(Cursor c=db.rawQuery("SELECT COUNT(*) FROM sessions"+filter,filterArgs)){c.moveToFirst();o.put("total",c.getInt(0));}
         try(Cursor c=db.rawQuery("SELECT COUNT(*) FROM sessions",null)){c.moveToFirst();o.put("totalRecords",c.getInt(0));}return o;
     }
+    private JSONArray historyItems(JSONArray items)throws JSONException{
+        Map<Long,JSONObject> missing=new LinkedHashMap<>();
+        for(int i=0;i<items.length();i++){
+            JSONObject item=items.getJSONObject(i);
+            long source=item.optLong("source_session");
+            item.remove("source_session");
+            String text=item.optString("snapshot","");
+            JSONObject saved=new JSONObject();
+            if(!text.isEmpty()&&!"null".equals(text)){
+                try{saved=new JSONObject(text);}
+                catch(JSONException invalid){FallbackDiagnostics.record("读取电池历史记录",invalid);}
+            }
+            if(source>0&&!saved.has("recordFcc"))missing.put(source,saved);
+            BatteryHistorySnapshot.prepareDetail(saved);
+            item.put("snapshot",saved);
+        }
+        Map<Long,Integer> estimates=tailCapacities(missing.keySet());
+        for(Map.Entry<Long,JSONObject> row:missing.entrySet())
+            row.getValue().put("recordFcc",jsonValue(estimates.get(row.getKey())));
+        return items;
+    }
     JSONObject history(String action,JSONArray p)throws Exception{JSONObject o=new JSONObject().put("ok",true);
         if(action.equals("battery_history_trend")){
             long after=Math.max(0,p.optLong(0,0)),through=p.optLong(1,0);
             if(through==0)try(Cursor c=db.rawQuery("SELECT COALESCE(MAX(id),0) FROM battery_history",null)){c.moveToFirst();through=c.getLong(0);}
-            JSONArray values=new JSONArray();long last=after;boolean more=false;
-            try(Cursor c=db.rawQuery("SELECT id,completed_wall,cycles,snapshot FROM battery_history WHERE id>? AND id<=? ORDER BY id LIMIT 201",new String[]{""+after,""+through})){
-                while(c.moveToNext()){
-                    if(values.length()==200){more=true;break;}last=c.getLong(0);
-                    String text=c.isNull(3)?"":c.getString(3);JSONObject saved=text.isEmpty()||text.equals("null")?new JSONObject():new JSONObject(text);
-                    Double fccAbove=BatteryHistorySnapshot.fccLowerBound(saved);
-                    Double fcc=fccAbove==null?BatteryHistorySnapshot.trustedFcc(saved):null;
-                    double qmax=saved.optDouble("qmax",Double.NaN),tailRm=saved.optDouble("tailRm",Double.NaN);
-                    double designCapacity=saved.optDouble("designCapacity",Double.NaN);
-                    values.put(new JSONObject().put("id",last).put("wall",c.isNull(1)?JSONObject.NULL:c.getLong(1)).put("cycles",c.isNull(2)?JSONObject.NULL:c.getLong(2))
-                        .put("qmax",qmax>0&&Double.isFinite(qmax)?qmax:JSONObject.NULL).put("fcc",fcc==null?JSONObject.NULL:fcc)
-                        .put("fccAbove",fccAbove==null?JSONObject.NULL:fccAbove).put("tailRm",tailRm>0&&Double.isFinite(tailRm)?tailRm:JSONObject.NULL)
-                        .put("designCapacity",designCapacity>0&&Double.isFinite(designCapacity)?designCapacity:JSONObject.NULL));
-                }
+            JSONArray values=rows("SELECT id,source_session,completed_wall,cycles,snapshot FROM battery_history WHERE id>? AND id<=? ORDER BY id LIMIT 201",
+                new String[]{""+after,""+through});
+            boolean more=values.length()>200;
+            if(more)values.remove(200);
+            historyItems(values);
+            long last=after;
+            for(int i=0;i<values.length();i++){
+                JSONObject item=values.getJSONObject(i),saved=item.getJSONObject("snapshot");
+                last=item.getLong("id");
+                item.remove("snapshot");
+                item.put("wall",item.remove("completed_wall"));
+                item.put("fcc",saved.has("mappedFcc")?saved.get("mappedFcc"):jsonValue(BatteryHistorySnapshot.trustedFcc(saved)))
+                    .put("fccAbove",jsonValue(saved.opt("mappedFccAbove")))
+                    .put("recordFcc",jsonValue(saved.opt("recordFcc")))
+                    .put("designCapacity",jsonValue(saved.opt("designCapacity")));
             }
             return o.put("items",values).put("through",through).put("nextAfter",more?last:JSONObject.NULL);
         }
         if(action.equals("battery_history")){
-            String sql="SELECT id,completed_wall,cycles FROM battery_history";
+            String sql="SELECT id,source_session,completed_wall,cycles,snapshot FROM battery_history";
             if(p.length()<2){
                 int offset=Math.max(0,Math.min(1_000_000,p.optInt(0,0)));
                 JSONArray items=rows(sql+" ORDER BY id DESC LIMIT 20 OFFSET ?",new String[]{""+offset});
                 try(Cursor count=db.rawQuery("SELECT COUNT(*) FROM battery_history",null)){count.moveToFirst();o.put("total",count.getInt(0));}
-                return o.put("items",items);
+                return o.put("items",historyItems(items));
             }
             long cursor=Math.max(0,p.optLong(0,0));boolean newer=p.getInt(1)==1;
             String[] args=cursor>0||newer?new String[]{""+cursor}:null;
@@ -354,14 +516,13 @@ final class RecordStore {
             else sql+=(cursor>0?" WHERE id<?":"")+" ORDER BY id DESC";
             JSONArray items=rows(sql+" LIMIT 21",args);
             boolean more=items.length()>20;if(more)items.remove(20);
-            return o.put("items",items).put("more",more);
+            return o.put("items",historyItems(items)).put("more",more);
         }
         if(action.equals("battery_history_detail")){
             long historyId=p.optLong(0,0);if(historyId<1)throw new IOException("历史记录 ID 无效");
-            JSONArray items=rows("SELECT id,completed_wall,cycles,snapshot FROM battery_history WHERE id=?",new String[]{""+historyId});
+            JSONArray items=rows("SELECT id,source_session,completed_wall,cycles,snapshot FROM battery_history WHERE id=?",new String[]{""+historyId});
             if(items.length()==0)throw new IOException("电池历史记录不存在");
-            JSONObject item=items.getJSONObject(0);String snapshot=item.optString("snapshot","");
-            item.put("snapshot",snapshot.isEmpty()||snapshot.equals("null")?JSONObject.NULL:new JSONObject(snapshot));return o.put("item",item);
+            return o.put("item",historyItems(items).getJSONObject(0));
         }
         if(action.equals("battery_history_delete")){
             long historyId=p.optLong(0,0);if(historyId<1)throw new IOException("历史记录 ID 无效");

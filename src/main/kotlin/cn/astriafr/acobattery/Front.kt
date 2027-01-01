@@ -17,13 +17,13 @@ import java.time.*
 
 internal enum class Page(val title:String) {
     HOME("ACol 电池"), RECORDS("记录"), USAGE("使用时间"), SETTINGS("设置"),
-    DETAIL("记录详情"), BATTERY("电池信息"), HISTORY("历史记录"), SNAPSHOT("电池快照"),
+    DETAIL("记录详情"), BATTERY("电池信息"), HISTORY("历史记录"),
     TREND("电池健康趋势"), METRICS("游戏记录自定义"), MONITOR("监视器自定义"), ADVANCED("参数设置"),
-    COOL("详细档位"), HELP("参数说明"), LOGS("错误日志"), REPORT("错误日志详情")
+    COOL("详细档位"), HELP("参数说明"), CHARGE_INFO("充电加速说明"), BATTERY_MORE("更多信息"), QA("常见问题"), LOGS("错误日志"), REPORT("错误日志详情")
 }
 internal data class Route(val page:Page,val id:Long=0,var scroll:Int=0,var usage:UsageRoute?=null,val report:LogReport?=null){
+    var chargeAdvanced:Boolean?=null
     var archive:LogArchive?=null
-    var history:HistoryPosition?=null
 }
 internal data class UsageRoute(var date:LocalDate,val period:Int,val pkg:String?,val label:String,var follow:Boolean)
 // Share the remaining viewport after measuring the record tile, captions and any warnings.
@@ -131,6 +131,7 @@ internal class Front(app:MainActivity):Design(app) {
     }
     var live:((JSONObject)->Unit)?=null
     var wirelessHelpAvailable=false
+    var shellHelpAvailable=false
     var refresh:(()->Unit)?=null
     var usageRefresh:((LocalDate)->Unit)?=null
     var mode=-1
@@ -367,10 +368,9 @@ internal class Front(app:MainActivity):Design(app) {
                 Page.ADVANCED->bar.put(action("恢复默认"){resetVotes()},37,82)
                 Page.MONITOR->bar.put(action("恢复默认"){confirm("恢复默认？"){write("reset_monitor_appearance")}},37,82)
                 Page.BATTERY->bar.put(action("历史记录",size=13){open(Page.HISTORY)}.apply {background=outline(surface,10,hair)},36,74)
-                Page.SNAPSHOT->bar.put(dangerButton("删除"){deleteSnapshot(route.id)},36,58)
                 else->Unit
             }
-            if(page in listOf(Page.HISTORY,Page.SNAPSHOT,Page.TREND))bar.put(app.homeIconButton{tab(0)},37,37)
+            if(page in listOf(Page.HISTORY,Page.TREND))bar.put(app.homeIconButton{tab(0)},37,37)
             panel.put(bar,58)
         }
         statusText=if(page==Page.HOME)text("",10,danger).apply{
@@ -394,7 +394,7 @@ internal class Front(app:MainActivity):Design(app) {
         }
         body=box()
         val inset=gutter+dp(when(page){Page.HOME,Page.USAGE->14;Page.METRICS,Page.MONITOR,Page.COOL->20;Page.DETAIL,Page.TREND->0;else->16})
-        body.setPadding(inset,0,inset,dp(when(page){Page.HOME->8;Page.DETAIL->12;Page.SETTINGS->4;Page.BATTERY->13;Page.COOL->6;else->18}))
+        body.setPadding(inset,0,inset,dp(when(page){Page.HOME,Page.BATTERY->8;Page.DETAIL->12;Page.SETTINGS->4;Page.COOL->6;else->18}))
         scroll.addView(body)
         panel.put(scroll,0,-1,1f)
         panel.setBackgroundColor(if(page==Page.DETAIL)surface else paper)
@@ -412,7 +412,7 @@ internal class Front(app:MainActivity):Design(app) {
             Page.RECORDS->records()
             Page.DETAIL->detail(preview)
             Page.USAGE->usagePage()
-            Page.BATTERY,Page.HISTORY,Page.TREND,Page.SNAPSHOT->battery()
+            Page.BATTERY,Page.BATTERY_MORE,Page.QA,Page.HISTORY,Page.TREND->battery()
             else->settings(entering=direction>0)
         }
         if(!app.startup.rootReady)phase(app.startup.connectionStatus)
@@ -651,7 +651,12 @@ internal class Front(app:MainActivity):Design(app) {
         val session=app.startup.root?:return
         app.startup.takeInitialStatus().takeIf { it.isNotBlank() && mode==5 && homeCache.packet==null }?.let { live?.invoke(JSONObject().put("status",JSONObject(it))) }
         val id=UUID.randomUUID().toString();stream=id
-        val args=if(mode==6)"0 -1 6 1 1 1" else if(mode==0)"${route.id} $after 0 1 1 0 1" else "0 -1 $mode 1 0 0"
+        val args=when{
+            mode==6->"0 -1 6 1 1 1"
+            mode==0->"${route.id} $after 0 1 1 0 1"
+            mode==1&&route.page==Page.BATTERY_MORE->"0 -1 1 1 1 0"
+            else->"0 -1 $mode 1 0 0"
+        }
         calls.execute {
             try {
                 session.request(JSONObject().put("id",id).put("stream",true).put("command","/data/adb/aco_battery_app/runtime/bin/curve-client watch $args"))

@@ -94,14 +94,14 @@ public final class ChargingFloatVoltageTest {
         cells(silicon,"hw-fv-inc-mv",0,18,18,18,18,18,18,18,0);
         check(java.util.Arrays.equals(new Table(node,"silicon").fullChargeSummary(20),new int[]{4498,350,25}),
             "subtract FV_DEC from both hardware thresholds");
-        check(Table.normalRecommendation(node,"silicon")==4518,"recommendation excludes FV_DEC");
+        check(Table.normalRecommendation(node,"silicon")==4520,"recommendation excludes FV_DEC");
         check(Table.offset(node,"other",null)==25,"fallback uses factory targets only");
-        check(Table.normalRecommendation(node,"other")==4528,"recommend factory FV plus hardware increment");
+        check(Table.normalRecommendation(node,"other")==4530,"recommend factory FV plus hardware increment and 2 mV");
         Path alternate=Files.createDirectory(node.resolve("alternate"));
         cells(alternate,"fv-mv",4100,4100,4300,4400,4450,4475,4517,4480,4140,4140);
         check(Table.normalRecommendation(node,"alternate")==4532,"FV only, ten regions");
         cells(alternate,"hw-fv-inc-mv",0,0,10,10,10,10,13,10,0,0);
-        check(Table.normalRecommendation(node,"alternate")==4530,"use model-specific hardware increment without decrement");
+        check(Table.normalRecommendation(node,"alternate")==4532,"use model-specific hardware increment without decrement");
         cells(alternate,"fv-mv",4100,4100,4300,4400,4450,4481,4140,4140);
         check(Table.normalRecommendation(node,"alternate")==4496,"mismatched array uses stock plus 15");
         cells(alternate,"fv-mv",4100,4100,4300,4400,4450,0,4140,4140);
@@ -126,7 +126,13 @@ public final class ChargingFloatVoltageTest {
         check(device.writes==0&&device.tables==0&&device.state.value==4540,"normal ignores high raw temperature");
         control.observe(10001,charge(315),WARM);
         check(control.owned()&&device.state.value==4515&&device.saved.value==4540,"manual FV minus one factory drop");
-        control.observe(19999,charge(450),WARM);
+        for(int type:new int[]{4,6,8,13,14,15,0}){
+            Map<String,String> switched=charge(450);
+            switched.put("charge_type",Integer.toString(type));
+            if(type==0){switched.put("wired_online","0");switched.put("wls_online","1");}
+            control.observe(19999,switched,WARM);
+            check(control.owned()&&device.state.value==4515,"FV continues for charging type "+type);
+        }
         check(device.reads==1,"rate limited");
         control.observe(20001,charge(495),WARM);
         check(device.writes==1&&device.state.value==4515&&device.tables==1,"no cumulative or second drop");

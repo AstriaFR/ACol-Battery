@@ -91,7 +91,9 @@ public final class AppBridge {
         int limit=action.equals("set_monitor_appearance")?19:action.equals("set_settings")?18:17;
         if(words.length>limit)throw new IllegalArgumentException("参数无效");
         if("api".equals(route)){
-            if(!java.util.Arrays.asList("status","list","detail","detail_curve","detail_sample","export_points","charge_integral","performance","screen_usage","screen_off_spans","hour_apps","interval_apps","settle_usage","hour_energy","daily_usage","home_discharge_usage","battery_history","battery_history_detail","battery_history_delete","battery_history_record","battery_history_trend","cache_records","delete","record_retention","preview_record_retention","set_record_retention","sync_record_favorites","stage_record_favorites","live","watch","stop_watch","settings","default_settings","reset_settings","set_setting","reset_setting","grow_chart_ranges","set_settings","set_recording","set_discharge_notification","set_cell_count",CellProfile.SET_DOUBLE_CURRENT,CellProfile.SET_HALF_CURRENT,"set_fast","game_metrics","set_game_metrics","set_power_display","monitor_appearance","set_monitor_appearance","set_monitor_order",MonitorPosition.SET_SHIFT,"reset_monitor_appearance","reset_monitor_threshold","oplus_votes","cool_down_details",WirelessCharging.ACTION,ReserveSoc.ACTION,"set_oplus_vote","reset_oplus_votes","set_charging_mode",ChargingThermal.ACTION,Pd20W.STATUS,Pd20W.SET,"set_advanced_auto_restore","error_logs","error_log","clear_error_logs").contains(action))throw new IllegalArgumentException("未知操作");
+            if(!java.util.Arrays.asList("status","list","detail","detail_curve","detail_sample","export_points","charge_integral","charge_events","performance","screen_usage","screen_off_spans","hour_apps","interval_apps","settle_usage","hour_energy","daily_usage","home_discharge_usage","battery_history","battery_history_detail","battery_history_delete","battery_history_record","battery_history_trend","cache_records","delete","record_retention","preview_record_retention","set_record_retention","sync_record_favorites","stage_record_favorites","live","watch","stop_watch","settings","default_settings","reset_settings","set_setting","reset_setting","grow_chart_ranges","set_settings","set_recording","set_discharge_notification","set_cell_count",CellProfile.SET_DOUBLE_CURRENT,CellProfile.SET_HALF_CURRENT,"set_fast","game_metrics","set_game_metrics","set_power_display","monitor_appearance","set_monitor_appearance","set_monitor_order",MonitorPosition.SET_SHIFT,"reset_monitor_appearance","reset_monitor_threshold","oplus_votes","cool_down_details",WirelessCharging.ACTION,ReserveSoc.ACTION,"set_oplus_vote","reset_oplus_votes","set_charging_mode",ChargingThermal.ACTION,AdvancedCharging.ACTION,Pd20W.STATUS,Pd20W.SET,"set_advanced_auto_restore","error_logs","error_log","clear_error_logs").contains(action))throw new IllegalArgumentException("未知操作");
+            if(action.equals("charge_events")&&(words.length!=3||!words[1].matches("[1-9][0-9]{0,18}")||!words[2].matches("[0-9]{1,19}")))
+                throw new IllegalArgumentException("无效控制事件参数");
             if(RecordRetention.handles(action)){
                 try{RecordRetention.validateCommand(words);}
                 catch(IOException invalid){throw new IllegalArgumentException(invalid.getMessage());}
@@ -106,11 +108,16 @@ public final class AppBridge {
                 if(words.length!=2||!words[1].equals("stock")&&!ReserveSoc.valid(words[1]))throw new IllegalArgumentException("预留电量设置无效");
             }else if(action.equals("oplus_votes")){
                 if(words.length!=1&&(words.length!=2||!"1".equals(words[1])))throw new IllegalArgumentException("参数无效。");
+            }else if(action.equals(AdvancedCharging.ACTION)){
+                if(words.length<2||words.length>4||!AdvancedCharging.valid(words[1],
+                    words.length>=3?words[2]:"",words.length==4?words[3]:""))throw new IllegalArgumentException("进阶操作无效");
             }else if(action.equals(ChargingThermal.ACTION)){
-                boolean extraToggle=words.length==3&&("temperature".equals(words[1])||"stable".equals(words[1]))&&words[2].matches("[01]");
+                boolean extraToggle=words.length==3&&("stable".equals(words[1])||"shell".equals(words[1]))&&words[2].matches("[01]");
                 boolean resetField=words.length==3&&"reset".equals(words[1])&&ChargingThermal.resettableField(words[2]);
-                if(!extraToggle&&!resetField&&(words.length<2||words.length>7||!words[1].matches("[01]")||
-                    words.length>=3&&!words[2].matches("[0-9]{3}")||
+                boolean shellTarget=words.length==3&&"shellTarget".equals(words[1])&&ShellTemperature.parseTarget(words[2])>=0;
+                boolean advancedValue=words.length==3&&AdvancedChargeSettings.parse(words[1],words[2])>=0;
+                if(!extraToggle&&!shellTarget&&!advancedValue&&!resetField&&(words.length<2||words.length>7||!words[1].matches("[01]")||
+                    words.length>=3&&(!words[2].matches("[0-9]{3}")||!ChargingThermal.validTarget(Integer.parseInt(words[2])))||
                     words.length>=4&&!words[3].matches("[0-9]{4,5}")||
                     words.length>=5&&!words[4].matches("[0-9]{4,5}")||
                     words.length>=6&&!words[5].matches("[0-9]{4}")&&!(words.length==7&&"keep".equals(words[5]))||
@@ -161,7 +168,9 @@ public final class AppBridge {
                     healthy=Admin.status(deadline);if(!Admin.ready(healthy))throw new IOException("后台连接尚未就绪。");
                 }
                 if(request.optBoolean("commit")){
-                    if(!healthy.optBoolean("recorderReady"))throw new IOException("新版记录后台尚未完成启动检查。");
+                    if(!healthy.optBoolean("recorderReady")||!Admin.sameRecorder(healthy,
+                        cn.astriafr.acobattery.common.RuntimePayload.daemonHash(Owner.RUNTIME)))
+                        throw new IOException("新版记录后台尚未完成启动检查。");
                     OperationTimeout.remaining(deadline);
                     Admin.transaction().commit(owner);
                 }else if(!new File(Owner.BASE,"initialized").exists()){

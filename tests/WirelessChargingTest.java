@@ -42,7 +42,8 @@ public final class WirelessChargingTest {
     }
     private JSONObject sample()throws Exception{
         JSONObject r=new JSONObject();
-        live.append(r,1200,0,14,false,Double.NaN,java.util.Map.of());
+        boolean wired=live.append(r,1200,0,14,false,Double.NaN,java.util.Map.of());
+        if(r.optBoolean("wirelessRx")||r.optBoolean("wirelessOverlap"))check(!wired);
         return r;
     }
     private void denied(String key,String value)throws Exception{
@@ -138,11 +139,127 @@ public final class WirelessChargingTest {
         check(tables.length()==1&&tables.getJSONArray("epp").getInt(1)==700);
         put(tree+"status","disabled\0");check(wls.cooling("silicon")==null);
         put(PS+"coil/type","Wireless");put(PS+"coil/online","1");
-        check(new WirelessCharging(root).receiving());
+        check(new WirelessCharging(root).recordLink(false).receiving());
+    }
+    private void protocols()throws Exception{
+        ChargingHandshake reader=new ChargingHandshake(root);
+        RecordTrack track=new RecordTrack(false);
+        track.state=1;track.session=10;
+        class Sample {
+            long now;
+            boolean record(boolean wired){
+                Core.Reading r=new Core.Reading();
+                r.online=true;r.elapsed=now+=500;
+                new ChargingLog.Sample(new String[0],java.util.Map.of(
+                    "wired_online",wired?"1":"0","charge_type","14","wired_vbus_mv","9200")).applyCharging(r);
+                track.sampleHandshake(r,reader);
+                if(!track.preferProtocol(r))return false;
+                track.chargingPowerMw=r.chargingPowerMw;track.chargingProtocol=r.chargingProtocol;
+                return true;
+            }
+        }
+        Sample sample=new Sample();
+        put(RX+"online","1");put(RX+"voltage_now","10000000");put(RX+"current_now","1200000");
+        put(PS+"usb/online","0");
+        String type=CFG+"wireless/wls_debug_info",power=CFG+"common/adapter_power";
+        put(type,"wls_type=1");
+        check(sample.record(false)&&"Qi BPP".equals(track.liveProtocol)&&track.livePowerMw==0);
+        put(type,"wls_type=0");put(power,"15000");
+        check(sample.record(false)&&"无线充电".equals(track.chargingProtocol));
+        put(type,"wls_type=3");
+        check(sample.record(false)&&"Qi EPP+".equals(track.chargingProtocol)&&track.livePowerMw==15000);
+        check("Qi EPP+".equals(sample().getString("chargingProtocol")));
+        put(power,"10000");check(!sample.record(false)&&track.livePowerMw==15000);
+        sample.now+=3000;
+        check(!sample.record(false)&&track.livePowerMw==10000&&track.chargingPowerMw==15000);
+        put(type,"wls_type=4");put(power,"30000");
+        check(sample.record(false)&&"AIRVOOC".equals(track.liveProtocol)&&track.livePowerMw==30000);
+        put(type,"wls_type=5");put(power,"50000");
+        check(sample.record(false)&&"AIRSUPERVOOC".equals(track.liveProtocol)&&track.livePowerMw==50000);
+        RecordNotification.Request fast=new RecordNotification.Request(track,4000,false);
+        check(fast.sameSample(new RecordNotification.Request(track,4000,false)));
+        put(type,"wls_type=2");put(power,"0");
+        check(!sample.record(false)&&"Qi EPP".equals(track.liveProtocol)&&track.livePowerMw==0);
+        RecordNotification.Request qi=new RecordNotification.Request(track,4000,false);
+        check(!qi.sameSample(fast)&&"Qi EPP".equals(qi.protocol)&&qi.handshakeMw==0);
+        check("AIRSUPERVOOC".equals(fast.protocol)&&fast.handshakeMw==50000);
+        put(power,"10000");sample.now+=3000;
+        check(!sample.record(false));
+        RecordNotification.Request rated=new RecordNotification.Request(track,4000,false);
+        check(!rated.sameSample(qi)&&"Qi EPP".equals(rated.protocol)&&rated.handshakeMw==10000);
+        check("AIRSUPERVOOC".equals(track.chargingProtocol)&&track.chargingPowerMw==50000);
+        put(CFG+"wireless/status_keep","1");put(power,"80000");
+        check(!sample.record(false)&&"无线连接保持".equals(track.liveProtocol)&&track.livePowerMw==0);
+        put(CFG+"wireless/status_keep","0");put(PS+"usb/online","1");
+        check(!sample.record(true)&&"有线 / 无线接入".equals(track.liveProtocol)&&track.livePowerMw==0);
+        put(PROC+"enable_tx","charging");put(PS+"usb/online","0");
+        check(!sample.record(false)&&"—".equals(track.liveProtocol)&&track.livePowerMw==0);
+        put(PS+"usb/online","1");put(CFG+"common/cpa_power","65000");
+        check(sample.record(true)&&"SUPERVOOC".equals(track.liveProtocol)&&track.livePowerMw==65000);
+        put(PROC+"enable_tx","disable");put(PS+"usb/online","0");
+        put(type,"wls_type=6");put(power,"65000");
+        check(!sample.record(false)&&"无线快充 PD_65W".equals(track.liveProtocol)&&track.livePowerMw==65000);
+        check("SUPERVOOC".equals(track.chargingProtocol));
+        put(RX+"online","0");put(PS+"usb/online","1");
+        Core.Reading pending=new Core.Reading();pending.online=true;pending.elapsed=sample.now+100;
+        track.sampleHandshake(pending,reader);
+        check(!track.preferProtocol(pending)&&"—".equals(track.liveProtocol)&&track.livePowerMw==0);
+        check(!sample.record(true)&&"SUPERVOOC".equals(track.liveProtocol)&&track.livePowerMw==65000);
+        track.clearSession();
+        check(track.liveProtocol==null&&track.chargingProtocol==null&&track.livePowerMw==0);
+    }
+    private void currentSettings()throws Exception{
+        for(String key:new String[]{"WLS_NOR_ICL","WLS_NOR_FCC","WLS_FCC"}){
+            OplusVotes.Node node=OplusVotes.editable(key);
+            check(node.wirelessCurrent());
+            String dir="proc/oplus-votable/"+key+"/";
+            vote(key,"SKIN_VOTER",850);
+            check(wls.settings().getJSONObject(key).getBoolean("controlMissing"));
+            put(dir+"force_active","0");
+            put(dir+"force_val","1300");
+            JSONObject row=wls.settings().getJSONObject(key);
+            int max=key.equals("WLS_NOR_ICL")?4000:key.equals("WLS_NOR_FCC")?8000:10000;
+            check(!row.getBoolean("forced")&&row.getInt("max")==max);
+            check(row.getInt("effective")==850&&row.getInt("ma")==850);
+            OplusVotes.Writer driver=(path,value)->{
+                Files.writeString(path,value);
+                if(path.endsWith("force_active")){
+                    if(value.equals("1"))vote(key,"DEBUG_FORCE_CLIENT",Integer.parseInt(Files.readString(root.resolve(dir+"force_val"))));
+                    else vote(key,"SKIN_VOTER",850);
+                }
+            };
+            wls.applyCurrent(node,1300,driver);
+            row=wls.settings().getJSONObject(key);
+            check(row.getBoolean("forced")&&row.getInt("forceValue")==1300&&row.getInt("ma")==1300);
+            check(row.getString("source").equals("DEBUG_FORCE_CLIENT")&&row.has("disabledBy"));
+            wls.applyCurrent(node,1150,driver);
+            check(wls.settings().getJSONObject(key).getInt("ma")==1150);
+            wls.applyCurrent(node,null,driver);
+            row=wls.settings().getJSONObject(key);
+            check(!row.getBoolean("forced")&&row.getInt("ma")==850);
+            try{
+                wls.applyCurrent(node,1200,(path,value)->Files.writeString(path,value));
+                throw new AssertionError("Ignored driver vote accepted");
+            }catch(IOException expected){}
+            check(Files.readString(root.resolve(dir+"force_active")).equals("0"));
+            put(dir+"force_val","-22");
+            check(wls.settings().getJSONObject(key).getBoolean("controlMissing"));
+        }
+        WirelessCharging absent=new WirelessCharging(root.resolve("no_receiver"));
+        check(absent.settings()==null);
+        try{
+            absent.applyCurrent(OplusVotes.Node.WLS_FCC,1000,(path,value)->{throw new AssertionError(path);});
+            throw new AssertionError("Missing receiver accepted");
+        }catch(IOException expected){}
     }
     public static void main(String[] args)throws Exception{
         Path root=Files.createTempDirectory("acol-wls-");
-        try{new WirelessChargingTest(root).run();}
+        try{
+            WirelessChargingTest test=new WirelessChargingTest(root);
+            new WirelessChargingTest(root.resolve("records")).protocols();
+            test.run();
+            test.currentSettings();
+        }
         finally{try(var paths=Files.walk(root)){
             for(Path path:paths.sorted(Comparator.reverseOrder()).toArray(Path[]::new))Files.delete(path);
         }}

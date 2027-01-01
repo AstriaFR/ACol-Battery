@@ -49,15 +49,24 @@ final class ChargingTemperatureRegion {
 
     private Integer readRegion(){
         if(!attempted){attempted=true;layout=discover();}
-        if(layout!=null)try{
-            // item_id is shared with other readers. Never change the selector.
-            Path id=common.resolve("item_id");
-            if(layout.item.equals(OplusVotes.read(id))){
-                int value=Integer.parseInt(OplusVotes.read(common.resolve("data")));
-                if(layout.item.equals(OplusVotes.read(id))&&layout.policy(value)!=null)return value;
-            }
-        }catch(IOException|RuntimeException unavailable){/* No verified runtime reading. */}
-        return null;
+        Integer value=layout==null?null:readSelected(common,layout.item);
+        return value!=null&&layout.policy(value)!=null?value:null;
+    }
+
+    // item_id is shared with other readers. Never change the selector.
+    private static Integer readSelected(Path topic,String item){
+        try{
+            Path id=topic.resolve("item_id");
+            if(!item.equals(OplusVotes.read(id)))return null;
+            int value=Integer.parseInt(OplusVotes.read(topic.resolve("data")));
+            return item.equals(OplusVotes.read(id))?value:null;
+        }catch(IOException|RuntimeException unavailable){return null;}
+    }
+
+    boolean voocWarm(){
+        if(layout==null||layout.voocItem<0||layout.voocWarm<0)return false;
+        Integer value=readSelected(common.resolveSibling("vooc"),Integer.toString(layout.voocItem));
+        return value!=null&&value==layout.voocWarm;
     }
 
     synchronized String currentLabel(){
@@ -71,6 +80,32 @@ final class ChargingTemperatureRegion {
         final String item;
         final int normal,count;
         String[] labels;
+        int ppsWarm=-1,ufcsWarm=-1,voocWarm=-1,ppsStatus=-1,ufcsStatus=-1,voocItem=-1;
+
+        private static int merge(int old,int value){
+            return old==-1||old==value?value:-2;
+        }
+
+        // PPS and UFCS ranges are anonymous enums on some kernels. Match their full member names.
+        void warmEnums(ByteBuffer b,int p,int end,int bias,String names,int[] fixed,int[] stride){
+            while(p<=end-12){
+                int info=b.getInt(p+4),kind=(info>>>24)&31,n=info&65535;
+                if(kind==0||kind>=fixed.length)return;
+                int limit=p+12+fixed[kind]+stride[kind]*n;
+                if(limit>end)return;
+                if(kind==6)for(int row=p+12;row<limit;row+=8){
+                    int at=b.getInt(row)-bias,value=b.getInt(row+4);
+                    if(at<0||at>=names.length()||value<0||value>255)continue;
+                    if(names.startsWith("PPS_TEMP_RANGE_WARM\0",at))ppsWarm=merge(ppsWarm,value);
+                    else if(names.startsWith("UFCS_TEMP_RANGE_WARM\0",at))ufcsWarm=merge(ufcsWarm,value);
+                    else if(names.startsWith("FASTCHG_TEMP_RANGE_WARM\0",at))voocWarm=merge(voocWarm,value);
+                    else if(names.startsWith("PPS_BAT_TEMP_WARM\0",at))ppsStatus=merge(ppsStatus,value);
+                    else if(names.startsWith("UFCS_BAT_TEMP_WARM\0",at))ufcsStatus=merge(ufcsStatus,value);
+                    else if(names.startsWith("VOOC_ITEM_TEMP_RANGE\0",at))voocItem=merge(voocItem,value);
+                }
+                p=limit;
+            }
+        }
 
         Layout(int item,int normal,int count){
             this.item=Integer.toString(item);
@@ -182,7 +217,9 @@ final class ChargingTemperatureRegion {
                 }
                 if(itemValue>=0&&(bias<0||bias==topicBias)){item=itemValue;bias=topicBias;}
                 if(item>=0&&normal>0){
-                    Layout found=new Layout(item,normal,count);found.labels=labels;return found;
+                    Layout found=new Layout(item,normal,count);found.labels=labels;
+                    found.warmEnums(b,header+offset,end,bias,names,fixed,stride);
+                    return found;
                 }
             }
             p=limit;

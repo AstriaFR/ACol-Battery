@@ -12,6 +12,7 @@ import cn.astriafr.acobattery.common.OperationTimeout;
 import org.json.*;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Paths;
 import java.util.*;
 import java.util.concurrent.Semaphore;
 import static cn.astriafr.acobattery.daemon.BatteryService.*;
@@ -124,10 +125,10 @@ final class DaemonServer {
                                 if (args == null || args.length() != 3) throw new IOException("充电记录参数无效。");
                                 answer = host.store.chargeIntegral(args.getLong(0), args.getLong(1), args.getLong(2));
                             } else if (action.equals("detail_curve") || action.equals("export_points") || action.equals("performance") || action.equals("battery_history_detail") ||
-                                action.equals("battery_history_trend") || action.equals("oplus_votes") || action.equals("cool_down_details")) answer = dispatch(req);
+                                action.equals("battery_history") || action.equals("battery_history_trend") || action.equals("oplus_votes") || action.equals("cool_down_details")) answer = dispatch(req);
                             else if (action.equals(ReserveSoc.ACTION) || action.equals(WirelessCharging.ACTION) || action.equals("set_oplus_vote") || action.equals("reset_oplus_votes")
                                 || action.equals("set_charging_mode") || action.equals("set_advanced_auto_restore")
-                                || action.equals(ChargingThermal.ACTION) || action.equals(Pd20W.SET) || action.equals(AdvancedRestore.UPGRADE_ACTION)) {
+                                || action.equals(AdvancedCharging.ACTION) || action.equals(ChargingThermal.ACTION) || action.equals(Pd20W.SET) || action.equals(AdvancedRestore.UPGRADE_ACTION)) {
                                 synchronized (host.advancedRestore) {
                                     answer = dispatch(req);
                                 }
@@ -166,7 +167,7 @@ final class DaemonServer {
             return;
         }
         if (mode == BATTERY_INFO_WATCH_MODE) {
-            watchBatteryInfo(socket, args.optInt(3, 1) == 1);
+            watchBatteryInfo(socket, args.optInt(3, 1) == 1, args.optInt(4, 0) == 1);
             return;
         }
         if (mode == SETTINGS_WATCH_MODE) {
@@ -209,6 +210,8 @@ final class DaemonServer {
                     }
                 }
                 if (pinned) packet.put("recordId", id);
+                if (pinned && id==host.normalTrack.session && host.normalTrack.state==1)
+                    packet.put("chargeEventRevision",host.store.chargeEventRevision);
                 if (previous != null) packet.put("previous", previous);
                 if (normalId > 0 && normalId != host.normalTrack.session) {
                     packet.put("parallelPrevious", live(new JSONArray().put(normalId).put(normalAfter).put(0).put(0).put(preferred + 1)));
@@ -286,14 +289,25 @@ final class DaemonServer {
         }
     }
 
-    void watchBatteryInfo(LocalSocket socket, boolean snapshot) throws Exception {
+    private final ChargerDetails.Capabilities chargerCapabilities=new ChargerDetails.Capabilities();
+    void watchBatteryInfo(LocalSocket socket, boolean snapshot, boolean more) throws Exception {
+        try (ChargerDetails details = more ? new ChargerDetails(chargerCapabilities) : null) {
+            streamBatteryInfo(socket, snapshot, details);
+        }
+    }
+
+    private void streamBatteryInfo(LocalSocket socket, boolean snapshot, ChargerDetails details) throws Exception {
+        boolean more = details != null;
         long began = SystemClock.elapsedRealtime();
         String sentSnapshot = null;
-        ChargingHandshake.Live adapter = ChargingHandshake.SYSTEM.new Live();
+        BatteryInfoUse use = more ? BatteryInfoUse.MORE : BatteryInfoUse.DASHBOARD;
+        BatteryService.MoreProfileCache profileCache=more?new BatteryService.MoreProfileCache():null;
+        ChargingHandshake.Live adapter = more ? null : ChargingHandshake.SYSTEM.new Live();
         boolean includeSnapshot = snapshot;
+        ShellTemperature.Sampler shellSampler = more ? null : new ShellTemperature.Sampler(Paths.get("/sys/class/thermal"));
         while (!host.requestsPaused() && SystemClock.elapsedRealtime() - began < 300000) {
             long started = SystemClock.elapsedRealtime();
-            JSONObject packet, liveReading;
+            JSONObject packet = new JSONObject().put("ok",true);
             boolean compensationFloor,doubleCellCurrent,halfChargeCurrent;
             long chargeStart;
             int cellCount;
@@ -301,30 +315,40 @@ final class DaemonServer {
                 cellCount = host.cellProfile.count;
                 doubleCellCurrent = host.cellProfile.doubleCellCurrent;
                 halfChargeCurrent = host.cellProfile.halveCharging();
-            }
-            Map<String, String> batteryLog = readBatteryLog();
-            Core.Reading reading = readBatteryInfoGauge(host.ctx, cellCount, batteryLog);
-            readRemainingCapacity(host.ctx, reading);
-            Integer temperature = readChargingBatteryTemperature(batteryLog);
-            reading.temp = temperature == null ? Double.NaN : temperature / 10.0;
-            if (halfChargeCurrent) {
-                PowerInputs.Result power = online(host.ctx);
-                reading.onlineKnown = power.known;
-                reading.online = power.online;
-            }
-            liveReading = readingJson(reading,doubleCellCurrent,halfChargeCurrent);
-            synchronized (host.mutex) {
-                JSONObject status = new JSONObject().put("ok", true).put("state", host.normalTrack.state).put("session", host.preferredSession()).put("cellCount", cellCount)
-                    .put("interactive", host.normalTrack.sampling.interactive).put("settings", host.settings).put("reading", liveReading);
-                packet = new JSONObject().put("ok", true).put("status", status);
                 compensationFloor = host.batteryCompensationFloor;
                 RecordTrack normal = host.normalTrack;
                 chargeStart = normal.state == 1 && normal.session > 0 ? normal.startElapsed : -1;
+                packet.put("status",new JSONObject().put("ok", true).put("state", normal.state)
+                    .put("session", host.preferredSession()).put("cellCount", cellCount)
+                    .put("interactive", normal.sampling.interactive).put("settings", host.settings));
             }
-            double shellTemp = num(batteryLog.get("shell_temp")) / 10;
-            if (Core.batteryTemperature(shellTemp)) liveReading.put("shellTemp", shellTemp);
+            Map<String, String> batteryLog = readBatteryLog();
+            // Both pages maintain the foreground FCC estimate. Only the dashboard needs live electrical data.
+            Core.Reading reading = more ? new Core.Reading() : readBatteryInfoGauge(host.ctx, cellCount, batteryLog);
+            if (more) reading.elapsed = started;
+            readRemainingCapacity(host.ctx, reading);
+            boolean charging = Boolean.TRUE.equals(ChargingLog.isCharging(batteryLog));
+            if (!more) {
+                Integer temperature = readChargingBatteryTemperature(batteryLog);
+                reading.temp = temperature == null ? Double.NaN : temperature / 10.0;
+                if (halfChargeCurrent) {
+                    PowerInputs.Result power = online(host.ctx);
+                    reading.onlineKnown = power.known;
+                    reading.online = power.online;
+                }
+                JSONObject liveReading = readingJson(reading,doubleCellCurrent,halfChargeCurrent).put("charging",charging);
+                Integer shellTemp = shellSampler.read(started,batteryLog.get("shell_temp")).control;
+                if (shellTemp != null) liveReading.put("shellTemp", shellTemp / 10.0);
+                boolean wired = adapter.append(liveReading, started, chargeStart, integer(batteryLog.get("charge_type")),
+                    "0".equals(batteryLog.get("wired_online")), Double.NaN, batteryLog);
+                if (wired) liveReading.put("accelerationSetCurrent", host.chargingAcceleration.liveSetCurrentMa());
+                packet.getJSONObject("status").put("reading",liveReading);
+            }
             if (includeSnapshot) {
-                JSONObject info = host.battery.batteryInfoSnapshot(compensationFloor, Double.NaN, batteryLog);
+                JSONObject info = host.battery.batteryInfo(use, compensationFloor, Double.NaN, batteryLog,profileCache);
+                host.battery.foregroundFcc(info, batteryLog, reading, charging);
+                if (!more) info.put("recordFcc", jsonValue(host.store.latestRecordFcc()));
+                else info.put("chargerDetails", details.sample(batteryLog, host.chargerLogStart));
                 String encoded = info.toString();
                 if (!encoded.equals(sentSnapshot)) {
                     packet.put("batteryInfo", info);
@@ -332,8 +356,6 @@ final class DaemonServer {
                 }
             }
             includeSnapshot = true;
-            adapter.append(liveReading, started, chargeStart, integer(batteryLog.get("charge_type")),
-                "0".equals(batteryLog.get("wired_online")), Double.NaN, batteryLog);
             socket.getOutputStream().write((packet.toString() + "\n").getBytes(StandardCharsets.UTF_8));
             Thread.sleep(Math.max(100, LIVE_READING_REFRESH_MS - (SystemClock.elapsedRealtime() - started)));
         }
@@ -427,6 +449,10 @@ final class DaemonServer {
                 return host.cellProfile.status(o);
             }
         }
+        if(action.equals(AdvancedCharging.ACTION)){
+            if(host.stopping||p.length()<1||p.length()>3)throw new IOException("进阶操作无效");
+            return o.put("advanced",host.chargingAcceleration.advancedCommand(p.optString(0),p.optString(1),p.optString(2)));
+        }
         if (action.equals(ChargingThermal.ACTION)) {
             int count=p.length();
             if(count==2&&"reset".equals(p.optString(0))){
@@ -434,11 +460,21 @@ final class DaemonServer {
                 host.chargingAcceleration.resetField(p.optString(1));
                 return o.put("chargeThermal",host.chargingAcceleration.snapshot(false));
             }
-            if(count==2&&("temperature".equals(p.optString(0))||"stable".equals(p.optString(0)))){
+            if(count==2&&"shellTarget".equals(p.optString(0))){
+                if(host.stopping)throw new IOException("后台正在关闭。");
+                host.chargingAcceleration.setShellTarget(ShellTemperature.parseTarget(p.optString(1)));
+                return o.put("chargeThermal",host.chargingAcceleration.snapshot(false));
+            }
+            if(count==2&&AdvancedChargeSettings.parse(p.optString(0),p.optString(1))>=0){
+                if(host.stopping)throw new IOException("后台正在关闭。");
+                host.chargingAcceleration.setAdvancedValue(p.optString(0),p.optString(1));
+                return o.put("chargeThermal",host.chargingAcceleration.snapshot(false));
+            }
+            if(count==2&&("stable".equals(p.optString(0))||"shell".equals(p.optString(0)))){
                 String value=p.optString(1);
                 if(host.stopping||!value.matches("[01]"))throw new IOException("充电加速设置无效。");
                 if("stable".equals(p.optString(0)))host.chargingAcceleration.setStableMode("1".equals(value));
-                else host.chargingAcceleration.setTemperatureControl("1".equals(value));
+                else host.chargingAcceleration.setShellSimulation("1".equals(value));
                 return o.put("chargeThermal",host.chargingAcceleration.snapshot(false));
             }
             String enabled=p.optString(0),target=p.optString(1),originalMaxCurrent=p.optString(2),thirdPartyMaxCurrent=p.optString(3);
@@ -457,7 +493,7 @@ final class DaemonServer {
             }finally{
                 boolean enabledNow=host.chargingAcceleration.enabled();
                 if(wasEnabled!=enabledNow){
-                    host.advancedRestore.syncOrdinaryAcceleration(enabledNow?host.cellProfile.confirmedCount():0,false);
+                    host.advancedRestore.syncOrdinaryAcceleration(enabledNow?host.cellProfile.confirmedCount():0,false,false);
                     if(!enabledNow)host.advancedRestore.accelerationDisabled();
                     host.wakeCollector();
                 }
@@ -629,6 +665,10 @@ final class DaemonServer {
         if (action.equals("list")) return host.store.list(p, host.settings.optInt("hidePct", SettingsStore.DEFAULT_HIDE_PCT), host.settingsVersion);
         long id = p.optLong(0, -1);
         if (id < 1) throw new IOException("无效记录 ID");
+        if (action.equals("charge_events")) {
+            if(p.length()!=2||p.getLong(1)<0)throw new IOException("无效事件序号");
+            return host.store.chargeEvents(id,p.getLong(1));
+        }
         if (action.equals("detail_curve")) {
             JSONObject head;
             synchronized (host.mutex) {
@@ -756,8 +796,9 @@ final class DaemonServer {
     }
 
     private JSONObject status(boolean includeReading) throws Exception {
-        JSONObject o = new JSONObject().put("ok", true).put("recorderReady", host.recorderReady && !host.stopping).put("version", "3.2.2").put("resumeProtocol", 1).put("fastEnabled", host.fastEnabled)
+        JSONObject o = new JSONObject().put("ok", true).put("recorderReady", host.recorderReady && !host.stopping).put("version", "3.5").put("resumeProtocol", 1).put("fastEnabled", host.fastEnabled)
             .put("androidSdk", Build.VERSION.SDK_INT).put("androidVersion", Build.VERSION.RELEASE).put("screenEventApi", host.screenEventApi)
+            .put("daemonSha256",host.daemonHash).put("schemaVersion",RecordStore.SCHEMA_VERSION)
             .put("highDesignCapacity", host.battery.usesLowVoltageProfile());
         o.put("powerDisplayEnabled", host.powerIndicator.state.enabled).put("powerDisplayError", host.powerIndicator.error());
         o.put("retentionThresholdPct", host.settings.optInt("deletePct", SettingsStore.DEFAULT_DELETE_PCT)).put("hideThresholdPct", host.settings.optInt("hidePct", SettingsStore.DEFAULT_HIDE_PCT)).put("settings", host.settings).put("recordingEnabled", host.recordingEnabled).put("recordingProblem", host.recordingProblem);

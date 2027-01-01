@@ -5,18 +5,32 @@ import org.json.*;
 /** Freeze measured/calculated values and their trust markings when a snapshot is taken. */
 public final class BatteryHistorySnapshot {
     private BatteryHistorySnapshot(){}
+    private static boolean validEstimate(JSONObject snapshot){
+        double error=snapshot.optDouble("fccErrorPct");
+        return positive(snapshot,"estimatedFcc")&&error>0&&error<=3;
+    }
     public static Double trustedFcc(JSONObject snapshot){
+        if(positive(snapshot,"tailRm"))return snapshot.optDouble("tailRm");
+        if(positive(snapshot,"battFcc"))return snapshot.optDouble("battFcc");
+        if(validEstimate(snapshot))return snapshot.optDouble("estimatedFcc");
+        if(fccLowerBound(snapshot)!=null)return null;
         JSONArray marked=snapshot.optJSONArray("nearActual");if(marked==null)return null;
         for(String key:new String[]{"rawFcc","fcc"})for(int i=0;i<marked.length();i++)if(key.equals(marked.optString(i))&&positive(snapshot,key))return snapshot.optDouble(key);
         return null;
     }
     public static Double fccLowerBound(JSONObject snapshot){
+        if(positive(snapshot,"tailRm")||positive(snapshot,"battFcc")||snapshot.has("estimatedFcc"))return null;
         if(snapshot.optBoolean("noCompensation"))return positive(snapshot,"fccAbove")?snapshot.optDouble("fccAbove"):null;
         return positive(snapshot,"rawFccAbove")?snapshot.optDouble("rawFccAbove"):null;
     }
-    public static JSONObject withTailRm(JSONObject snapshot,double rm)throws JSONException{
-        if(!Double.isFinite(rm)||rm<=0)return snapshot;
-        return (snapshot==null?new JSONObject():snapshot).put("tailRm",rm);
+    // Only adapt the decoded history response. Keep gauge fields and stored JSON intact.
+    public static void prepareDetail(JSONObject snapshot)throws JSONException{
+        if(positive(snapshot,"tailRm")||(!positive(snapshot,"battFcc")&&!validEstimate(snapshot))){
+            snapshot.put("mappedFcc",trustedFcc(snapshot));
+            snapshot.put("mappedFccAbove",fccLowerBound(snapshot));
+        }
+        snapshot.remove("tailRm");
+        snapshot.remove("qmax");
     }
     static boolean positive(JSONObject info,String key){double v=info.optDouble(key,Double.NaN);return Double.isFinite(v)&&v>0;}
     static boolean uncompensated(JSONObject info,double cutoff,boolean known){
@@ -48,7 +62,7 @@ public final class BatteryHistorySnapshot {
         }
         return Double.NaN;
     }
-    static boolean uncompensatedFccLimited(JSONObject info,double cutoff,boolean noCompensation){
+    public static boolean uncompensatedFccLimited(JSONObject info,double cutoff,boolean noCompensation){
         if(!noCompensation||!Double.isFinite(cutoff)||cutoff<=0||info.optBoolean("compensationFloorConfirmed"))return false;
         double design=info.optDouble("designCapacity",Double.NaN),soh=info.optDouble("soh",Double.NaN),fcc=info.optDouble("fcc",Double.NaN);
         if(!Double.isFinite(design)||design<=0||!Double.isFinite(soh)||soh<=0||soh>100||!Double.isFinite(fcc)||fcc<=0)return false;
@@ -72,18 +86,30 @@ public final class BatteryHistorySnapshot {
     }
     public static JSONObject capture(JSONObject info)throws JSONException {
         JSONObject out=new JSONObject();
-        for(String key:new String[]{"cycles","qmax","fcc","rawFcc","soh","rawSoh","cutoffMv","floatVoltageMv","designCapacity"})out.put(key,info.has(key)?info.get(key):JSONObject.NULL);
+        for(String key:new String[]{"cycles","fcc","rawFcc","soh","rawSoh","cutoffMv","floatVoltageMv","designCapacity"})out.put(key,info.has(key)?info.get(key):JSONObject.NULL);
         double cutoff=info.optDouble("cutoffMv",Double.NaN);
         boolean known=Double.isFinite(cutoff)&&cutoff>0,noCompensation=uncompensated(info,cutoff,known);
-        boolean rawBounded=known&&!noCompensation&&positive(info,"rawFccAbove");
-        boolean fccBounded=known&&uncompensatedFccLimited(info,cutoff,noCompensation);
+        boolean direct=positive(info,"battFcc");
+        if(direct)out.put("battFcc",info.get("battFcc"));
+        if(positive(info,"battSoh"))out.put("battSoh",info.get("battSoh"));
+        if(info.has("estimatedFcc")){
+            JSONArray references=new JSONArray();
+            out.put("estimatedFcc",JSONObject.NULL);
+            if(direct)references.put("battFcc");
+            else if(validEstimate(info)){
+                out.put("estimatedFcc",info.get("estimatedFcc")).put("fccErrorPct",info.get("fccErrorPct"));
+                references.put("estimatedFcc");
+            }
+            return out.put("nearActual",references).put("noCompensation",noCompensation).put("snapshotVersion",2);
+        }
+        boolean rawBounded=!direct&&known&&!noCompensation&&positive(info,"rawFccAbove");
+        boolean fccBounded=!direct&&known&&uncompensatedFccLimited(info,cutoff,noCompensation);
         boolean bounded=rawBounded||fccBounded;
         if(rawBounded)out.put("rawFccAbove",info.get("rawFccAbove"));
         if(fccBounded)out.put("fccAbove",info.get("fcc"));
         JSONArray references=new JSONArray();
-        if(positive(info,"qmax"))references.put("qmax");
-        String capacityKey=noCompensation?"fcc":"rawFcc";
-        if(bounded||known&&positive(info,capacityKey))references.put(capacityKey);
+        String capacityKey=direct?"battFcc":noCompensation?"fcc":"rawFcc";
+        if(direct||bounded||known&&positive(info,capacityKey))references.put(capacityKey);
         return out.put("nearActual",references).put("noCompensation",noCompensation).put("snapshotVersion",1);
     }
 }

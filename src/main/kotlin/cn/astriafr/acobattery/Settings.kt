@@ -30,8 +30,16 @@ internal fun Front.settings(entering:Boolean){
     when(route.page){
         Page.METRICS->load("game_metrics",::metrics)
         Page.MONITOR->load("monitor_appearance",::monitor)
-        Page.ADVANCED->request("oplus_votes 1"){advanced(it,entering)}
+        Page.ADVANCED->{
+            val selected=route.chargeAdvanced
+            read({
+                val data=api("oplus_votes 1")
+                val show=selected?:data.getJSONObject("chargeThermal").optBoolean("advancedEnabled")
+                data to if(show)chargeCheck(true) else null
+            }){(data,check)->advanced(data,entering,check)}
+        }
         Page.HELP->{parameterHelp();contentReady()}
+        Page.CHARGE_INFO->chargeInfo()
         Page.COOL->{cooling();contentReady()}
         else->load("settings",::general)
     }

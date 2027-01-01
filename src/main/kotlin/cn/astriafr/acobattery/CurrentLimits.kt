@@ -8,7 +8,7 @@ internal val currentNames=linkedMapOf(
     "WLS_NOR_ICL" to "普通无线输入电流","WLS_NOR_FCC" to "普通无线电池电流","WLS_FCC" to "无线快充"
 )
 
-internal class CurrentLimit(val key:String,node:JSONObject){
+internal class CurrentLimit(val key:String,node:JSONObject,thermal:JSONObject?=null){
     private val block=node.optString("disabledBy","")
     val disabled=block.isNotBlank()
     private val ma=node.optLong(if(key.startsWith("WLS_"))"ma" else "effective",-1)
@@ -30,11 +30,14 @@ internal class CurrentLimit(val key:String,node:JSONObject){
         else->voter
     }
     val source=node.optString("fullVote","").let{full->
-        if(full.isBlank())voterText else listOf(voterText,"判满投票 · $full").filter{it.isNotBlank()}.joinToString("\n")
+        val advanced=thermal?.takeIf{!disabled&&it.optString("advancedNode")==key&&it.optInt("advancedOutput")>0}
+        listOfNotNull(voterText,if(full.isNotBlank())"判满投票 · $full" else null,
+            advanced?.let{it.optString("advancedSource")+" · "+it.optInt("advancedOutput")+" mA"}
+        ).filter{it.isNotBlank()}.joinToString("\n")
     }
 }
 
 internal fun currentLimits(packet:JSONObject):List<CurrentLimit> = currentNames.keys.mapNotNull{key->
     val group=if(key.startsWith("WLS_"))"wireless" else "nodes"
-    packet.optJSONObject(group)?.optJSONObject(key)?.takeUnless{it.optBoolean("missing")}?.let{CurrentLimit(key,it)}
+    packet.optJSONObject(group)?.optJSONObject(key)?.takeUnless{it.optBoolean("missing")}?.let{CurrentLimit(key,it,packet.optJSONObject("chargeThermal"))}
 }

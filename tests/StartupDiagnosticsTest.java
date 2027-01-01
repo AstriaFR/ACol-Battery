@@ -123,6 +123,7 @@ public final class StartupDiagnosticsTest {
         check(StartupFeedback.technicalDetails(a,e->"").contains("循环引用"),"Cyclic cause chains must terminate");
         check(StartupFeedback.databaseProblem("SQLiteDatabaseCorruptException")&&StartupFeedback.databaseProblem("SQLiteCantOpenDatabaseException"),"Database errors must enable recovery");
         check(!StartupFeedback.databaseProblem("UnsatisfiedLinkError")&&!StartupFeedback.databaseProblem("未能取得 root 权限"),"Non-database errors must not offer DB reset");
+        check(!StartupFeedback.databaseProblem("记录数据库版本 17 高于当前支持的版本 16"),"Schema mismatch is not corruption");
     }
 
     static void reportDetail(){

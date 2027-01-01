@@ -67,7 +67,7 @@ final class RecordNotification {
     private boolean restorePending,watcherStarted,publishQueued;
     private NotificationAppWatcher watcher;
 
-    private static final class Request {
+    static final class Request {
         final long session,x;
         final boolean charging,highCapacity;
         final String protocol;
@@ -77,6 +77,10 @@ final class RecordNotification {
             // Copy the current negotiation before dispatch. The session row holds the historical peak.
             protocol=charging&&track.liveProtocol!=null?track.liveProtocol:"—";
             handshakeMw=charging?track.livePowerMw:0;
+        }
+        boolean sameSample(Request other){
+            return other!=null&&session==other.session&&x==other.x&&charging==other.charging
+                &&protocol.equals(other.protocol)&&handshakeMw==other.handshakeMw;
         }
     }
 
@@ -141,8 +145,9 @@ final class RecordNotification {
             if(before==null||before.session!=session)clear();
             return;
         }
-        if(worker.isShutdown()||before!=null&&before.session==session&&before.x==x)return;
+        if(worker.isShutdown())return;
         Request next=new Request(track,x,highCapacity);
+        if(next.sameSample(before))return;
         discardCancellation();
         requested=next;
         if(!watcherStarted){watcherStarted=true;worker.execute(this::startWatcher);}

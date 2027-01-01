@@ -23,9 +23,9 @@ public final class Core {
         public boolean online, full, enabled;
         public boolean vendorLogRead;
         public String chargingProtocol;
-        boolean wiredOffline;
+        boolean wiredOffline,transientProtocol,chargePaused;
         int chargingType,chargingPowerMw;
-        double wiredVbusMv=Double.NaN;
+        double wiredVbusMv=Double.NaN,logSoc=Double.NaN;
         boolean gamePartial, gameAccounting;
         public boolean onlineKnown=true;
         public String source = "", error = "";
@@ -201,26 +201,29 @@ public final class Core {
     }
 
     public static final class FullGate {
-        private static final long VENDOR_DURATION_MS=180000;
-        private static final double TAIL_CURRENT_MA=100;
+        private static final long VENDOR_CONFIRM_MS=60000,ELECTRICAL_CONFIRM_MS=120000,EXTRA_RECORD_MS=60000;
+        private long finishAt=Long.MAX_VALUE;
+        boolean confirmed(){return finishAt!=Long.MAX_VALUE;}
+        long deadline(){return finishAt;}
+        boolean complete(long now){return confirmed()&&now>=finishAt;}
+        void confirm(long now){finishAt=now+EXTRA_RECORD_MS;}
+        private static final double TAIL_CURRENT_MA=200;
         public long since = -1, last = -1;
         private long electricalSince=-1,electricalLast=-1;
         private long resumeSince=-1,resumeLast=-1;
-        public boolean vendorLogSeen;
         public void interrupt() { since=last=electricalSince=electricalLast=resumeSince=resumeLast=-1; }
-        public void reset() { interrupt();vendorLogSeen=false; }
-        public void observe(Reading r) { if(r.onlineKnown&&r.online&&r.vendorLogRead)vendorLogSeen=true; }
-        public long electricalDuration() { return vendorLogSeen?600000:300000; }
-        private static boolean smallCurrent(Reading r) {
-            return (r.cellCount==1||r.cellCount==2)&&Math.abs(compensatedCurrent(r.chargingCurrent(),r.cellCount,true))<TAIL_CURRENT_MA;
+        public void reset() { interrupt();finishAt=Long.MAX_VALUE; }
+        private static boolean tailCurrent(Reading r) {
+            double current=compensatedCurrent(r.chargingCurrent(),r.cellCount,true);
+            return (r.cellCount==1||r.cellCount==2)&&finite(current)&&current<=TAIL_CURRENT_MA;
         }
         public static boolean electricalCandidate(Reading r) {
             return r.onlineKnown&&r.online&&finite(r.voltage())&&r.voltage()>=4400
-                &&smallCurrent(r);
+                &&tailCurrent(r);
         }
         boolean resumedCharging(Reading r) {
             double current=compensatedCurrent(r.chargingCurrent(),r.cellCount,true);
-            if(!r.onlineKnown||!r.online||r.full||(r.cellCount!=1&&r.cellCount!=2)||!finite(current)||current<TAIL_CURRENT_MA){
+            if(!r.onlineKnown||!r.online||r.full||(r.cellCount!=1&&r.cellCount!=2)||!finite(current)||current<=TAIL_CURRENT_MA){
                 resumeSince=resumeLast=-1;
                 return false;
             }
@@ -234,8 +237,8 @@ public final class Core {
             return update(r,1000);
         }
         public boolean update(Reading r,long expectedMs) {
-            observe(r);
-            boolean tail = r.onlineKnown && r.online && r.full && r.enabled && smallCurrent(r)
+            if(confirmed())return true;
+            boolean tail = r.onlineKnown && r.online && r.full && r.enabled && tailCurrent(r)
                 && finite(r.fv) && r.vmin >= Math.max(4300, r.fv - 100);
             long maxGap=Math.max(3500,expectedMs+expectedMs/2);
             if(tail){
@@ -251,11 +254,14 @@ public final class Core {
                     electricalSince=r.elapsed;
                 electricalLast=r.elapsed;
             }else{electricalSince=electricalLast=-1;}
-            return since>=0&&r.elapsed-since>=VENDOR_DURATION_MS||electricalSince>=0&&r.elapsed-electricalSince>=electricalDuration();
+            if(since>=0&&r.elapsed-since>=VENDOR_CONFIRM_MS||electricalSince>=0&&r.elapsed-electricalSince>=ELECTRICAL_CONFIRM_MS)
+                confirm(r.elapsed);
+            return confirmed();
         }
         public double progress(long now) {
-            double vendor=since<0?0:(now-since)/(double)VENDOR_DURATION_MS;
-            double electrical=electricalSince<0?0:(now-electricalSince)/(double)electricalDuration();
+            if(confirmed())return 1;
+            double vendor=since<0?0:(now-since)/(double)VENDOR_CONFIRM_MS;
+            double electrical=electricalSince<0?0:(now-electricalSince)/(double)ELECTRICAL_CONFIRM_MS;
             return Math.max(0,Math.min(1,Math.max(vendor,electrical)));
         }
     }
@@ -302,6 +308,34 @@ public final class Core {
             if(after==peak){belowPeak=0;return false;}
             if(++belowPeak>=CONFIRMED_DECLINE_SAMPLES)open=false;
             return false;
+        }
+    }
+
+    /** Count the confirming 30 seconds from the first point of the first stable RM plateau. */
+    static final class TailCapacity {
+        private final int cells;
+        private ChargingIntegral integral;
+        private long since,last;
+        private double baseline;
+        private boolean confirmed;
+        TailCapacity(int cells){this.cells=cells;}
+        void sample(long x,double pct,double rm,double current,int quality){
+            if(!confirmed){
+                if(pct!=100||!finite(rm)||rm<=0){integral=null;return;}
+                if(integral==null||rm!=baseline||x<=last||(quality&(1|8|REBOOT_GAP))!=0){
+                    since=x;
+                    baseline=rm;
+                    integral=new ChargingIntegral(cells);
+                }
+                last=x;
+                confirmed=x-since>=30000;
+            }
+            integral.sample(x,current,quality);
+        }
+        Integer mah(){
+            if(!confirmed)return null;
+            double capacity=baseline+integral.displayValue()*0.9;
+            return finite(capacity)&&capacity>=0.5&&capacity<=Integer.MAX_VALUE?(int)Math.round(capacity):null;
         }
     }
 

@@ -36,9 +36,11 @@ final class ChargingCurrentControl {
     private static final long RISE_STALL_MS=20_000;
     private static final long VOLTAGE_CONTROL_MS=30_000, VOLTAGE_CLAMP_MS=10_000;
     private static final int PRIMARY_START_CURRENT=1500, COLD_START_RISE=400, HIGH_SOC_RISE=200;
-    private static final int HOT_CURRENT=2000, COOLING_CURRENT=3000;
-    private static final int MAX_TRIM_STEPS=10, MAX_RAISE_STEPS=15;
-    private static final int PROBE_DELTA_TENTHS=-5;
+    private static final int HOT_CURRENT=1500, WARM_CURRENT=2000;
+    private static final int PAUSE_DELTA=25, RESUME_DELTA=20, HOT_DELTA=22, WARM_DELTA=18, RELEASE_DELTA=15;
+    private static final int PROBE_DELTA_TENTHS=-10;
+    private static final long ADVANCED_PROBE_DELAY_MS=30_000;
+    private static final long THERMAL_RESET_HOLD_MS=30_000;
 
     // These belong to a physical charge, not to a particular fast-charge protocol.
     private ThermalSession session=new ThermalSession();
@@ -135,6 +137,13 @@ final class ChargingCurrentControl {
     }
 
     void reset(){
+        resetVoltage();
+        battery.clear();
+        shell.clear();
+        pendingThermal=null;
+    }
+
+    void resetVoltage(){
         forgetVote();
         if(stable!=null)stable.reset();
         voltageLimitedSince=-1;
@@ -142,8 +151,6 @@ final class ChargingCurrentControl {
         clampMa=0;
         observedAt=lastStepAt=roomSince=-1;
         lastDemand=lastOutput=0;
-        battery.clear();
-        shell.clear();
         voltage.clear();
     }
 
@@ -236,51 +243,55 @@ final class ChargingCurrentControl {
         session=new ThermalSession();
     }
 
-    static boolean shouldPause(double hot,int target){return hot>=target+30;}
-    static boolean requiresMinimum(double hot,int target){return hot>=target+25;}
-    static boolean canResume(boolean valid,int hot,int target){return valid&&!requiresMinimum(hot,target);}
+    static boolean shouldPause(double hot,int target){return hot>=target+PAUSE_DELTA;}
+    static boolean requiresMinimum(double hot,int target){return hot>=target+WARM_DELTA;}
+    static boolean canResume(boolean valid,int hot,int target){return valid&&hot<=target+RESUME_DELTA;}
 
     void clearThermalSession(){
-        // Toggling extra temperature control must not grant another set of per-charge steps.
-        ThermalSession previous=session;
-        session=new ThermalSession();
-        session.trims=previous.trims;
-        session.raises=previous.raises;
-        session.triggered=previous.triggered;
-        session.pendingProbe=previous.pendingProbe;
-        session.probing=previous.probing;
-        if(previous.probing)session.baseline=previous.baseline;
-        session.warm=previous.warm;
+        session.limit=session.reference=session.fixed=0;
+        session.firstFixed=session.resuming=session.derated=false;
+        session.band=Band.OPEN;
+        session.bandSince=-1;
+        pendingThermal=null;
     }
 
     void resumeThermal(){
-        // The first resumed request must still be 2 A if the charger took time to renegotiate.
-        session.firstFixed=true;
+        // Renegotiation can outlast the cooling interval. Keep the first successful vote capped.
+        session.firstFixed=session.resuming=true;
         session.fixed=HOT_CURRENT;
         session.triggered=session.warm=true;
+        session.pendingProbe=false;
+    }
+
+    int handshakeCeiling(int maximum,int hot,int target){
+        int cap=session.limit>0?Math.min(maximum,session.limit):maximum;
+        int fixed=session.fixedLimit((double)hot-target);
+        return fixed>0?Math.min(cap,fixed):cap;
     }
 
     private enum Band {
         OPEN(0,0), HOLD(0,0), FIXED(0,0),
-        HOT(-100,8_000), PROBE(-200,6_000),
+        PROBE(-200,6_000), HIGH(-100,6_000), MEDIUM(-100,8_000),
         FORECAST(-100,12_000), TRIM(-100,8_000), RAISE(100,12_000);
 
         final int step,interval;
         Band(int step,int interval){this.step=step;this.interval=interval;}
+    }
 
-        int floor(int maximum){return this==HOT||maximum<=4000?3000:4000;}
+    private static int thermalFloor(double raw,double forecast,int maximum){
+        int floor=raw<10?3500:forecast>=15?2500:3000;
+        return Math.min(maximum,floor);
     }
 
     private static final class ThermalSession {
-        boolean triggered,probing,pendingProbe,warm,firstFixed;
+        boolean triggered,probing,pendingProbe,warm,firstFixed,resuming,derated;
         // Protocol mA before the voltage clamp. Zero means no active thermal ceiling.
-        int limit,reference,fixed,trims,raises;
+        int limit,reference,fixed,trims,raises,trimBudget=-1;
         double baseline=Double.NaN;
-        long sampleAt=-1,bandSince=-1,lastStep=-1;
+        long sampleAt=-1,bandSince=-1,lastStep=-1,advancedStart=-1,lastReduction=-1;
         Band band=Band.OPEN;
 
-        Band select(long now,double raw,double forecast,double ma){
-            // Until the crossing keep only a recent charge-current sample; freeze it at the crossing.
+        void observeCurrent(long now,double forecast,double ma){
             boolean valid=ma>0&&Double.isFinite(ma);
             if(!triggered){
                 if(sampleAt<0||now<sampleAt||now-sampleAt>MAX_GAP_MS)baseline=Double.NaN;
@@ -291,52 +302,79 @@ final class ChargingCurrentControl {
                 if(Double.isNaN(baseline))baseline=ma;
                 else if(ma<=baseline*0.90)probing=false;
             }
-            // Fixed limits override the output, but only a measured drop can end a running probe.
-            if(raw>=25)fixed=HOT_CURRENT;
-            else if(fixed==HOT_CURRENT&&!firstFixed&&raw<=15)fixed=COOLING_CURRENT;
-            else if(fixed==COOLING_CURRENT&&!probing&&warm&&forecast<-5&&raises<MAX_RAISE_STEPS)fixed=0;
+        }
+
+        int fixedLimit(double raw){
+            if(resuming||raw>=HOT_DELTA)return HOT_CURRENT;
+            if(raw>=WARM_DELTA||fixed!=0&&raw>RELEASE_DELTA)return WARM_CURRENT;
+            return 0;
+        }
+
+        Band select(double raw,double forecast,int maximum,int operating){
+            if(!firstFixed&&raw<=RELEASE_DELTA)resuming=false;
+            fixed=fixedLimit(raw);
             if(fixed!=0)return Band.FIXED;
-            if(raw>=15)return Band.HOT;
+            if(trimBudget<0&&forecast>=-5&&forecast<5)trimBudget=(operating+500)/1000;
             if(probing)return Band.PROBE;
-            if(forecast>=10)return Band.FORECAST;
-            if(forecast>=0&&trims<MAX_TRIM_STEPS)return Band.TRIM;
-            if(raises<MAX_RAISE_STEPS&&warm&&forecast<-5)return Band.RAISE;
+            if(forecast>=15)return Band.HIGH;
+            if(forecast>=10)return Band.MEDIUM;
+            if(forecast>=5)return Band.FORECAST;
+            if(warm&&forecast<0){
+                int raiseBudget=(int)Math.round(maximum*1.2/1000);
+                return raises<raiseBudget?Band.RAISE:Band.HOLD;
+            }
+            if(forecast>=-5&&trims<trimBudget)return Band.TRIM;
             return triggered?Band.HOLD:Band.OPEN;
         }
 
         ThermalPlan update(long now,double raw,double forecast,double ma,boolean startup,int maximum,int effective){
+            return update(now,raw,forecast,ma,startup,maximum,effective,false);
+        }
+
+        ThermalPlan update(long now,double raw,double forecast,double ma,boolean startup,int maximum,int effective,
+                           boolean deferProbe){
             Band next;
             boolean wasProbing=probing;
-            if(forecast>=0)warm=true;
+            int operating=Math.min(maximum,Math.max(HIGH_SOC_START_CURRENT,effective));
+            if(forecast>=3)warm=true;
             if(startup){
                 if(!triggered){
                     // Remember even a brief crossing. Startup readings are not a useful baseline.
                     if(forecast>=PROBE_DELTA_TENTHS)pendingProbe=true;
                     sampleAt=-1;
                 }
-                // Even during startup, retain real temperature reductions and
-                // stop increasing when the forecast reaches the first trim band.
-                next=raw>=15?Band.HOT:forecast>=0?Band.HOLD:Band.OPEN;
-            }else next=select(now,raw,forecast,ma);
+                next=forecast>=0?Band.HOLD:Band.OPEN;
+            }else{
+                if(deferProbe){
+                    // A low ramp sample must not become the 10% reference or latch a probe.
+                    baseline=Double.NaN;
+                    sampleAt=-1;
+                }else observeCurrent(now,forecast,ma);
+                next=select(raw,forecast,maximum,operating);
+            }
             // Switching between reduction rates must not keep postponing the next step.
-            boolean continuingTrim=band.step<0&&next.step<0&&!(wasProbing&&!probing);
+            boolean continuingTrim=band.step<0&&next.step<0&&wasProbing==probing;
             if(bandSince<0||now<bandSince||band!=next&&!continuingTrim)bandSince=now;
             band=next;
-            // Keep the last unrestricted operating point if voltage cuts the
-            // protocol current before temperature control has started.
-            int operating=Math.max(startup&&effective>=HIGH_SOC_START_CURRENT&&effective<MIN_CURRENT?HIGH_SOC_START_CURRENT:MIN_CURRENT,roundDown(Math.min(maximum,effective)));
+            int point=roundDown(operating);
             if(next==Band.OPEN){
-                reference=startup?0:Math.min(maximum,Math.max(reference,operating));
+                reference=startup||deferProbe?0:Math.min(maximum,Math.max(reference,point));
                 return ThermalPlan.OPEN;
             }
             if(next==Band.FIXED)return new ThermalPlan(Math.min(maximum,fixed),next,now);
-            int base=Math.min(maximum,limit>0?limit:Math.max(reference,operating));
+            int floor=thermalFloor(raw,forecast,maximum);
+            // The floor bounds only thermal derating. Voltage and driver votes can remain lower.
+            int base=Math.min(maximum,limit>0?limit:Math.max(reference,point));
+            if(deferProbe&&!derated)base=Math.max(floor,base);
+            if(derated&&base<floor)return new ThermalPlan(floor,Band.HOLD,now);
             if(now-Math.max(bandSince,lastStep)>=next.interval){
-                if(next.step<0&&base>next.floor(maximum))
-                    return new ThermalPlan(Math.max(next.floor(maximum),base+next.step),next,now);
-                if(next==Band.RAISE&&base+next.step<=maximum)
+                if(next.step<0&&base>floor)
+                    return new ThermalPlan(Math.max(floor,base+next.step),next,now);
+                if(next==Band.RAISE&&(!deferProbe||derated)&&base+next.step<=maximum)
                     return new ThermalPlan(base+next.step,next,now);
             }
+            // Before the first actual trim, a neutral band must not pin the startup current.
+            if(deferProbe&&!derated&&forecast<5)return ThermalPlan.OPEN;
             return new ThermalPlan(base,Band.HOLD,now);
         }
     }
@@ -349,9 +387,11 @@ final class ChargingCurrentControl {
         ThermalPlan(int limit,Band band,long at){this.limit=limit;this.band=band;this.at=at;}
     }
 
+    enum Adjustment { NONE, THERMAL_DROP, THERMAL_RISE, VOLTAGE_DROP, VOLTAGE_CLAMP }
+
     // Commit the thermal decision once after a successful protocol application,
     // even if a lower voltage request masked this step at the driver.
-    void applied(Decision plan,long appliedAt){
+    Adjustment applied(Decision plan,long appliedAt){
         // The first verified write starts the window. Rewrites during a dropout
         // cannot extend it without a matching vote on a later poll.
         if(voteSeenAt<0)voteSeenAt=appliedAt;
@@ -371,14 +411,60 @@ final class ChargingCurrentControl {
             if(updated.targetMv!=voltageLimits.targetMv)roomSince=-1;
             voltageLimits=updated;
         }
+        boolean reduced=plan.output<appliedOutput&&plan.output==plan.thermalLimit()&&
+           (plan.thermal.band.step<0||plan.thermal.band==Band.FIXED);
+        if(reduced)session.lastReduction=appliedAt;
+        Adjustment adjustment=Adjustment.NONE;
+        if(reduced)adjustment=Adjustment.THERMAL_DROP;
+        else if(plan.voltageCut&&plan.output<appliedOutput)
+            adjustment=plan.clamped?Adjustment.VOLTAGE_CLAMP:Adjustment.VOLTAGE_DROP;
+        // An increased ceiling only raises the request if the old ceiling was binding.
+        else if(!plan.initial&&!plan.clamped&&session.limit>0&&appliedOutput==session.limit&&
+                plan.output>appliedOutput&&plan.thermalLimit()>session.limit&&
+                (plan.thermal.band==Band.RAISE||session.derated))
+            adjustment=Adjustment.THERMAL_RISE;
         appliedOutput=plan.output;
         appliedVoltageTrim=plan.voltageAction==VoltageAction.TRIMMED;
         // Only count successful voltage-controlled intervals. The raised profile lasts until unplug.
         if(voltageLimits.raised)voltageRaised=true;
         if(stable!=null||voltageLimits.stage!=Stage.PRIMARY||voltageRaised||!voltageControlled)voltageLimitedSince=-1;
         else if(voltageLimitedSince<0)voltageLimitedSince=appliedAt;
-        ThermalPlan thermal=plan.thermal;
+        commitThermal(plan.thermal);
+        return adjustment;
+    }
+
+    // Advanced control supplies its own voltage request and commits only after module.apply.
+    private ThermalPlan pendingThermal;
+    int temperatureCeiling(long now,int batt,int skin,int target,double ma,int maximum,int effective){
+        battery.observe(now,batt);
+        shell.observe(now,skin);
+        if(session.advancedStart<0||now<session.advancedStart)session.advancedStart=now;
+        boolean deferProbe=!session.triggered&&!session.pendingProbe&&now-session.advancedStart<ADVANCED_PROBE_DELAY_MS;
+        pendingThermal=session.update(now,Math.max(batt,skin)-target,
+            Math.max(battery.forecast(),shell.forecast())-target,ma,false,maximum,effective,deferProbe);
+        return pendingThermal.limit>0?Math.min(maximum,pendingThermal.limit):maximum;
+    }
+
+    void temperatureApplied(){
+        if(pendingThermal!=null)commitThermal(pendingThermal);
+        pendingThermal=null;
+    }
+
+    // Only a successfully applied, thermally limited downward step starts the cooldown.
+    void temperatureApplied(boolean reduced,long now){
+        if(reduced&&pendingThermal!=null&&(pendingThermal.band.step<0||pendingThermal.band==Band.FIXED))
+            session.lastReduction=now;
+        temperatureApplied();
+    }
+
+    boolean allowsTimerReset(long now){
+        return session.lastReduction<0||now-session.lastReduction>=THERMAL_RESET_HOLD_MS;
+    }
+
+    private void commitThermal(ThermalPlan thermal){
         session.limit=thermal.limit;
+        if(thermal.band==Band.OPEN)session.derated=false;
+        if(thermal.band==Band.FIXED||thermal.band.step<0)session.derated=true;
         if(thermal.band==Band.FIXED)session.firstFixed=false;
         if(thermal.band.interval==0)return;
         session.lastStep=thermal.at;
@@ -427,11 +513,12 @@ final class ChargingCurrentControl {
 
         private final ThermalPlan thermal;
         int thermalLimit(){return thermal.limit;}
-        private final boolean initial,clamped;
+        private final boolean initial,clamped,voltageCut;
         private final VoltageAction voltageAction;
         private boolean voltageLimited(){return voltageAction!=VoltageAction.NONE;}
-        Decision(int demand,int output,String status,boolean voltageHandoff,ThermalPlan thermal,boolean initial,VoltageAction voltageAction,boolean clamped){
+        Decision(int demand,int output,String status,boolean voltageHandoff,ThermalPlan thermal,boolean initial,VoltageAction voltageAction,boolean clamped,boolean voltageCut){
             this.clamped=clamped;
+            this.voltageCut=voltageCut;
             this.voltageAction=voltageAction;
             this.thermal=thermal;
             this.initial=initial;
@@ -475,6 +562,7 @@ final class ChargingCurrentControl {
                 session.update(now,measured-target,forecast-target,batteryMa,false,maximum,effective):ThermalPlan.OPEN;
             // Sample once per crossing. Never raise a lower live, configured or thermal limit.
             int cap=clampUntil<0?(int)(measuredMa*4/5):clampMa;
+            int crossingCap=clampUntil<0&&cap<Math.min(maximum,effective)?cap:0;
             cap=Math.min(cap,Math.min(maximum,effective));
             if(stable!=null&&(!continuing||restarting))
                 cap=Math.min(cap,startCurrent(stage,restarting));
@@ -482,11 +570,11 @@ final class ChargingCurrentControl {
             if(thermal.limit>0)cap=Math.min(cap,thermal.limit);
             if(cap<MIN_CURRENT){
                 String reason=!Double.isFinite(measuredMa)||effective<=0?"电压保护电流读数无效":"电压保护限流低于 1 A";
-                return new Decision(0,0,reason,true,thermal,false,VoltageAction.NONE,false);
+                return new Decision(0,0,reason,true,thermal,false,VoltageAction.NONE,false,false);
             }
             if(cap!=lastOutput)lastStepAt=now;
             lastDemand=lastOutput=cap;
-            return new Decision(cap,cap,"电压保护限流",false,thermal,false,VoltageAction.NONE,true);
+            return new Decision(cap,cap,"电压保护限流",false,thermal,false,VoltageAction.NONE,true,cap==crossingCap);
         }
         // A low startup sample cannot be the baseline for a 10% drop. Keep
         // observing both temperatures, but postpone the probe and its timers.
@@ -496,7 +584,7 @@ final class ChargingCurrentControl {
         }else if(startup!=Startup.OFF&&voltage.known()&&feedback!=VoltageBand.FAST_RISE)endStartup();
         boolean waiting=waitingForCurrent(now,owned,measuredMa);
         if(temperatureControl&&(session.triggered||session.fixed!=0||requiresMinimum(measured,target)||
-                forecast>=target&&continuing&&lastOutput>=Band.PROBE.floor(maximum)))startupRamp=false;
+                forecast>=target&&continuing&&lastOutput>=thermalFloor(measured-target,forecast-target,maximum)))startupRamp=false;
         int thermalBase=effective;
         if(startupRamp&&(!continuing||restarting))
             thermalBase=startCurrent(stage,restarting);
@@ -611,7 +699,8 @@ final class ChargingCurrentControl {
                 (reducing||appliedVoltageTrim&&output==appliedOutput))action=VoltageAction.TRIMMED;
         boolean handoff=highSoc&&action==VoltageAction.TRIMMED&&policy.byVoltage(reducing?voltageRequest:output);
         if(handoff)status="电压限流 "+policy.currentLabel;
-        return new Decision(demand,output,status,handoff,thermal,initialVote,action,false);
+        boolean voltageCut=reducing&&voltageLimited&&!initialVote&&voltage.known()&&output<reference;
+        return new Decision(demand,output,status,handoff,thermal,initialVote,action,false,voltageCut);
     }
 
     private static int voltageRoundDown(int current){return current/VOLTAGE_CURRENT_STEP*VOLTAGE_CURRENT_STEP;}

@@ -95,6 +95,11 @@ public final class MainActivity extends Activity {
         configureLegacySystemBars();
         getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(background));
         applySystemBarAppearance(dark);
+        try{
+            java.io.File id=new java.io.File(createDeviceProtectedStorageContext().getNoBackupFilesDir(),"charge-instance");
+            if(!id.exists())java.nio.file.Files.write(id.toPath(),java.util.UUID.randomUUID().toString().replace("-","")
+                .getBytes(java.nio.charset.StandardCharsets.US_ASCII),java.nio.file.StandardOpenOption.CREATE_NEW);
+        }catch(IOException|SecurityException ignored){/* Only advanced preflight depends on this marker. */}
         recordListCache=new RecordListCache(getCacheDir());
         startup=new StartupController(this,state);browser=new NativeHost(this);chartExport=new ChartExport(this,state);browser.tileSettingsPending=isTileSettingsIntent(getIntent());
         dataTransfer=new DataTransferUi(this);if(dataTransfer.resume())return;

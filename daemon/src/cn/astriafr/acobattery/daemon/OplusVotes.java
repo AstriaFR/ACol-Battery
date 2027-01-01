@@ -42,22 +42,27 @@ final class OplusVotes {
     static final Path BCC_CURRENT=Paths.get(BatteryService.BAT,"bcc_current");
     private static final Path PLC_CONTROL=Paths.get("/sys/class/oplus_chg/common/plc");
     static final Pattern EFFECTIVE=Pattern.compile("^\\w+: effective=(\\S+) .* v=(-?\\d{1,10})[ \\t]*$",Pattern.MULTILINE);
-    static final Pattern CURRENT_CLIENT=Pattern.compile("^\\w+: ([^:\\r\\n]+):[ \\t]*en=([01]) v=(-?\\d{1,9})[ \\t]*$",Pattern.MULTILINE);
+    // Match both driver formats in place. Consumers compare match offsets with the original text.
+    static final Pattern CURRENT_CLIENT=Pattern.compile("^\\w+: ([^:\\r\\n]+):[ \\t]*en=([01]),?[ \\t]+v=(-?\\d{1,9})[ \\t]*$",Pattern.MULTILINE);
     private static final Pattern FV_DEC_VALUE=Pattern.compile("\\bfv_dec=(\\d{1,5})(?:,|$)");
     private static final Pattern DEC_DELTA_VALUE=Pattern.compile("^delta=(-?\\d{1,5})$");
     private static final Pattern PLC_STATUS=Pattern.compile("^status=([0-6])$");
     private static final int PLC_UNSUPPORTED=0,PLC_NOT_ALLOWED=1,PLC_ENABLED=3,PLC_WAIT=4,PLC_UNKNOWN=6;
     enum Node {
-        WIRED_FCC(6000), WIRED_ICL(3000), PPS_CURR(7000), UFCS_CURR(12000), VOOC_CURR(12000),
+        WIRED_FCC(6000), WIRED_ICL(3000), PPS_CURR(7000), UFCS_CURR(15000), VOOC_CURR(15000),
         GAUGE_UPDATE(20000), GAUGE_TERM_VOLTAGE(DISCHARGE_VOLTAGE_MAX_MV), GAUGE_SHUTDOWN_VOLTAGE(DISCHARGE_VOLTAGE_MAX_MV),
         FV_MAX(FLOAT_MAX_MAX_MV), FV_MIN(FLOAT_VOLTAGE_MAX_MV), FV_DEC, DEC_DELTA(100), COOL_DOWN(30),
-        CHG_DISABLE, WIRED_CHARGE_SUSPEND, PLC, UFCS_DISABLE(1), TARGET_TERM_VOLTAGE, TARGET_SHUTDOWN_VOLTAGE;
+        CHG_DISABLE, WIRED_CHARGE_SUSPEND, PLC, UFCS_DISABLE(1), TARGET_TERM_VOLTAGE, TARGET_SHUTDOWN_VOLTAGE,
+        WLS_NOR_ICL(4000), WLS_NOR_FCC(8000), WLS_FCC(10000);
 
         final Path directory=Paths.get("/proc/oplus-votable",name());
         final int maximum;
         Node(){this(0);}
         Node(int maximum){this.maximum=maximum;}
-        boolean editable(){return maximum>0&&this!=VOOC_CURR;}
+        boolean editable(){return maximum>0;}
+        // Manual parameter ceiling is independent of the automatic protocol ceiling.
+        int automaticMaximum(){return this==UFCS_CURR||this==VOOC_CURR?12000:maximum;}
+        boolean wirelessCurrent(){return this==WLS_NOR_ICL||this==WLS_NOR_FCC||this==WLS_FCC;}
         boolean floatingVoltage(){return this==FV_MAX||this==FV_MIN;}
         boolean dischargeVoltage(){return this==GAUGE_TERM_VOLTAGE||this==GAUGE_SHUTDOWN_VOLTAGE;}
         boolean chargingMode(){return this==CHG_DISABLE||this==WIRED_CHARGE_SUSPEND||this==PLC;}
@@ -101,7 +106,7 @@ final class OplusVotes {
             }
         }
         JSONObject result=new JSONObject();
-        for(int i=0;i<nodes.length;i++)result.put(nodes[i].name(),readings[i]);
+        for(int i=0;i<nodes.length;i++)if(readings[i]!=null)result.put(nodes[i].name(),readings[i]);
         currentBlocks(result,Node.WIRED_ICL.directory.getParent());
         return result;
     }
@@ -144,6 +149,8 @@ final class OplusVotes {
     private static void readSnapshotRows(Node[] nodes,JSONObject[] readings,int from,int to)throws JSONException {
         for(int i=from;i<to;i++){
             Node node=nodes[i];
+            // WirelessCharging.settings reads these with the receiver and path state.
+            if(node.wirelessCurrent())continue;
             try{
                 JSONObject item;
                 synchronized(node){item=read(node);}
@@ -175,19 +182,24 @@ final class OplusVotes {
                 .put("min",-node.maximum).put("max",node.maximum);
         }
         Path status=node.directory.resolve("status");
-        Path activePath=node.directory.resolve("force_active"),valuePath=node.directory.resolve("force_val");
         if(Files.notExists(status))return result.put("missing",true);
-        if(node.maximum>0&&(Files.notExists(activePath)||Files.notExists(valuePath)))result.put("controlMissing",true);
         describeVote(status,result);
+        describeForce(node,node.directory,result);
+        return result;
+    }
+
+    static void describeForce(Node node,Path directory,JSONObject result)throws JSONException {
+        Path activePath=directory.resolve("force_active"),valuePath=directory.resolve("force_val");
+        if(node.maximum>0&&(Files.notExists(activePath)||Files.notExists(valuePath)))result.put("controlMissing",true);
         try{
             String active=read(activePath);
             if(active.equals("0")||active.equals("1")){
                 long value=Long.parseLong(read(valuePath));
-                if(value==-22)result.put("controlMissing",true);
+                if(value==-22&&node==Node.VOOC_CURR&&active.equals("0"))result.put("forced",false);
+                else if(value==-22)result.put("controlMissing",true);
                 else if(value>=0)result.put("forced",active.equals("1")).put("forceValue",value);
             }
         }catch(IOException|NumberFormatException ignored){}
-        return result;
     }
 
     static Long readEffectiveValue(Node node){
@@ -329,27 +341,39 @@ final class OplusVotes {
         }
     }
 
+    interface Writer {void write(Path path,String value)throws IOException;}
+
     private static void applyForce(Node node,Integer value)throws IOException {
         if(node.dischargeVoltage()){
             applyDischargeVoltage(node,value);
             return;
         }
         boolean enable=value!=null&&(value>0||node==Node.COOL_DOWN);
-        Path active=node.directory.resolve("force_active"), setting=node.directory.resolve("force_val");
+        Writer writer=(path,text)->writeForce(node,path,text);
+        if(node.wirelessCurrent()){
+            ChargingHandshake.SYSTEM.wls.applyCurrent(node,enable?value:null,writer);
+            return;
+        }
+        applyOverride(node.directory,enable?value:null,writer);
+    }
+
+    static void applyOverride(Path directory,Integer value,Writer writer)throws IOException {
+        boolean enable=value!=null;
+        Path active=directory.resolve("force_active"), setting=directory.resolve("force_val");
         String before=read(active), previous=read(setting);
         if(!before.equals("0")&&!before.equals("1"))throw new IOException("无法识别强制覆盖状态。");
         String target=enable?value.toString():previous;
         try{
             if(enable){
-                if(!previous.equals(target))writeForce(node,setting,target);
-                writeForce(node,active,"1");
-            }else if(before.equals("1"))writeForce(node,active,"0");
+                if(!previous.equals(target))writer.write(setting,target);
+                writer.write(active,"1");
+            }else if(before.equals("1"))writer.write(active,"0");
             if(!read(active).equals(enable?"1":"0")||enable&&!read(setting).equals(target))
                 throw new IOException("写入读回不一致。");
-            verifyForce(node,enable,target);
+            verifyForce(directory,enable,target);
         }catch(IOException e){
             try{
-                writeForce(node,active,"0");
+                writer.write(active,"0");
                 if(!read(active).equals("0"))throw new IOException();
             }catch(IOException reset){throw new IOException("修改失败，无法确认是否已解除覆盖。",reset);}
             throw new IOException("驱动未能应用该设置，已关闭强制覆盖。",e);
@@ -658,7 +682,7 @@ final class OplusVotes {
     private static void writeForce(Node node,Path path,String value)throws IOException {
         try{write(path,value);}
         catch(AccessDeniedException denied){
-            if(node!=Node.UFCS_DISABLE)throw denied;
+            if(node!=Node.UFCS_DISABLE&&!node.wirelessCurrent())throw denied;
             Set<PosixFilePermission> previous=Files.getPosixFilePermissions(path);
             Set<PosixFilePermission> writable=EnumSet.noneOf(PosixFilePermission.class);
             writable.addAll(previous);

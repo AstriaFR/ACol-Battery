@@ -13,6 +13,7 @@ import android.system.ErrnoException;
 import org.json.*;
 import cn.astriafr.acobattery.common.FriendlyError;
 import cn.astriafr.acobattery.common.RuntimeTransaction;
+import cn.astriafr.acobattery.common.RuntimePayload;
 import cn.astriafr.acobattery.common.OperationTimeout;
 import cn.astriafr.acobattery.common.StartupFailure;
 import cn.astriafr.acobattery.common.DatabaseRebuild;
@@ -33,6 +34,10 @@ public final class Admin {
     static JSONObject status(){return status(OperationTimeout.deadline());}
     static JSONObject status(long deadline){try{return AppBridge.api("status",new JSONArray(),OperationTimeout.remaining(deadline));}catch(Exception e){return null;}}
     static boolean ready(JSONObject status){return status!=null&&status.optBoolean("ok",false)&&status.optBoolean("frameworkHealthy",true)&&status.optBoolean("recorderReady",true);}
+    static boolean sameRecorder(JSONObject status,String digest){
+        return status!=null&&status.optInt("schemaVersion",-1)==RecordStore.SCHEMA_VERSION
+            &&digest.equals(status.optString("daemonSha256",""));
+    }
     static void waitStopped()throws Exception{
         waitStopped(OperationTimeout.deadline());
     }
@@ -74,13 +79,17 @@ public final class Admin {
         DataTransfer.checkPending(restoreToken);
         if(restoreToken==null)DataTransfer.cleanOrphaned();
         if(new File(Owner.BASE,AllDataReset.PENDING).exists())throw new IOException("清除全部数据未完成，请重新打开应用继续清除。");
-        if(ready(current))return current;
+        String digest=RuntimePayload.daemonHash(Owner.RUNTIME);
+        if(current!=null&&current.optBoolean("ok")&&!sameRecorder(current,digest)){
+            stopForUpdate(deadline,true,"service_updated");
+            current=null;
+        }
+        if(ready(current)&&sameRecorder(current,digest))return current;
         // A living collector reconnects framework services and resumes its session.
-        if(current!=null)for(int i=0;i<100;i++){Thread.sleep(Math.min(100,OperationTimeout.remaining(deadline)));JSONObject next=status(deadline);if(ready(next))return next;}
+        if(current!=null)for(int i=0;i<100;i++){Thread.sleep(Math.min(100,OperationTimeout.remaining(deadline)));JSONObject next=status(deadline);if(ready(next)&&sameRecorder(next,digest))return next;}
         OperationTimeout.remaining(deadline);
         DatabaseRebuild.checkPending(Owner.BASE);
-        // This process also starts a restored runtime during rollback. Inspect with
-        // the new, non-destructive handler before any older recorder can open it.
+        // Check the stored schema before launching the verified recorder.
         SafeDatabase.inspectExisting(new File(Owner.BASE,"records.db"));
         String attempt=StartupFailure.begin(Owner.BASE);
         try{
@@ -91,7 +100,7 @@ public final class Admin {
             if(p.exitValue()!=0)throw new IOException("后台启动失败。");
             for(int i=0;i<100;i++){
                 StartupFailure.check(Owner.BASE,attempt);
-                JSONObject next=status(deadline);if(ready(next))return next;
+                JSONObject next=status(deadline);if(ready(next)&&sameRecorder(next,digest))return next;
                 StartupFailure.check(Owner.BASE,attempt);
                 Thread.sleep(Math.min(100,OperationTimeout.remaining(deadline)));
             }
@@ -161,6 +170,7 @@ public final class Admin {
             terminateRecorder(deadline);
         }
         awaitShutdown(() -> waitStopped(deadline),shutdownFailure);
+        AdvancedChargeModule.recoverStopped();
     }
     @FunctionalInterface
     interface ShutdownWait{void run()throws Exception;}
@@ -211,6 +221,7 @@ public final class Admin {
                 try(RandomAccessFile file=new RandomAccessFile(new File(Owner.BASE,"daemon.lock"),"rw");FileLock lock=file.getChannel().tryLock()){
                     if(lock==null)throw new IOException("后台仍在使用数据，已取消清除。");
                     OperationTimeout.remaining(deadline);
+                    AdvancedChargeModule.recoverStopped();
                     if(!resuming)restoreParametersBeforeClear();
                     OperationTimeout.remaining(deadline);
                     AllDataReset.clear(Owner.BASE,new java.util.HashSet<>(java.util.Arrays.asList("runtime","runtime.version","owner.cert","owner.user","daemon.lock",AllDataReset.LOCK)),()->OperationTimeout.remaining(deadline),token);
@@ -315,7 +326,9 @@ public final class Admin {
                 String owner=ownerToken(Integer.parseInt(args[2]));if(owner.isEmpty())throw new IOException("无法确认后台更新会话。");
                 transaction().applyVerified(args[1],owner,updateControl(),args[3]);System.out.println("INSTALLED");
             }else if(action.equals("recover-update")){
-                transaction().recover("",Admin::ownerAlive,updateControl());System.out.println("RECOVERED");
+                String hash=args.length==2?args[1]:"";
+                if("boot".equals(hash))hash=RuntimePayload.daemonHash(new File(Owner.RUNTIME,"update-stage"));
+                transaction().recoverVerified(Admin::ownerAlive,updateControl(),hash);System.out.println("RECOVERED");
             }
             else if(action.equals("stop-update")){
                 stopForUpdate(OperationTimeout.deadline(),false,"service_updated");

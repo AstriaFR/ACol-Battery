@@ -34,7 +34,6 @@ internal class CapacityPreset(data:JSONObject,model:String?,profile:JSONObject=d
     val pending=linkedMapOf<String,Int>()
     private val recommended=linkedMapOf<String,Int?>()
     val summary get()=recommended.values.joinToString("/"){it?.toString()?:"—"}
-    companion object { const val RESERVE_SOC="reserveSoc" }
     val hasFloatVoltage get()=recommended["FV_MAX"]!=null
 
     init {
@@ -67,11 +66,6 @@ internal class CapacityPreset(data:JSONObject,model:String?,profile:JSONObject=d
                 if(!forced||node.optInt("forceValue")!=target)pending[key]=target
             }
         }
-        val reserve=data.optJSONObject(RESERVE_SOC)
-        if(reserve!=null&&reserve.optBoolean("editable")){
-            recommended[RESERVE_SOC]=1
-            if(reserve.optString("display")!="1")pending[RESERVE_SOC]=1
-        }
     }
 }
 
@@ -84,7 +78,6 @@ internal fun submitPreset(model:String?,api:(String)->JSONObject):String? {
         val name=when(key){
             "GAUGE_TERM_VOLTAGE"->"截止电压"
             "GAUGE_SHUTDOWN_VOLTAGE"->"关机电压"
-            CapacityPreset.RESERVE_SOC->"预留电量"
             else->key
         }
         try{
@@ -95,7 +88,7 @@ internal fun submitPreset(model:String?,api:(String)->JSONObject):String? {
                 if(key !in latest.pending)continue
                 if(latest.pending[key]!=value)return "已应用 ${index} 项，浮充上限推荐值已变化，已跳过"
             }
-            api(if(key==CapacityPreset.RESERVE_SOC)"set_reserve_soc $value" else "set_oplus_vote $key $value")
+            api("set_oplus_vote $key $value")
         }catch(error:Exception){
             val remaining=keys.size-index-1
             val suffix=if(remaining>0)"，后续 ${remaining} 项未执行" else ""

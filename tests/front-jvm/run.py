@@ -14,9 +14,9 @@ jars = [lib / "kotlin-stdlib-2.3.21.jar", deps / "sqlite-jdbc-3.49.1.0.jar",
 for jar in jars:
     if not jar.exists():
         raise SystemExit(f"Missing {jar}. See tests/README.md")
-files = [src / name for name in ("FrontStore.kt", "ReadingRules.kt", "RecordSummaryValues.kt", "CurveTrace.kt", "ExtremaLayout.kt", "ImportStream.kt",
+files = [src / name for name in ("FrontStore.kt", "ReadingRules.kt", "BatteryValues.kt", "RecordSummaryValues.kt", "CurveTrace.kt", "ExtremaLayout.kt", "ImportStream.kt",
                                   "UsagePeriod.kt", "BarPager.kt", "CoolingTables.kt", "CapacityPreset.kt", "RecordRetentionClient.kt", "HomeCache.kt")]
-files += [src / "CurrentLimits.kt", root / "tests/FrontStoreTest.kt", root / "tests/ReadingRulesTest.kt"]
+files += [src / "CurrentLimits.kt", src / "ChargeHooks.kt", src / "ChargeEventText.kt", root / "tests/FrontStoreTest.kt", root / "tests/ReadingRulesTest.kt"]
 files += sorted(Path(__file__).parent.glob("*.kt"))
 
 with tempfile.TemporaryDirectory(dir=deps) as folder:

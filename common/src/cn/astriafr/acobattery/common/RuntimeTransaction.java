@@ -65,7 +65,7 @@ public final class RuntimeTransaction {
     private Properties state()throws IOException{
         Properties state=new Properties();try(InputStream in=new FileInputStream(transaction)){state.load(in);}return state;
     }
-    private void prepare(String version,String owner)throws Exception{
+    private void prepare(String version,String owner,String contentsDigest)throws Exception{
         cleanBackup();if(backup.exists())throw new IOException("无法准备后台恢复目录。");
         Files.createDirectories(new File(backup,"bin").toPath());
         for(String name:RuntimePayload.FILES)optional(new File(runtime,name),new File(backup,name));
@@ -73,6 +73,10 @@ public final class RuntimeTransaction {
         optional(new File(base,"initialized"),new File(backup,"initialized"));
         text(new File(backup,"ready"),"1");
         Properties state=new Properties();state.setProperty("version",version);state.setProperty("owner",owner);
+        if(contentsDigest!=null){
+            state.setProperty("contents",contentsDigest);
+            state.setProperty("daemon",RuntimePayload.daemonHash(stage));
+        }
         state.setProperty("bootEntryUntouched","true");
         ByteArrayOutputStream bytes=new ByteArrayOutputStream();state.store(bytes,"ACol runtime transaction");
         text(transaction,new String(bytes.toByteArray(),java.nio.charset.StandardCharsets.ISO_8859_1));
@@ -128,7 +132,7 @@ public final class RuntimeTransaction {
             else for(String name:RuntimePayload.FILES)if(!new File(stage,name).isFile()||new File(stage,name).length()==0)
                 throw new IOException("待更新的后台文件不完整。");
             try{
-                prepare(version,owner);control.stop();install(contentsDigest);
+                prepare(version,owner,contentsDigest);control.stop();install(contentsDigest);
                 if(startAfterInstall)control.start();
             }catch(Exception failure){
                 try{
@@ -145,15 +149,62 @@ public final class RuntimeTransaction {
         locked(()->{
             if(!transaction.isFile())return;
             Properties state=state();if(!owner.equals(state.getProperty("owner")))throw new IOException("后台更新会话不匹配，已取消提交。");
+            if(state.containsKey("contents")){
+                if(!new File(base,"update.installed").isFile())throw new IOException("后台更新尚未安装完成。");
+                RuntimePayload.verifyContents(runtime,state.getProperty("contents"));
+                String digest=RuntimePayload.daemonHash(runtime);
+                if(!digest.equals(state.getProperty("daemon")))throw new IOException("后台程序与更新事务不匹配。");
+                text(new File(runtime,"daemon.sha256"),digest);
+            }
             text(new File(base,"runtime.version"),state.getProperty("version"));text(new File(base,"initialized"),"1");
             clearPending();Files.deleteIfExists(transaction.toPath());cleanBackup();removeRetiredVoltageFiles();RuntimePayload.discard(stage);
         });
     }
-    public void recover(String owner,OwnerAlive alive,Control control)throws Exception{
+    private boolean sameRecorder(File directory,String expected){
+        try{return expected.equals(RuntimePayload.daemonHash(directory));}
+        catch(IOException unavailable){return false;}
+    }
+    // A started update may already have migrated records.db (including its WAL).
+    // An old marker, or even a successful probe by the new Admin, says nothing
+    // about whether the backup recorder understands that database.
+    private void deferToSetup(Control control,Properties state,String expected)throws Exception{
+        control.stop();
+        Files.deleteIfExists(new File(base,"initialized").toPath());
+        Files.deleteIfExists(new File(base,"runtime.version").toPath());
+        Files.deleteIfExists(new File(runtime,"daemon.sha256").toPath());
+        boolean verified=false;
+        if(expected.equals(state.getProperty("daemon"))&&state.containsKey("contents")){
+            try{RuntimePayload.verifyContents(runtime,state.getProperty("contents"));verified=true;}
+            catch(IOException incomplete){/* A partial copy must never be executable at boot. */}
+        }
+        File live=new File(runtime,RuntimePayload.DAEMON);
+        if(!verified&&Files.exists(live.toPath(),LinkOption.NOFOLLOW_LINKS)){
+            File held=new File(backup,RuntimePayload.DAEMON+".next");
+            Files.createDirectories(held.getParentFile().toPath());
+            Files.move(live.toPath(),held.toPath(),StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);
+        }
+        // Keep the old snapshot offline until the next verified installation.
+        clearPending();
+        Files.deleteIfExists(transaction.toPath());
+    }
+    public void recoverVerified(OwnerAlive alive,Control control,String expected)throws Exception{
+        if(expected==null||!expected.matches("[0-9a-f]{64}"))throw new IOException("后台恢复程序摘要无效。");
+        recover("",alive,control,expected);
+    }
+    void recover(String owner,OwnerAlive alive,Control control)throws Exception{
+        recover(owner,alive,control,null);
+    }
+    private void recover(String owner,OwnerAlive alive,Control control,String expected)throws Exception{
         locked(()->{
             if(!transaction.isFile())return;
-            String previous=state().getProperty("owner","");
+            Properties journal=state();
+            String previous=journal.getProperty("owner","");
             if(!owner.equals(previous)&&alive.alive(previous))throw new IOException("后台正在更新，请等待当前初始化完成。");
+            String trusted=expected!=null?expected:journal.getProperty("daemon");
+            if(trusted!=null&&(!new File(backup,"ready").isFile()||!sameRecorder(backup,trusted))){
+                deferToSetup(control,journal,trusted);
+                return;
+            }
             rollback(control);
         });
     }

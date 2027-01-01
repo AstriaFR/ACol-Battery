@@ -104,7 +104,7 @@ public final class ChargingHandoffTest {
         check(primary(c,4000,reduced,4200,true).output==reduced,"no early rebound after reduction");
         c.resetConnection();
         primary(c,0,5000,4200,false);
-        check(thermal(c,1000,1500,455,1000)==1500,"thermal protection during confirmation");
+        check(thermal(c,1000,1500,450,1000)==1500,"thermal protection during confirmation");
         check(thermal(c,2000,1500,440,1000)==1500,"fixed recovery cannot bypass 75%");
         c.resetConnection();
         c.observe(0,380,380,4200,new VoltageLimits(4570,Stage.PRIMARY));
@@ -146,7 +146,7 @@ public final class ChargingHandoffTest {
         c.resetConnection();
         current=5000;
         for(int s=0;s<=2;s++){
-            c.observe(s*1000L,s==0?455:445,380,4100,limits,true);
+            c.observe(s*1000L,s==0?450:445,380,4100,limits,true);
             Decision d=c.decide(s*1000L,430,8000,current,s>0,false,Stage.PRIMARY,current);
             check(d.output==(s<2?1500:1900),"thermal ceiling respects third-party startup interval "+s);
             c.applied(d,s*1000L);
@@ -265,7 +265,7 @@ public final class ChargingHandoffTest {
         ChargingCurrentControl c=new ChargingCurrentControl();
         check(startupTick(c,0,Stage.PRIMARY,2,2200,5000,4571,true,true).output==2200,"never raise the previous limit");
         check(startupTick(c,1000,Stage.HIGH_SOC,2,2200,1000,4570,true,true).output==2200,"stage change keeps original cap");
-        check(thermalClampTick(c,2000,2200,455).output==2000,"stricter thermal ceiling wins");
+        check(thermalClampTick(c,2000,2200,450).output==2000,"stricter thermal ceiling wins");
         check(thermalClampTick(c,3000,2000,440).output==2000,"no rebound in clamp window");
         c.resetConnection();
         check(startupTick(c,0,Stage.HIGH_SOC,2,4000,1500,4570,true,true).output==1200,"tail clamp");
@@ -569,7 +569,7 @@ public final class ChargingHandoffTest {
         check(!c.activeLimits().raised,"thermal control interrupts timer");
         c.resetConnection();
         for(int s=0;s<30;s++)voltageTick(c,s*1000L,Stage.PRIMARY,4530,380);
-        Decision hot=voltageTick(c,30000,Stage.PRIMARY,4536,455);
+        Decision hot=voltageTick(c,30000,Stage.PRIMARY,4536,450);
         check(hot.output==2000&&!c.activeLimits().raised,"thermal override beats a simultaneous voltage reduction");
         c.resetConnection();
         for(int s=0;s<25;s++)voltageTick(c,s*1000L,Stage.PRIMARY,4530,380);
@@ -622,7 +622,7 @@ public final class ChargingHandoffTest {
         check(step(control,1999,start+200,380,4200,true,false).output==start+200,"extra event");
         check(step(control,2000,start+200,380,4200,true,false).output==start+400,"second 200 mA");
         check(step(control,3000,start+400,380,4200,true,false).output==start+600,"third 200 mA");
-        check(step(control,4000,start+600,455,4200,true,false).output<=2000,"temperature caps rise");
+        check(step(control,4000,start+600,450,4200,true,false).output<=2000,"temperature caps rise");
     }
 
     private static Decision tick(ChargingCurrentControl c,long ms,int protocol,int temp,int mv,double batteryMa,boolean success){
@@ -644,10 +644,10 @@ public final class ChargingHandoffTest {
             int step=stage==Stage.PRIMARY?400:200;
             int current=5000;
             for(int ms:new int[]{0,1000,1999,2000,3000,4000,5000,6000}){
-                int temperature=ms==0?455:445;
+                int temperature=ms==0?450:445;
                 c.observe(ms,temperature,temperature,4200,limits);
                 Decision d=c.decide(ms,430,8000,current,ms>0,false,stage,current);
-                int expected=Math.min(3000,start+ms/1000*step);
+                int expected=Math.min(2500,start+ms/1000*step);
                 check(d.output==expected&&d.demand==expected&&!d.voltageHandoff,
                     "hot first takeover "+stage+" "+ms+" output="+d.output);
                 c.applied(d,ms==0?250:ms);
@@ -656,29 +656,38 @@ public final class ChargingHandoffTest {
         }
         ChargingCurrentControl c=new ChargingCurrentControl();
         c.resumeThermal();
-        check(step(c,0,5000,440,4200,false,false).output==2000,"thermal-only resume remains at 2 A");
-        check(step(c,1000,2000,440,4200,true,false).output==3000,"thermal-only second stage");
+        check(step(c,0,5000,440,4200,false,false).output==1500,"first resumed vote at 1.5 A");
+        check(step(c,1000,1500,440,4200,true,false).output==3000,"resume at current band floor");
     }
 
     private static void fixedAndPause(){
-        for(int target:new int[]{380,430,450}){
-            check(!shouldPause(target+29,target)&&shouldPause(target+30,target),"relative pause");
-            check(!canResume(true,target+25,target)&&canResume(true,target+24,target)&&
-                !canResume(false,target+24,target),"strict resume with both readings");
+        for(int target:new int[]{380,430,450,470}){
+            check(!shouldPause(target+24,target)&&shouldPause(target+25,target),"relative pause");
+            check(!canResume(true,target+21,target)&&canResume(true,target+20,target)&&
+                !canResume(false,target+20,target),"inclusive resume requires both readings");
+            check(!requiresMinimum(target+17,target)&&requiresMinimum(target+18,target),"first fixed threshold");
         }
         ChargingCurrentControl c=new ChargingCurrentControl();
-        check(thermal(c,0,6000,454,6000)==6000,"below measured +2.5");
-        check(thermal(c,1000,6000,455,6000)==2000,"measured +2.5");
-        check(thermal(c,2000,2000,446,Double.NaN)==2000,"hold until +1.5");
-        check(thermal(c,3000,2000,445,Double.NaN)==3000,"second fixed stage");
-        c.reset(); // transient protocol loss cannot forget the hold
-        check(thermal(c,4000,3000,430,6000)==3000,"zero is not below zero");
-        check(thermal(c,14000,3000,430,6000)==3000,"no early recovery");
-        check(thermal(c,15000,3000,424,5401)==3000,"unresolved probe after fixed stage");
-        check(thermal(c,23000,3000,424,5401)==3000,"fixed output is not a measured drop");
-        check(thermal(c,24000,3000,424,5400)==3000,"10% response enables recovery");
-        check(thermal(c,35999,3000,424,5400)==3000,"recovery waits 12 s");
-        check(thermal(c,36000,3000,424,5400)==3100,"paced recovery from fixed stage");
+        check(thermal(c,0,6000,447,6000)==6000,"below +1.8");
+        check(thermal(c,1000,6000,448,6000)==2000,"measured +1.8");
+        check(thermal(c,2000,2000,451,Double.NaN)==2000,"below +2.2");
+        check(thermal(c,3000,2000,452,Double.NaN)==1500,"measured +2.2");
+        check(thermal(c,4000,1500,454,Double.NaN)==1500,"below pause");
+        check(thermal(c,5000,1500,451,Double.NaN)==2000,"unpaused +2.1");
+        check(thermal(c,6000,2000,446,Double.NaN)==2000,"hold until +1.5");
+        check(thermal(c,7000,2000,445,Double.NaN)==2500,"+1.5 floor");
+        check(thermal(c,11000,2500,444,Double.NaN)==3000,"+1.4 floor");
+        check(thermal(c,15000,3000,439,Double.NaN)==3500,"below +1 floor");
+        check(thermal(c,19000,3500,429,5401)==3500,"fixed output is not a measured drop");
+        check(thermal(c,31000,3500,429,5401)==3500,"unresolved probe prevents recovery");
+        check(thermal(c,32000,3500,429,5400)==3500,"10% drop ends probe");
+        check(thermal(c,43999,3500,429,5400)==3500,"recovery waits 12 s");
+        check(thermal(c,44000,3500,429,5400)==3600,"paced recovery from floor");
+        c.resetConnection();
+        c.resumeThermal();
+        check(thermal(c,0,5000,450,1800)==1500,"resume at +2");
+        check(thermal(c,1000,1500,446,1800)==1500,"post-pause latch");
+        check(thermal(c,2000,1500,445,1800)==2500,"resume at +1.5 floor");
         c.resetConnection();
         c.resumeThermal();
         check(step(c,0,5000,442,4200,false,true).output==1000,"combined recovery respects voltage restart");
@@ -686,11 +695,12 @@ public final class ChargingHandoffTest {
         c.resetConnection();
         c.resumeThermal();
         c.reset();
-        check(thermal(c,34000,5000,440,1800)==2000,"first request on resume");
-        check(thermal(c,35000,2000,440,1800)==3000,"cool enough for second stage");
-        check(tick(c,36000,3000,455,4550,1800,true).output<=2000,"fixed stage competes with voltage");
+        check(tick(c,33000,5000,440,4100,1800,false).output==1500,"attempted resume");
+        check(thermal(c,34000,5000,440,1800)==1500,"first successful request on resume");
+        check(thermal(c,35000,1500,440,1800)==3000,"cool enough for second stage");
+        check(tick(c,36000,3000,450,4550,1800,true).output<=2000,"fixed stage competes with voltage");
         c.resetConnection();
-        check(tick(c,37000,1200,455,4550,1500,true).output<=1200,"never raise voltage-limited current");
+        check(tick(c,37000,1200,450,4550,1500,true).output<=1200,"never raise voltage-limited current");
     }
 
     private static int limited(ChargingCurrentControl c,long now,int maximum,int current,int temp,double gauge){
@@ -702,59 +712,47 @@ public final class ChargingHandoffTest {
 
     private static void probeAndFloors(){
         ChargingCurrentControl c=new ChargingCurrentControl();
-        for(int temp:new int[]{420,424}){
-            for(int s=0;s<=12;s++)
-                check(tick(c,s*1000L,5000,temp,4100,5000,true).thermalLimit()==0,"no probe below -0.5 at "+temp);
-            c.resetConnection();
-        }
-        thermal(c,0,5000,424,7000);
-        thermal(c,500,5000,424,5000);
-        check(thermal(c,1000,5000,425,4501)==5000,"no immediate probe step");
-        check(thermal(c,6999,5000,425,4501)==5000,"probe waits 6 s");
-        check(thermal(c,7000,5000,425,4501)==4800,"recent baseline, not peak");
-        c.reset();
-        check(thermal(c,13000,4800,425,4500)==4800,"10% drop ends probe");
-        check(thermal(c,19000,4800,425,6000)==4800,"no second probe");
-        c.reset(); // isolate the exact forecast boundary from the upward raw-temperature trend
-        check(thermal(c,20000,4800,430,6000)==4800,"zero starts trim");
-        check(thermal(c,28000,4800,430,6000)==4700,"zero trims");
-        check(thermal(c,36000,4700,425,6000)==4700,"exact -0.5 is not below threshold");
-        check(thermal(c,44000,4700,425,6000)==4700,"no rise at -0.5");
-        c.reset();
-        check(thermal(c,45000,4700,424,6000)==4700,"warm latch from zero");
-        check(thermal(c,56999,4700,424,6000)==4700,"12s wait below -0.5");
-        check(thermal(c,57000,4700,424,6000)==4800,"zero crossing permits recovery");
+        for(int s=0;s<20;s++)
+            check(tick(c,s*1000L,5000,419,4100,5000,true).thermalLimit()==0,"no probe below -1");
         c.resetConnection();
-        thermal(c,0,3100,445,5000);
-        check(thermal(c,7999,3100,445,4500)==3100,"+1.5 waits");
-        check(thermal(c,8000,3100,445,4500)==3000,"+1.5 step");
-        check(thermal(c,16000,3000,445,4500)==3000,"+1.5 floor");
-        check(thermal(c,24000,2300,445,4500)==2300,"+1.5 floor cannot raise");
-        for(int max:new int[]{3900,4000,4100,8000}){
-            int floor=max<=4000?3000:4000;
-            c.resetConnection();
-            limited(c,0,max,floor+100,440,5000);
-            limited(c,1000,max,floor+100,440,4500);
-            check(limited(c,12999,max,floor+100,440,4500)==floor+100,"+1 waits "+max);
-            check(limited(c,13000,max,floor+100,440,4500)==floor,"+1 step "+max);
-            check(limited(c,25000,max,floor,440,4500)==floor,"+1 floor "+max);
-            c.resetConnection();
-            limited(c,0,max,floor+100,439,5000);
-            limited(c,1000,max,floor+100,439,4500);
-            check(limited(c,9000,max,floor+100,439,4500)==floor,"trim step "+max);
-            check(limited(c,17000,max,floor,439,4500)==floor,"trim floor "+max);
-            c.resetConnection();
-            limited(c,0,max,floor+100,425,Double.NaN);
-            limited(c,1000,max,floor+100,425,5000);
-            check(limited(c,6000,max,floor+100,425,5000)==floor,"probe floor "+max);
-            check(limited(c,12000,max,floor-100,425,5000)==floor-100,"floor never raises "+max);
+        thermal(c,0,5000,419,7000);
+        thermal(c,500,5000,419,5000);
+        check(thermal(c,1000,5000,420,4501)==5000,"no immediate probe step");
+        check(thermal(c,6999,5000,420,4501)==5000,"probe waits 6 s");
+        check(thermal(c,7000,5000,420,4501)==4800,"recent baseline, not peak");
+        c.reset();
+        check(thermal(c,13000,4800,420,4500)==4800,"10% drop ends probe");
+        check(thermal(c,19000,4800,420,6000)==4800,"no second probe");
+        c.reset();
+        check(thermal(c,20000,4800,425,6000)==4800,"-0.5 starts trim");
+        check(thermal(c,28000,4800,425,6000)==4700,"-0.5 trims");
+        check(thermal(c,36000,4700,430,6000)==4600,"zero shares trim interval");
+        check(thermal(c,44000,4600,429,6000)==4500,"zero does not enable recovery");
+        check(thermal(c,52000,4500,433,6000)==4400,"+0.3 arms recovery");
+        check(thermal(c,56000,4400,429,6000)==4400,"negative after warm");
+        check(thermal(c,67999,4400,429,6000)==4400,"12s wait at -0.1");
+        check(thermal(c,68000,4400,429,6000)==4500,"recovery overrides trim");
+        for(int max:new int[]{2900,3000,3400,3500,3600,8000}){
+            for(int t:new int[]{420,435,440,445}){
+                int floor=Math.min(max,t==445?2500:t==440?3000:3500);
+                int interval=t==445||t==420?6000:t==440?8000:12000;
+                int initial=Math.min(max,floor+100);
+                c.resetConnection();
+                limited(c,0,max,initial,t,5000);
+                int start=t==420?0:1000;
+                if(start>0)limited(c,start,max,initial,t,4500);
+                check(limited(c,start+interval-1,max,initial,t,4501)==initial,"wait "+max+" at "+t);
+                check(limited(c,start+interval,max,initial,t,4501)==floor,"step "+max+" at "+t);
+                check(limited(c,start+2*interval,max,floor,t,4501)==floor,"floor "+max+" at "+t);
+                check(limited(c,start+3*interval,max,floor-100,t,4501)==floor-100,"floor cannot force rise "+max);
+            }
         }
     }
 
     private static void probeFloorRecovery(){
-        for(int initial:new int[]{3900,4000,4200}){
+        for(int initial:new int[]{3400,3500,3700}){
             ChargingCurrentControl c=new ChargingCurrentControl();
-            int floor=Math.min(initial,4000);
+            int floor=Math.min(initial,3500);
             int current=initial;
             for(int s=0;s<=25;s++){
                 current=thermal(c,s*1000L,current,425,current);
@@ -777,43 +775,74 @@ public final class ChargingHandoffTest {
 
     private static void boundedSteps(){
         ChargingCurrentControl c=new ChargingCurrentControl();
-        thermal(c,0,6000,435,5000);
-        thermal(c,1000,6000,435,4500);
-        check(thermal(c,8999,6000,435,4500)==6000,"forecast +0.5 waits 8s");
-        check(tick(c,9000,6000,435,4100,4500,false).output==5900,"failed write not counted");
+        thermal(c,0,6000,433,5000);
+        thermal(c,1000,6000,433,4500);
+        check(thermal(c,8999,6000,433,4500)==6000,"forecast +0.3 waits 8s");
+        check(tick(c,9000,6000,433,4100,4500,false).output==5900,"failed write not counted");
         c.reset(); // same failure cleanup as the daemon
-        Decision masked=tick(c,9001,6000,435,4549,4500,true);
+        Decision masked=tick(c,9001,6000,433,4549,4500,true);
         check(masked.output==5600&&masked.thermalLimit()==5900,"voltage masks but does not replace trim");
         int value=masked.output;
-        for(int i=1;i<10;i++){
-            Decision next=tick(c,9001+i*8000L,value,435,4100,4500,true);
+        for(int i=1;i<6;i++){
+            Decision next=tick(c,9001+i*8000L,value,433,4100,4500,true);
             check(next.thermalLimit()==5900-i*100&&next.output<=next.thermalLimit(),"trim "+i);
             value=next.output;
         }
-        check(value==5000,"exactly ten thermal trims including the masked one");
-        check(thermal(c,90000,value,435,4500)==value,"ten trims only");
+        check(value==5400,"exactly six thermal trims including the masked one");
+        check(thermal(c,90000,value,433,4500)==value,"six trims only");
         check(thermal(c,98000,value,430,4500)==value,"zero is now stable");
-        check(thermal(c,99000,value,425,4500)==value,"exact -0.5 holds");
-        check(thermal(c,103000,value,424,4500)==value,"forecast below -0.5");
-        check(thermal(c,114999,value,424,4500)==value,"recovery waits");
-        masked=tick(c,115000,value,424,4530,4500,true);
-        check(masked.output==value&&masked.thermalLimit()==5100,"voltage target only blocks the output");
+        check(thermal(c,99000,value,430,4500)==value,"stable after budget");
+        check(thermal(c,103000,value,429,4500)==value,"forecast below zero");
+        check(thermal(c,114999,value,429,4500)==value,"recovery waits");
+        masked=tick(c,115000,value,429,4530,4500,true);
+        check(masked.output==value&&masked.thermalLimit()==5500,"voltage target only blocks the output");
         for(int i=1;i<=180;i++){
-            Decision next=tick(c,115000+i*1000L,value,424,4100,4500,true);
-            check(next.thermalLimit()==Math.min(6500,5100+i/12*100)&&next.output<=next.thermalLimit(),"recovery "+i);
+            Decision next=tick(c,115000+i*1000L,value,429,4100,4500,true);
+            check(next.thermalLimit()==Math.min(6400,5500+i/12*100)&&next.output<=next.thermalLimit(),"recovery "+i);
             value=next.output;
         }
-        check(value==6500,"fifteen thermal raises include the masked one");
-        check(thermal(c,308000,value,420,4500)==value,"fifteen rises only, no generic boost");
+        check(value==6400,"ten thermal raises include the masked one");
+        check(thermal(c,308000,value,420,4500)==value,"ten rises only, no generic boost");
         c.clearThermalSession();
-        thermal(c,310000,value,435,4500);
-        check(thermal(c,318000,value,435,4500)==value,"toggle cannot replenish trims");
-        thermal(c,320000,value,424,4500);
-        check(thermal(c,332000,value,424,4500)==value,"toggle cannot replenish rises");
+        thermal(c,310000,value,433,4500);
+        check(thermal(c,318000,value,433,4500)==value,"toggle cannot replenish trims");
+        thermal(c,320000,value,429,4500);
+        check(thermal(c,332000,value,429,4500)==value,"toggle cannot replenish rises");
         c.resetConnection();
-        thermal(c,334000,value,435,5000);
-        thermal(c,335000,value,435,4500);
-        check(thermal(c,343000,value,435,4500)==value-100,"new charge resets budgets");
+        thermal(c,334000,value,433,5000);
+        thermal(c,335000,value,433,4500);
+        check(thermal(c,343000,value,433,4500)==value-100,"new charge resets budgets");
+    }
+
+    private static void sharedTrimWindow(){
+        for(int initial:new int[]{5499,5500}){
+            ChargingCurrentControl c=new ChargingCurrentControl();
+            int budget=initial<5500?5:6;
+            int base=initial/100*100;
+            thermal(c,0,initial,425,6000);
+            thermal(c,1000,base,425,5400);
+            for(int i=1;i<=8;i++){
+                if(i==3)c.reset();
+                int temp=i<=2?425:432;
+                Decision d=tick(c,1000+i*8000L,base,temp,4100,5400,true);
+                check(d.thermalLimit()==base-Math.min(budget,i)*100,"shared trim count "+initial+" step "+i);
+            }
+        }
+        ChargingCurrentControl c=new ChargingCurrentControl();
+        thermal(c,0,3600,420,6000);
+        thermal(c,1000,3600,439,5400);
+        for(int s=2;s<=15;s++){
+            Decision d=tick(c,s*1000L,3600,439,4100,5400,true);
+            check(d.thermalLimit()==(s<7?3600:3500),"raw +0.9 overrides the higher forecast floor "+s);
+        }
+        // A stale pre-crossing sample must not falsely satisfy the 10% drop.
+        c.resetConnection();
+        thermal(c,0,6000,419,8000);
+        thermal(c,4000,6000,420,5000);
+        check(thermal(c,10000,6000,420,5000)==5800,"stale gauge baseline discarded");
+        check(thermal(c,16000,5800,420,0)==5600,"zero reading cannot end probe");
+        check(thermal(c,22000,5600,420,Double.NaN)==5400,"missing reading cannot end probe");
+        check(thermal(c,28000,5400,420,4500)==5400,"exact 10% stops first reduction");
     }
 
     private static void independentThermalLimit(){
@@ -821,31 +850,31 @@ public final class ChargingHandoffTest {
         ChargingCurrentControl low=new ChargingCurrentControl(),high=new ChargingCurrentControl();
         int a=6000,b=6000;
         for(int s=0;s<=60;s++){
-            int temp=s<2?390:s<24?435:s<30?455:s<40?445:400;
+            int temp=s<2?390:s<24?435:s<30?450:s<40?445:400;
             int measured=s<3?6000:5200;
             Decision l=tick(low,s*1000L,a,temp,4100,measured,true);
             Decision h=tick(high,s*1000L,b,temp,4545,measured,true);
             a=l.output;b=h.output;
             check(l.thermalLimit()==h.thermalLimit(),"thermal decisions diverged at "+s);
             if(s==0)check(b==5600,"voltage reduction before probe");
-            // The warming trend selects the 12 s forecast band after the probe.
-            if(s==22)check(h.thermalLimit()==5900&&b==1000,"voltage cannot consume thermal headroom "+h.thermalLimit()+" / "+b);
+            // The initial warming trend reaches +1.5 before settling into the slower bands.
+            if(s==22)check(h.thermalLimit()==5800&&b==1000,"voltage cannot consume thermal headroom "+h.thermalLimit()+" / "+b);
             if(s==24)check(h.thermalLimit()==2000&&a==2000&&b==1000,"independent 2 A");
-            if(s==30)check(h.thermalLimit()==3000&&a==3000&&b==1000,"independent 3 A");
-            if(s==60)check(h.thermalLimit()>3000&&b==1000,"thermal rise behind voltage cap");
+            if(s==30)check(h.thermalLimit()==2500&&a==2500&&b==1000,"independent 2.5 A");
+            if(s==60)check(h.thermalLimit()==3600&&b==1000,"thermal rise behind voltage cap");
         }
         for(int mv:new int[]{4100,4510,4520,4530}){
             ChargingCurrentControl c=new ChargingCurrentControl();
-            Decision hot=tick(c,0,6000,455,mv,6000,true);
+            Decision hot=tick(c,0,6000,450,mv,6000,true);
             Decision cooled=tick(c,1000,hot.output,445,mv,2000,true);
-            check(hot.thermalLimit()==2000&&cooled.thermalLimit()==3000,"fixed limits at "+mv);
-            check(cooled.output==(mv==4530?2000:3000),"separate voltage hold at "+mv);
+            check(hot.thermalLimit()==2000&&cooled.thermalLimit()==2500,"fixed limits at "+mv);
+            check(cooled.output==(mv==4530?2000:2500),"separate voltage hold at "+mv);
         }
         ChargingCurrentControl c=new ChargingCurrentControl();
-        tick(c,0,6000,455,4545,6000,true);
-        check(tick(c,1000,2000,455,4545,2000,true).output==1600,"voltage still protects");
+        tick(c,0,6000,450,4545,6000,true);
+        check(tick(c,1000,2000,450,4545,2000,true).output==1600,"voltage still protects");
         for(int ms=1200;ms<=3800;ms+=200){
-            Decision d=tick(c,ms,1600,455,4100,1600,true);
+            Decision d=tick(c,ms,1600,450,4100,1600,true);
             check(d.output==1600&&d.thermalLimit()==2000,"extra event cannot jump back to fixed level");
         }
     }
@@ -859,10 +888,12 @@ public final class ChargingHandoffTest {
                 Decision d=tick(c,s*1000L,current,temp,4100,s==0||t==425?6000:5400,false);
                 c.applied(d,s*1000L+30);
                 current=d.output;
-                int from=t==435||t==440?1:0;
-                int interval=t==425?6:t==440?12:8;
+                int from=t==425?0:1;
+                int interval=t==425||t==445?6:t==435?12:8;
                 int expected=6000-Math.max(0,s-from)/interval*(t==425?200:100);
-                check(current==expected,"thermal interval "+t+" at "+s+" actual "+current);
+                if(t==-1)check(current<=6000-Math.max(0,s-from)/8*100&&current>=6000-Math.max(0,s-from)/6*100,
+                    "changing band preserves time at "+s);
+                else check(current==expected,"thermal interval "+t+" at "+s+" actual "+current);
             }
         }
     }
@@ -888,13 +919,13 @@ public final class ChargingHandoffTest {
         }
 
         // A single initial crossing survives cooling during startup; compare at full current.
-        for(int firstTemp:new int[]{424,425}){
+        for(int firstTemp:new int[]{419,420}){
             ChargingCurrentControl brief=new ChargingCurrentControl();
             int requested=5000;
             for(int s=0;s<=20;s++){
                 brief.observe(s*1000L,380,s==0?firstTemp:400,4100,new VoltageLimits(4570,Stage.PRIMARY));
                 Decision d=brief.decide(s*1000L,430,5000,requested,s>0,false,Stage.PRIMARY,requested);
-                if(s>=9)check(d.output==(firstTemp==425&&s>=16?4800:5000),"brief startup crossing "+firstTemp+" at "+s);
+                if(s>=9)check(d.output==(firstTemp==420&&s>=16?4800:5000),"brief startup crossing "+firstTemp+" at "+s);
                 brief.applied(d,s*1000L);
                 requested=d.output;
             }
@@ -970,7 +1001,7 @@ public final class ChargingHandoffTest {
         check(step(c,1000,8000,380,4100,false,true).output==1000,"voltage restart has priority");
         c.resetConnection();
         primary(c,0,6000,4100,true);
-        check(step(c,1000,8000,455,4100,false,false).output==2000,"measured heat has priority");
+        check(step(c,1000,8000,450,4100,false,false).output==2000,"measured heat has priority");
         check(step(c,2000,8000,445,4100,false,false).output==2000,"defer rise until vote returns");
         c.resetConnection();
         primary(c,0,6000,4100,true);
@@ -985,7 +1016,7 @@ public final class ChargingHandoffTest {
     private static void temperatureSwitch(){
         ChargingCurrentControl hot=new ChargingCurrentControl();
         VoltageLimits limits=new VoltageLimits(4500,Stage.PRIMARY);
-        hot.observe(0,480,480,4100,limits);
+        hot.observe(0,450,450,4100,limits);
         Decision thermal=hot.decide(0,430,8000,5000,true,false,Stage.PRIMARY,5000,true);
         check(thermal.output==2000,"temperature control still limits when enabled");
         hot.clearThermalSession();
@@ -1032,7 +1063,65 @@ public final class ChargingHandoffTest {
         }
     }
 
+    private static int loggedTick(ChargingCurrentControl c,ChargeEvents events,long now,int current,
+                                  int temp,int mv,int measured,boolean owned){
+        c.observe(now,380,temp,mv,new VoltageLimits(4570,Stage.PRIMARY));
+        Decision plan=c.decide(now,430,8000,current,owned,false,Stage.PRIMARY,measured);
+        check(!plan.voltageHandoff,"expected a writable decision");
+        events.applied(now,AdvancedChargePolicy.UFCS,false,plan.output,c.applied(plan,now),false,mv,380,temp,"",0);
+        return plan.output;
+    }
+
+    private static void adjustmentEvents(){
+        ChargingCurrentControl c=new ChargingCurrentControl();
+        ChargeEvents log=new ChargeEvents();
+        int ma=loggedTick(c,log,0,6000,380,4100,6000,false);
+        ma=loggedTick(c,log,1000,ma,380,4100,6000,true);
+        check(ma==1900&&log.drain().size()==1,"startup is not thermal recovery");
+        ma=loggedTick(c,log,2000,ma,380,4545,6000,true);
+        loggedTick(c,log,2100,ma,380,4545,6000,true);
+        var entries=log.drain();
+        check(entries.size()==1&&entries.get(0).kind.equals("voltage")&&entries.get(0).mv==4545&&
+            entries.get(0).fromMa==1900&&entries.get(0).toMa==1500,"one applied voltage step");
+
+        for(boolean stable:new boolean[]{false,true}){
+            c=new ChargingCurrentControl();log=new ChargeEvents();
+            c.setStableMode(stable);
+            ma=loggedTick(c,log,0,6000,380,4100,6000,true);
+            ma=loggedTick(c,log,1000,ma,380,4570,5000,true);
+            loggedTick(c,log,2000,ma,380,4570,3500,true);
+            entries=log.drain();
+            check(entries.size()==2&&entries.get(1).kind.equals("voltage_clamp")&&entries.get(1).toMa==4000,
+                "clamp recorded only at crossing");
+        }
+        c=new ChargingCurrentControl();log=new ChargeEvents();
+        ma=loggedTick(c,log,0,6000,380,4100,6000,true);
+        ma=loggedTick(c,log,1000,ma,452,4545,6000,true);
+        ma=loggedTick(c,log,2000,ma,451,4100,6000,true);
+        entries=log.drain();
+        check(entries.size()==3&&entries.get(1).kind.equals("thermal")&&entries.get(2).kind.equals("thermal_rise")&&
+            entries.get(2).fromMa==1500&&entries.get(2).toMa==2000,"thermal wins, then fixed recovery");
+
+        for(int finalVoltage:new int[]{4100,4510,4530}){
+            c=new ChargingCurrentControl();log=new ChargeEvents();ma=6000;
+            for(int s=0;s<=9;s++)ma=loggedTick(c,log,s*1000L,ma,433,4100,s==0?5000:4500,true);
+            check(ma==5900,"thermal trim active");
+            log.drain();
+            // Filtered temperature enters the recovery band at 14 s. At 26 s the
+            // voltage forecast can permit, hold or reverse the requested increase.
+            for(int s=10;s<=26;s++)
+                ma=loggedTick(c,log,s*1000L,ma,429,s==26?finalVoltage:4100,4500,true);
+            entries=log.drain();
+            if(finalVoltage==4510)check(entries.isEmpty()&&ma==5900,"masked recovery is not an applied increase");
+            else if(finalVoltage==4530)check(entries.size()==1&&entries.get(0).kind.equals("voltage")&&ma==5800,
+                "only the winning voltage cut is reported");
+            else check(entries.size()==1&&entries.get(0).kind.equals("thermal_rise")&&entries.get(0).fromMa==5900&&
+                entries.get(0).toMa==6000&&entries.get(0).skin==429,"paced thermal recovery with sensors");
+        }
+    }
+
     public static void main(String[] args){
+        adjustmentEvents();
         ppsTargetCeiling();
         voteDropout();
         independentThermalLimit();
@@ -1044,6 +1133,7 @@ public final class ChargingHandoffTest {
         probeAndFloors();
         probeFloorRecovery();
         boundedSteps();
+        sharedTrimWindow();
         primaryStart();
         startupConfirmation();
         adapterStartupCadence();
@@ -1096,7 +1186,7 @@ public final class ChargingHandoffTest {
         Decision under=sample(Stage.HIGH_SOC,1300,350,4556,true,false);
         check(under.output==1000&&under.voltageHandoff,"below 1 A before safe driver clamp");
         check(!sample(Stage.PRIMARY,1500,349,4556,true,false).voltageHandoff,"early stage");
-        check(!sample(Stage.HIGH_SOC,2400,455,4300,true,false).voltageHandoff,"thermal limit");
+        check(!sample(Stage.HIGH_SOC,2400,450,4300,true,false).voltageHandoff,"thermal limit");
         check(!sample(Stage.HIGH_SOC,1900,349,4300,true,false).voltageHandoff,"low current alone");
         check(!sample(Stage.HIGH_SOC,5000,349,4556,false,false).voltageHandoff,"initial floor");
         check(!sample(Stage.HIGH_SOC,5000,349,4556,true,true).voltageHandoff,"restart floor");

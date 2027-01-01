@@ -31,6 +31,43 @@ public final class CoreRulesTest {
             throw new AssertionError("Startup baseline crossed a sampling gap");
     }
 
+    static void tailCapacity(){
+        Core.TailCapacity estimate=new Core.TailCapacity(1);
+        for(int t=0;t<=40000;t+=10000)estimate.sample(t,99,5900,3600,0);
+        equal(estimate.mah(),null);
+        estimate.sample(50000,100,5950,3600,0);
+        estimate.sample(60000,100,5950,3600,0);
+        for(int t=70000;t<100000;t+=10000)estimate.sample(t,100,6000,3600,0);
+        estimate.sample(99999,100,6000,3600,0);
+        equal(estimate.mah(),null);
+        estimate.sample(100000,100,6000,3600,0);
+        equal(estimate.mah(),6027);
+        // The first plateau stays locked even if RM later jumps or SOC changes.
+        estimate.sample(110000,100,6100,3600,0);
+        estimate.sample(120000,99,6150,0,0);
+        equal(estimate.mah(),6041);
+        for(int flag:new int[]{1,8,Core.REBOOT_GAP}){
+            estimate=new Core.TailCapacity(2);
+            for(int t=0;t<=40000;t+=10000)estimate.sample(t,100,6000,1800,(t==20000?flag:0)|Core.UNSCALED_CURRENT);
+            equal(estimate.mah(),null);
+            estimate.sample(50000,100,6000,1800,Core.UNSCALED_CURRENT);
+            equal(estimate.mah(),6027);
+            estimate.sample(60000,100,6000,1800,flag|Core.UNSCALED_CURRENT);
+            equal(estimate.mah(),6027);
+        }
+        for(int cells:new int[]{0,1,2}){
+            estimate=new Core.TailCapacity(cells);
+            for(int t=0;t<=50000;t+=10000)estimate.sample(t,100,6000,Double.NaN,0);
+            equal(estimate.mah(),null);
+        }
+        estimate=new Core.TailCapacity(2);
+        for(int t=0;t<=40000;t+=10000)estimate.sample(t,t==20000?99:100,6000,1800,0);
+        equal(estimate.mah(),null);
+        estimate.sample(50000,100,Double.NaN,1800,0);
+        for(int t=60000;t<=90000;t+=10000)estimate.sample(t,100,6000,1800,0);
+        equal(estimate.mah(),6027);
+    }
+
     static void chargingIntegral(){
         Core.ChargingIntegral one=new Core.ChargingIntegral(1),two=new Core.ChargingIntegral(2);
         for(Core.ChargingIntegral integral:new Core.ChargingIntegral[]{one,two}){
@@ -84,7 +121,7 @@ public final class CoreRulesTest {
     }
 
     static void coreMath(){
-        dischargeStart();chargingIntegral();
+        dischargeStart();chargingIntegral();tailCapacity();
         close(Core.remainingMah(5040123),5040.123);close(Core.remainingMah(0),0);
         for(long value:new long[]{Long.MIN_VALUE,Integer.MIN_VALUE,-1,Long.MAX_VALUE})missing(Core.remainingMah(value));
         close(Core.levelPercentage(42,50),84);close(Core.levelPercentage(0,100),0);
@@ -228,6 +265,9 @@ public final class CoreRulesTest {
         check(BatteryDetails.rawFccAbove(6500,99,3000,table,6500)!=null);
         check(BatteryDetails.rawFccAbove(6500,100,3000,table,6500)!=null);
         equal(BatteryDetails.rawFccAbove(6499,99,3000,table,6500),null);
+        equal(BatteryDetails.rawFcc(6304,93.0,3150,table,6500),5374);
+        equal(BatteryDetails.rawFccAbove(6304,100,3150,table,6500,93),null);
+        equal(BatteryDetails.rawFccAbove(6500,100,3150,table,6500,93),5569);
     }
 
     public static void main(String[] args){

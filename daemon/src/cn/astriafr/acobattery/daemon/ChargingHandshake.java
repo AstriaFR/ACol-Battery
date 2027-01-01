@@ -156,7 +156,8 @@ final class ChargingHandshake {
     }
 
     JSONObject wireless()throws JSONException{
-        return wls.receiving()?wls.tier():null;
+        WirelessCharging.Link link=wls.recordLink(false);
+        return link!=null&&link.receiving()?wls.tier():null;
     }
 
     // Use a pair from one provider. A negotiated current or input limit is not a measurement.
@@ -197,11 +198,12 @@ final class ChargingHandshake {
             protocol=null;
         }
 
-        void append(JSONObject reading,long now,long chargeStart,Integer type,boolean blocked,
+        // Return whether this sample has an unambiguous wired input.
+        boolean append(JSONObject reading,long now,long chargeStart,Integer type,boolean blocked,
                     double loggedMv,Map<String,String> detailLog)throws JSONException{
             boolean details=detailLog!=null;
             Boolean usb=PowerInputs.parseOnline(read("sys/class/power_supply/usb/online"));
-            if(wls.append(reading,usb,blocked,details)||!Boolean.TRUE.equals(usb)){reset();return;}
+            if(wls.append(reading,usb,blocked,details)||!Boolean.TRUE.equals(usb)){reset();return false;}
             int key=type==null?-1:type;
             double mv=details?number("sys/class/power_supply/usb/voltage_now")/1000.0:loggedMv;
             if(details&&!blocked)mv=usbMeasurements(reading,mv,detailLog);
@@ -224,6 +226,7 @@ final class ChargingHandshake {
                 if(details)BatteryService.addInputLimits(reading,type,voltage);
             }
             if(result!=null)reading.put("handshake",result);
+            return !blocked;
         }
     }
 }

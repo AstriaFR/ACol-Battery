@@ -64,6 +64,7 @@ final class Owner {
         if(file.exists()&&!file.delete())throw new IOException("cleanup failed");
     }
     static void cleanup()throws IOException{
+        AdvancedChargeModule.recoverStopped();
         try{new cn.astriafr.acobattery.common.RuntimeTransaction(BASE,BOOT).discard();}
         catch(Exception e){throw new IOException("无法清理后台更新恢复文件。",e);}
         if(BOOT.exists()&&!BOOT.delete())throw new IOException("boot cleanup failed");

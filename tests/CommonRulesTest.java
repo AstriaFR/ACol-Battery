@@ -147,10 +147,10 @@ public final class CommonRulesTest {
         JSONArray table=new JSONArray().put(new JSONObject().put("cutoffMv",3000).put("fccOffset",800).put("sohOffset",3)).put(new JSONObject().put("cutoffMv",3150).put("fccOffset",1000).put("sohOffset",7));
         JSONObject source=new JSONObject().put("cycles",480).put("qmax",6200).put("fcc",6100).put("rawFcc",5800).put("soh",99).put("rawSoh",94.5).put("cutoffMv",3150).put("designCapacity",6500).put("coefficients",table).put("serial","private");
         JSONObject saved=BatteryHistorySnapshot.capture(source);
-        check(!saved.getBoolean("noCompensation")&&green(saved,"qmax")&&green(saved,"rawFcc")&&!green(saved,"fcc"));
+        check(!saved.getBoolean("noCompensation")&&!green(saved,"qmax")&&green(saved,"rawFcc")&&!green(saved,"fcc"));
         check(!saved.has("serial")&&!saved.has("coefficients")&&BatteryHistorySnapshot.trustedFcc(saved)==5800);
         // Frozen snapshot is unaffected by later source mutations.
-        source.put("qmax",1).put("cutoffMv",2900);check(saved.getInt("qmax")==6200&&saved.getInt("cutoffMv")==3150);
+        source.put("qmax",1).put("cutoffMv",2900);check(!saved.has("qmax")&&saved.getInt("cutoffMv")==3150);
 
         source.put("qmax",6200);JSONObject low=BatteryHistorySnapshot.capture(source);
         check(low.getBoolean("noCompensation")&&green(low,"fcc")&&!green(low,"rawFcc"));
@@ -169,9 +169,51 @@ public final class CommonRulesTest {
         limitedSource.put("compensationFloorConfirmed",true);
         check(!BatteryHistorySnapshot.capture(limitedSource).has("fccAbove"));
 
+        // A direct reading wins even when the compensation table is missing or only yields a bound.
+        for(JSONObject previous:new JSONObject[]{source,limitedSource,new JSONObject()}){
+            JSONObject direct=BatteryHistorySnapshot.capture(new JSONObject(previous.toString()).put("battFcc",5374).put("battSoh",93));
+            check(direct.getInt("battSoh")==93&&green(direct,"battFcc")&&!green(direct,"fcc")&&!green(direct,"rawFcc"));
+            check(BatteryHistorySnapshot.trustedFcc(direct)==5374&&BatteryHistorySnapshot.fccLowerBound(direct)==null);
+            check(!direct.has("fccAbove")&&!direct.has("rawFccAbove"));
+        }
+        JSONObject missing=BatteryHistorySnapshot.capture(new JSONObject(source.toString()).put("battFcc",0));
+        check(!missing.has("battFcc")&&BatteryHistorySnapshot.fccLowerBound(missing)==5700);
+        JSONObject estimated=new JSONObject(source.toString()).put("estimatedFcc",6020).put("fccErrorPct",1.2);
+        JSONObject result=BatteryHistorySnapshot.capture(estimated);
+        check(BatteryHistorySnapshot.trustedFcc(result)==6020&&BatteryHistorySnapshot.fccLowerBound(result)==null);
+        check(result.getDouble("fccErrorPct")==1.2&&result.isNull("battFcc"));
+        check(BatteryHistorySnapshot.trustedFcc(BatteryHistorySnapshot.capture(estimated.put("battFcc",6100)))==6100);
+        estimated.remove("battFcc");
+        result=BatteryHistorySnapshot.capture(estimated.put("fccErrorPct",3.01));
+        check(result.has("estimatedFcc")&&BatteryHistorySnapshot.trustedFcc(result)==null&&BatteryHistorySnapshot.fccLowerBound(result)==null);
+
         source.put("tailRm",6040);JSONObject manual=BatteryHistorySnapshot.capture(source);
-        check(!manual.has("tailRm")&&BatteryHistorySnapshot.withTailRm(manual,6040).getDouble("tailRm")==6040);
-        check(BatteryHistorySnapshot.withTailRm(null,0)==null&&BatteryHistorySnapshot.withTailRm(null,Double.NaN)==null);
+        check(!manual.has("tailRm"));
+        for(JSONObject original:new JSONObject[]{saved,low,bounded,limitedSaved,estimated,new JSONObject().put("battFcc",6100)}){
+            JSONObject detail=new JSONObject(original.toString()).put("tailRm",6040).put("recordFcc",6060);
+            check(BatteryHistorySnapshot.trustedFcc(detail)==6040&&BatteryHistorySnapshot.fccLowerBound(detail)==null);
+            BatteryHistorySnapshot.prepareDetail(detail);
+            check(!detail.has("tailRm")&&detail.getInt("mappedFcc")==6040&&detail.isNull("mappedFccAbove"));
+            check(detail.getInt("recordFcc")==6060);
+        }
+        for(Object invalid:new Object[]{0,-1,JSONObject.NULL,"NaN","Infinity"}){
+            JSONObject detail=new JSONObject(saved.toString()).put("tailRm",invalid);
+            BatteryHistorySnapshot.prepareDetail(detail);
+            check(detail.getInt("mappedFcc")==5800&&!detail.has("tailRm"));
+        }
+        BatteryHistorySnapshot.prepareDetail(low);
+        check(low.getInt("mappedFcc")==6100);
+        BatteryHistorySnapshot.prepareDetail(bounded);
+        check(bounded.isNull("mappedFcc")&&bounded.getInt("mappedFccAbove")==5700);
+        BatteryHistorySnapshot.prepareDetail(limitedSaved);
+        check(limitedSaved.isNull("mappedFcc")&&limitedSaved.getInt("mappedFccAbove")==5728);
+        BatteryHistorySnapshot.prepareDetail(unknownTable);
+        check(unknownTable.isNull("mappedFcc")&&unknownTable.isNull("mappedFccAbove"));
+        JSONObject modern=BatteryHistorySnapshot.capture(estimated.put("fccErrorPct",1.2));
+        check(!modern.has("qmax")&&!green(modern,"qmax"));
+        modern.put("qmax",6001);
+        BatteryHistorySnapshot.prepareDetail(modern);
+        check(!modern.has("qmax")&&!modern.has("mappedFcc")&&modern.getInt("estimatedFcc")==6020&&modern.getDouble("fccErrorPct")==1.2);
     }
 
     public static void main(String[] args)throws Exception{

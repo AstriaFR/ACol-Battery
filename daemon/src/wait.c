@@ -17,6 +17,29 @@
 #include <errno.h>
 #include <limits.h>
 
+#ifdef __ANDROID__
+#include <sys/syscall.h>
+// No loader subprocess can finish installing after the watched recorder has died.
+JNIEXPORT jint JNICALL Java_cn_astriafr_acobattery_daemon_AdvancedChargeModule_loadImage(
+    JNIEnv *env,jclass cls,jbyteArray image,jstring owner) {
+    (void)cls;
+    jsize size=(*env)->GetArrayLength(env,image);
+    if(size<64||size>(2<<20))return EINVAL;
+    const char *token=(*env)->GetStringUTFChars(env,owner,NULL);
+    if(!token)return ENOMEM;
+    char args[40];
+    int valid=strlen(token)==32&&strspn(token,"0123456789abcdef")==32;
+    if(valid)snprintf(args,sizeof(args),"owner=%s",token);
+    (*env)->ReleaseStringUTFChars(env,owner,token);
+    if(!valid)return EINVAL;
+    jbyte *bytes=(*env)->GetByteArrayElements(env,image,NULL);
+    if(!bytes)return ENOMEM;
+    int result=syscall(__NR_init_module,bytes,(unsigned long)size,args)==0?0:errno;
+    (*env)->ReleaseByteArrayElements(env,image,bytes,JNI_ABORT);
+    return result;
+}
+#endif
+
 enum {
     WAIT_TIMER=1, WAIT_POWER=2, WAIT_SIGNAL=4, WAIT_MODULE=8, WAIT_SUPPLIES_CHANGED=16,
     WAIT_POWER_LOST=32, WAIT_SIGNAL_LOST=64, WAIT_MODULE_LOST=128, WAIT_ALARM_LOST=256, WAIT_TIMER_LOST=512,

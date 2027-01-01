@@ -64,6 +64,7 @@ public final class Main {
     final Object mutex=new Object();
     final Context ctx;
     final File module, data;
+    final String daemonHash;
     final SQLiteDatabase db;
     final RecordStore store;
     final BatteryService battery;
@@ -100,6 +101,9 @@ public final class Main {
     },error->{if(framework!=null)framework.observe(error);});}
     private boolean screenPollPending;
     private boolean connectedSignal;
+    // Monotonic lower bound for the foreground charger's private kmsg cursor.
+    volatile long chargerLogStart;
+    private long chargerLogEnd;
     // Handler delays use uptime: never program a wake alarm, bypass the quiet cutoff or hold a wake lock.
     private final QuietPlugRetry quietPlug=new QuietPlugRetry(mutex,new QuietPlugRetry.Queue(){
         public boolean post(Runnable r,long ms){return screenHandler!=null&&screenHandler.postDelayed(r,ms);}
@@ -108,7 +112,7 @@ public final class Main {
     private PowerInputs.Result readQuietInput(){
         SYSTEM_POWER.invalidate();POWER_INPUTS.invalidate();return online(ctx);
     }
-    private boolean quietPlugEligible(){return !stopping&&requestsPaused()&&chargingAcceleration.enabled();}
+    private boolean quietPlugEligible(){return !stopping&&requestsPaused()&&chargingAcceleration.monitorsCharging();}
 
     private volatile long pauseRequestsAt=Long.MAX_VALUE;
     boolean requestsPaused(){return SystemClock.elapsedRealtime()>=pauseRequestsAt;}
@@ -246,7 +250,7 @@ public final class Main {
         if(!app.usageError.isEmpty()){app.usageErrorAt=System.currentTimeMillis();FallbackDiagnostics.record("应用使用统计服务",app.usageError);}
         app.moduleWatch=watchModule(directory);app.monitorScreen();
 
-        System.err.println("AColBattery App 3.2.2 Android="+Build.VERSION.RELEASE+" SDK="+Build.VERSION.SDK_INT+" capabilities="+app.capabilities);
+        System.err.println("AColBattery App 3.5 Android="+Build.VERSION.RELEASE+" SDK="+Build.VERSION.SDK_INT+" capabilities="+app.capabilities);
         Thread server=new Thread(app.server::serve,"curve-ipc");server.setDaemon(true);server.start();
         Thread collector=new Thread(()->{
             try {app.collect(attempt);System.exit("framework_restarted".equals(app.stopReason)?75:0);}
@@ -288,18 +292,15 @@ public final class Main {
         lock=lockFile.getChannel().tryLock();
         if(lock==null){System.exit(73);throw new IOException("already running");}
         DataTransfer.checkPending(System.getenv(DataTransfer.RESTORE_TOKEN_ENV));
-        File resetFlag=new File(module,"reset-data");
-        boolean reset=resetFlag.isFile();
-        if(reset) {
-            for(String name:new String[]{"records.db-wal","records.db-shm","records.db-journal","records.db"})
-                Files.deleteIfExists(new File(data,name).toPath());
-            System.err.println("Previous curve records removed; starting a fresh database");
-        }
+        // Snapshot the running image once. Replacing the JAR cannot update an existing JVM.
+        daemonHash=data.equals(Owner.BASE)?cn.astriafr.acobattery.common.RuntimePayload.daemonHash(module):"";
         boot=recorderBootId();
         gaugeUpdate=new GaugeUpdate(data,boot);
         // OPLUS Android 17's default sync-mode resolver expects an app-bound array.
         // Supply both modes explicitly so a root app_process needs no app binding.
-        store=new RecordStore(data);db=store.db;battery=new BatteryService(ctx);
+        store=new RecordStore(data);db=store.db;
+        battery=new BatteryService(ctx,new GaugeFcc(boot,runtimeValue(GaugeFcc.KEY),state->
+            db.execSQL("INSERT OR REPLACE INTO runtime(key,value) VALUES(?,?)",new Object[]{GaugeFcc.KEY,state})));
         pd20w=new Pd20W(this);
         chargingAcceleration=new ChargingThermal(this,gaugeUpdate);
         batteryCompensationFloor="1".equals(runtimeValue(BATTERY_COMPENSATION_FLOOR));
@@ -325,14 +326,13 @@ public final class Main {
         store.backfillHistory();
         fastEnabled=modeEnabledThisBoot("fast_discharge");configureSampling(false);
         cellProfile.load();
-        advancedRestore.syncOrdinaryAcceleration(chargingAcceleration.enabled()?cellProfile.confirmedCount():0,"1".equals(runtimeValue(Pd20W.KEY)));
+        advancedRestore.syncOrdinaryAcceleration(chargingAcceleration.enabled()?cellProfile.confirmedCount():0,"1".equals(runtimeValue(Pd20W.KEY)),true);
         String savedPowerDisplay=runtimeValue(POWER_DISPLAY_KEY);
         boolean powerDisplayOn=restorePowerDisplayEnabled(savedPowerDisplay,boot);
         if(powerDisplayOn&&!"1".equals(savedPowerDisplay))savePowerDisplayEnabled(true);
         powerIndicator=new PowerIndicator(ctx,powerDisplayOn,
             MonitorAppearance.load(runtimeValue("monitor_appearance"),"1".equals(runtimeValue("monitor_task_fps_callback")),runtimeValue(ORDER_KEY)),
             MonitorPosition.loadShift(runtimeValue(MonitorPosition.SHIFT_KEY)));
-        if(reset)Files.delete(resetFlag.toPath());
         performance=new PerformanceCollector((id,start,wall,row,meta)->{
             synchronized(mutex){
                 if(stopping||!fastEnabled||gameTrack.session!=id||gameTrack.startElapsed!=start)return;
@@ -416,7 +416,7 @@ public final class Main {
         if(!powerDue&&!statsDue){
             samplePerformance(now);return;
         }
-        boolean chargeDue=recordingEnabled&&normalTrack.state==1&&normalTrack.session>=0&&(screenBoundary||now>=normalTrack.sampling.next);
+        boolean chargeDue=recordingEnabled&&normalTrack.state==1&&normalTrack.session>=0&&normalTrack.sampleDue(screenBoundary,now);
         Core.Reading r=reading!=null?reading:readGamePower(powerDue,statsDue||gameTrack.recoveryBoundary||gameTrack.powerGap,
             screenBoundary||powerDue&&chargeDue);
         requirePower(r);
@@ -465,7 +465,7 @@ public final class Main {
                     // The display callback is authoritative even if UsageStats publishes the event later.
                     normalTrack.timeline.apply(new Core.Event(r.wall,normalTrack.sampling.interactive?15:16,null));
                 }
-                if(normalTrack.state==1&&normalTrack.fullGate.update(r,normalTrack.sampling.expected)){recorder.finish(normalTrack,"full_tail_confirmed");normalTrack.state=2;}
+                if(normalTrack.state==1&&normalTrack.fullGate.complete(r.elapsed)){recorder.finish(normalTrack,"full_tail_confirmed");normalTrack.state=2;}
             }
             normalTrack.sampling.sampled(normalTrack.state,now);
         }
@@ -550,10 +550,6 @@ public final class Main {
         // A successful foreground read also belongs to this charging record,
         // even when it falls between two scheduled recorder samples.
         if(normalTrack.state==1)recorder.observeProtocol(normalTrack,r);
-        if(normalTrack.state==1&&normalTrack.session>0&&r.onlineKnown&&r.online&&r.vendorLogRead&&!normalTrack.fullGate.vendorLogSeen){
-            db.execSQL("INSERT OR REPLACE INTO runtime(key,value) VALUES('charge_log_session',?)",new Object[]{""+normalTrack.session});
-            normalTrack.fullGate.observe(r);
-        }
         return r;
     }
     private Core.Reading readGamePower(boolean curve,boolean accounting,boolean full){
@@ -647,10 +643,15 @@ public final class Main {
                 synchronized(mutex){
                     if(stopping)return;
                     if(Intent.ACTION_POWER_CONNECTED.equals(action)){
+                        chargerLogStart=Math.max(chargerLogEnd,SystemClock.uptimeMillis()-1500);
+                        battery.gaugeFcc.reconnect();
                         if(requestsPaused()&&!connectedSignal){connectedSignal=true;wakeCollector();}
                         return;
                     }
                     if(Intent.ACTION_POWER_DISCONNECTED.equals(action)){
+                        chargerLogEnd=SystemClock.uptimeMillis();
+                        chargerLogStart=0;
+                        if(battery.gaugeFcc.unplug(SystemClock.elapsedRealtime(),unplugSoc()))wakeCollector();
                         connectedSignal=false;quietPlug.clear();return;
                     }
                     if(!Intent.ACTION_SCREEN_ON.equals(action)&&!Intent.ACTION_SCREEN_OFF.equals(action))return;
@@ -865,7 +866,7 @@ public final class Main {
         for(;;) {
             long ticket=waitRetry.ticket();
             if(stopping)break;
-            long due,wakeDue,quietAt,dischargeDue;
+            long due,wakeDue,quietAt,dischargeDue,quietDue;
             boolean collecting,probeOffline,interactive;
             synchronized(mutex) {
                 interactive=screenStateAvailable()&&normalTrack.sampling.interactive;
@@ -878,6 +879,10 @@ public final class Main {
                 // Keep ordinary monitor and maintenance checks non-waking.
                 wakeDue=recordingDeadline(false);
                 dischargeDue=quietRecordingDeadline(wakeDue);
+                long fccDue=battery.gaugeFcc.deadline();
+                quietDue=Math.min(dischargeDue,fccDue);
+                due=Math.min(due,fccDue);
+                wakeDue=Math.min(wakeDue,fccDue);
                 // Startup and power transitions can trigger a restore with the screen off.
                 due=Math.min(due,advancedRestore.deadline());
                 wakeDue=Math.min(wakeDue,advancedRestore.wakeDeadline());
@@ -892,8 +897,8 @@ public final class Main {
                 if(collecting)due=Math.min(due,deferred.captureSchedule.deadline);
                 if(!moduleWatch&&(capabilities&16)==0)due=Math.min(due,SystemClock.elapsedRealtime()+60000);
                 long now=SystemClock.elapsedRealtime();
-                due=ScreenState.allowedDeadline(due,now,pauseRequestsAt,dischargeDue);
-                wakeDue=ScreenState.allowedDeadline(wakeDue,now,pauseRequestsAt,dischargeDue);
+                due=ScreenState.allowedDeadline(due,now,pauseRequestsAt,quietDue);
+                wakeDue=ScreenState.allowedDeadline(wakeDue,now,pauseRequestsAt,quietDue);
             }
             boolean watchPower=collecting||chargingAcceleration.watchesPower()||advancedRestore.watchesPower()||pd20w.deadline(interactive)!=Long.MAX_VALUE;
             boolean dispatch=false;
@@ -903,7 +908,7 @@ public final class Main {
                 boolean attempted=waitRetry.both.ready(started,interactive);
                 if(attempted){
                     boolean skipPoll=!waitRetry.poll.ready(started,interactive);
-                    event=waitEvent(due,wakeDue,quietAt,dischargeDue,watchPower,skipPoll);
+                    event=waitEvent(due,wakeDue,quietAt,quietDue,watchPower,skipPoll);
                     if(event>=0&&(!probeOffline||(event&~WAIT_POLL_FAILED)!=WAIT_POWER)){
                         // Only an expired recording timer may bypass the screen-off cutoff.
                         wakeLock.acquire((event&WAIT_DISCHARGE)!=0?Long.MAX_VALUE:quietAt,interactive);
@@ -917,7 +922,7 @@ public final class Main {
                     runtimeError="定时唤醒失败";
                     long failedAt=SystemClock.elapsedRealtime();
                     long delay=waitRetry.delay(failedAt,Math.min(due,wakeDue),interactive);
-                    long resume=ScreenState.allowedDeadline(failedAt+delay,failedAt,pauseRequestsAt,dischargeDue);
+                    long resume=ScreenState.allowedDeadline(failedAt+delay,failedAt,pauseRequestsAt,quietDue);
                     waitRetry.pause(ticket,Math.max(0,resume-failedAt));
                     if(stopping)break;
                     // A scheduled task or signal can be served during the cooldown
@@ -933,6 +938,10 @@ public final class Main {
                 if(powerEvent)SYSTEM_POWER.invalidate();
                 synchronized(mutex) {
                     long dispatchedAt=SystemClock.elapsedRealtime();
+                    if(dispatchedAt>=battery.gaugeFcc.deadline()){
+                        SYSTEM_POWER.invalidate();
+                        battery.gaugeFcc.settle(dispatchedAt,online(ctx),BatteryService::settledFcc);
+                    }
                     boolean connected=connectedSignal;
                     connectedSignal=false;
                     PowerInputs.Result input=null;
@@ -942,7 +951,7 @@ public final class Main {
                         if(sampleDue||fastEnabled&&dispatchedAt>=gameTrack.fastStatsNext)recoverScreenOn();
                         if(requestsPaused()){
                             input=quietPlug.check(dispatchedAt,connected,(event&WAIT_INPUT_ACTIVE)!=0,
-                                chargingAcceleration.enabled(),screenReceiver!=null,this::readQuietInput);
+                                chargingAcceleration.monitorsCharging(),screenReceiver!=null,this::readQuietInput);
                             if(input==null||!input.known||!input.online){
                                 if(fastEnabled){
                                     // Run just the recording pipeline, leaving other requests paused.
@@ -990,6 +999,7 @@ public final class Main {
                     boolean canRetryWired=screenStateAvailable()&&normalTrack.sampling.interactive;
                     if(now>=pd20w.deadline(canRetryWired))pd20w.retry(now,canRetryWired);
                     collectRecording(now,checkPower,powerEvent,suppliesChanged,input);
+                    recorder.flushChargeEvents();
                 }
             } catch(PowerUnavailable unavailable){
                 synchronized(mutex){powerUnavailable(SystemClock.elapsedRealtime());}
@@ -1011,6 +1021,16 @@ public final class Main {
         if(displays!=null&&displayListener!=null)try{displays.unregisterDisplayListener(displayListener);}catch(RuntimeException ignored){}
         framework.close();performance.close();powerIndicator.close();recordNotification.close();usageSettlement.shutdown();
         if(appMetadata!=null)appMetadata.close();
+        // Uninstall is a final stop, not a resumable update. Release the manual
+        // parameters while their restore journal and database are still open.
+        if("app_uninstalled".equals(stopReason)){
+            try{advancedRestore.setEnabled(false);}
+            catch(Exception failure){FallbackDiagnostics.record("Uninstall: disable automatic restore",failure);}
+            try{
+                String failed=advancedRestore.reset();
+                if(!failed.isEmpty())FallbackDiagnostics.record("Uninstall: restore parameters",failed);
+            }catch(Exception failure){FallbackDiagnostics.record("Uninstall: restore parameters",failure);}
+        }
         advancedRestore.close();
         chargingAcceleration.close(stopReason);
         boolean resume=Core.resumableStop(stopReason);
@@ -1089,6 +1109,8 @@ public final class Main {
     }
     void checkOwner(){
         int installed=Owner.check(ctx);
+        if(installed==1)try{chargingAcceleration.checkDataIdentity(SystemClock.elapsedRealtime());}
+        catch(IOException failure){FallbackDiagnostics.record("应用数据归属检查",failure);}
         if(installed!=0){ownerMissing=0;ownerNext=SystemClock.elapsedRealtime()+3600000;return;}
         ownerNext=SystemClock.elapsedRealtime()+60000;
         if(++ownerMissing<2)return;

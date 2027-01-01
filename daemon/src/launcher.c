@@ -33,6 +33,10 @@ static void move_group(const char *path) {
 int main(int argc,char **argv) {
     if(getuid()!=0||argc!=2)return 1;
     if(!strcmp(argv[1],"--supervise-recorder"))return supervise_recorder();
+    if(!strcmp(argv[1],"--recover-advanced")){
+        char boot[37];
+        return boot_id(boot)&&recover_advanced(boot)?0:1;
+    }
     if(!strcmp(argv[1],"--wait-stopped"))return wait_supervisor_stopped();
     if(strcmp(argv[1],RUNTIME "/service.sh")&&strcmp(argv[1],RUNTIME "/transfer.sh"))return 1;
     pid_t pid=fork();if(pid<0)return 1;if(pid>0)return 0;

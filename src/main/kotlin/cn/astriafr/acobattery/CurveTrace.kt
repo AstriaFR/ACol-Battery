@@ -91,10 +91,9 @@ internal class CurveTrace(private val sink:TraceSink){
         val splitVoltage=continuous&&key=="voltage"&&screen.cuts.isNotEmpty()
         val steppedPower=continuous&&key=="power"
         val rawExtrema=if(splitVoltage||steppedPower)null else extrema
-        val across=continuous||key=="tailRm"
         var a=first
         var b=last
-        if(across){
+        if(continuous){
             while(a>0&&!rows[a][column].isFinite())a--
             while(b<rows.lastIndex&&!rows[b][column].isFinite())b++
         }
@@ -117,7 +116,7 @@ internal class CurveTrace(private val sink:TraceSink){
         for(i in a..b){
             val row=rows[i]
             val value=row.getOrNull(column)?:Double.NaN
-            if(!across&&(!value.isFinite()||gapMask!=0&&row[6].toInt() and gapMask!=0))flush()
+            if(!continuous&&(!value.isFinite()||gapMask!=0&&row[6].toInt() and gapMask!=0))flush()
             if(value.isFinite()){
                 samples.add(row[0],value,if(continuous&&row[7]>0)row[0]-row[7] else Double.NaN)
                 rawExtrema?.add(row[0],value)
